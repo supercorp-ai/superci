@@ -131,6 +131,9 @@ fn gaaras_sandboxes_start_from_a_snapshot_made_with_its_key_on_the_plan_it_says(
     assert!(boxes.gaara_kept().is_empty() && kept(&served, "SANDBOX_KEY_GAARA").as_deref() == Some(SANDBOXES_ONLY));
     let plan = || serde_json::from_str::<serde_json::Value>(&served.store.0.lock().unwrap()["settings"]).unwrap()["routing"]["account_plan"]["gaara-sandboxes"].clone();
     assert_eq!(plan(), "pro");
+    // As many jobs at once as that plan runs, until another number is set.
+    let listed = superci(&home, &["runners", "list"], None).1;
+    assert!(listed.lines().any(|l| l.contains("gaara-sandboxes") && l.contains("up to 200 jobs at once")), "{listed}");
     let runs = |label: &str| {
         let (id, queued) = served.github.queue("build", label, served.now_ms());
         assert_eq!(served.webhook(queued), 202);

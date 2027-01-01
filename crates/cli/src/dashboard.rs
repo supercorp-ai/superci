@@ -6205,7 +6205,7 @@ impl Dashboard {
             let running = jobs.iter().filter(on_it).filter(|j| j["started_ms"].is_u64() && !j["ended_ms"].is_u64()).count();
             let day = prov_figs(v, |c| c == p.cloud).1;
             // (Unset: the provider's own number at once, where SuperCI knows it.)
-            let most = p.max_jobs.or_else(|| v.default_jobs_at_once(&provider));
+            let most = p.max_jobs.or_else(|| v.default_jobs_at_once(&p.cloud));
             let queues: Vec<String> = queues.iter().filter(|q| if q.name == default_q { !p.off } else { q.order.contains(&p.cloud) }).map(|q| q.name.clone()).collect();
             let held = match vendor { Some(x) => vendor_held(v, x, p), None => no_spot(p, look).map(|_| ("open", "Not allowed")) };
             let id = vendor.map(|x| x.word.to_string()).unwrap_or(account);
@@ -6392,7 +6392,7 @@ impl Dashboard {
         let day: Vec<&&serde_json::Value> = mine.iter().filter(|j| j["at_ms"].as_u64().is_some_and(|a| a >= since)).collect();
         let running = mine.iter().filter(|j| j["started_ms"].is_u64() && !j["ended_ms"].is_u64()).count();
         // (Each runner's own limit, else its provider's at once; one with neither: no limit in all.)
-        let at_once = |p: &Pool| p.max_jobs.or_else(|| v.default_jobs_at_once(v.records().provider_of(&p.cloud)));
+        let at_once = |p: &Pool| p.max_jobs.or_else(|| v.default_jobs_at_once(&p.cloud));
         let max: Option<u32> = runners.iter().filter(|(_, p)| !p.off).map(|(_, p)| at_once(p)).sum();
         let machine = mine.iter().filter(|j| j["started_ms"].is_u64()).max_by_key(|j| j["at_ms"].as_u64().unwrap_or_default()).map(|j| runs_view::machine_said(j)).filter(|m| !m.is_empty()).unwrap_or_else(|| "—".into());
         let location = match provider.as_str() { "aws" => regions_text(&v.pool_regions(&Pool::of(&word))).replace(", then", ","), "cloudflare" => "Containers".into(), _ => "Sandboxes".into() };
@@ -9471,7 +9471,7 @@ fn step_menu(v: &PlaneView, p: &Pool, dialog: Option<usize>, name: &str, remove:
         return format!(r#"<details class="menu step-menu"><summary class="icon-btn" aria-label="{} settings">{ICON_GEAR}</summary><div class="menu-pop"><span class="menu-note">{}<br>{}{past}</span>{settings}{remove}</div></details>"#, esc(name), esc(&spend_said(p)), esc(&vendor_free(x)))
     }
     let spent = v.spend(&p.cloud);
-    let at_once = match p.max_jobs.or_else(|| v.default_jobs_at_once(v.records().provider_of(&p.cloud))) {
+    let at_once = match p.max_jobs.or_else(|| v.default_jobs_at_once(&p.cloud)) {
         Some(n) => format!("Up to {n} jobs at once"), None => capitalized(&as_many_as_allowed(v.records().provider_of(&p.cloud))),
     };
     let month = match (p.free_only(), p.monthly_usd) { (true, _) => format!("{} this month · free only", usd(spent)), (false, Some(c)) => format!("{} of {} this month", usd(spent), usd(c)), (false, None) => format!("{} this month · no budget", usd(spent)) };
@@ -9579,7 +9579,7 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, look: Option
             return
         }
         // Its settings, alike for every row: jobs at once, a monthly budget, and where it starts machines.
-        let default_jobs = v.default_jobs_at_once(v.records().provider_of(&p.cloud)).map(|n| n.to_string()).unwrap_or_else(|| as_many_as_allowed(v.records().provider_of(&p.cloud)));
+        let default_jobs = v.default_jobs_at_once(&p.cloud).map(|n| n.to_string()).unwrap_or_else(|| as_many_as_allowed(v.records().provider_of(&p.cloud)));
         let value = |n: Option<String>| n.map(|n| format!(r#" value="{n}""#)).unwrap_or_default();
         // (Free only where its cloud gives something for free: Cloudflare's included usage, Modal's credits.)
         let provider = v.records().provider_of(&p.cloud).to_string();
@@ -9594,7 +9594,7 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, look: Option
                 format!(r#"<label class="field"><span>Location</span><select name="location">{opts}</select><small>Where its containers start. Cloudflare places each one; this is the area it starts in.</small></label>"#)
             } else { String::new() };
         dialogs.push_str(&format!(r#"<dialog class="dlg" id="pool-{i}" onclick="if(event.target===this)this.close()"><form method="post" action="/routing" class="dlg-body" onsubmit="superciRegions(this)"><input type="hidden" name="action" value="pool"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><div class="dlg-head">{}<span><strong>{}</strong><small>{}</small></span>{close}</div><label class="field"><span>Jobs at once</span><input type="number" name="max" min="1" max="999" placeholder="{}"{}><small>When this many run, the next job goes to the next provider (or waits). Left empty: {}.</small></label>{budget}{place}<div class="dlg-foot">{take_out}<button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Save</button></div></form></dialog>"#,
-            esc(&p.cloud), esc(&current), logo(&logo_key, 36), esc(&name), esc(&what), esc(&v.default_jobs_at_once(v.records().provider_of(&p.cloud)).map_or("No limit".to_string(), |n| n.to_string())), value(p.max_jobs.map(|n| n.to_string())), esc(&default_jobs)));
+            esc(&p.cloud), esc(&current), logo(&logo_key, 36), esc(&name), esc(&what), esc(&v.default_jobs_at_once(&p.cloud).map_or("No limit".to_string(), |n| n.to_string())), value(p.max_jobs.map(|n| n.to_string())), esc(&default_jobs)));
     });
     // (Those of a plain label that wait for a computer as it is set are said under its row.)
     let waiting: Vec<&serde_json::Value> = jobs.iter().filter(|j| j["state"] == "waiting" && !skips_view::said_in_row(j)).collect();

@@ -238,8 +238,18 @@ impl Sandboxes {
         match (self, plan) { (Sandboxes::E2b, p) if p != Some("pro") => 60, (Sandboxes::Gaara, None | Some("free")) => 300, _ => 24 * 60 }
     }
 
-    /// How many jobs run there at once unless set otherwise: what its first plan runs (Daytona's 10 vCPU: 5 machines).
-    pub fn at_once(self) -> u32 { if self == Sandboxes::Daytona { 5 } else { 10 } }
+    /// How many jobs run there at once unless set otherwise: what its first plan runs (Daytona's 10 vCPU: 5 machines), and
+    /// at Gaara, which says an account's plan, what that plan does (of its 4 CPUs; half as many of its largest).
+    pub fn at_once(self, plan: Option<&str>) -> u32 {
+        match (self, plan) {
+            (Sandboxes::Daytona, _) => 5,
+            (Sandboxes::Gaara, Some("free")) => 2,
+            (Sandboxes::Gaara, Some("starter")) => 60,
+            (Sandboxes::Gaara, Some("pro")) => 200,
+            (Sandboxes::Gaara, Some("scale")) => 625,
+            _ => 10,
+        }
+    }
 
     /// What it said when it refused a machine because the account has as much running as it may, not for what was
     /// asked: one that ends makes room. How much that is depends on the account and on the machines' sizes (on their
@@ -693,7 +703,10 @@ mod tests {
         }
         assert_eq!((Sandboxes::Daytona.sized(size(3, 4, 8)), Sandboxes::Freestyle.sized(size(2, 8, 16)), Sandboxes::E2b.sized(size(3, 4, 8))), (size(4, 8, 10), size(4, 8, 32), size(4, 8, 10)));
         assert_eq!((Sandboxes::E2b.longest_minutes(None), Sandboxes::E2b.longest_minutes(Some("pro")), Sandboxes::Daytona.longest_minutes(None)), (60, 1440, 1440));
-        assert_eq!(KEYED.map(Sandboxes::at_once), [5, 10, 10, 10, 10]);
+        assert_eq!(KEYED.map(|s| s.at_once(None)), [5, 10, 10, 10, 10]);
+        // (By the plan where the provider says it, and there alone.)
+        assert_eq!(["free", "starter", "pro", "scale", "gold"].map(|p| Sandboxes::Gaara.at_once(Some(p))), [2, 60, 200, 625, 10]);
+        assert_eq!(KEYED.map(|s| s.at_once(Some("pro"))), [5, 10, 10, 10, 200]);
         assert_eq!([None, Some("free"), Some("starter"), Some("pro"), Some("scale")].map(|p| Sandboxes::Gaara.longest_minutes(p)), [300, 300, 1440, 1440, 1440]);
         // What one costs an hour: Gaara's by the machine, at its sandboxes' prices and not its CI's; the others' by CPU and GB.
         let usd = |s, cpu, ram_gb| (crate::plane::sandbox_usd_per_hour(s, size(cpu, ram_gb, 8), 1_798_848_000_000) * 1e6).round() / 1e6;

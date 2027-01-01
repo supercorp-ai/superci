@@ -1841,8 +1841,9 @@ pub const MAX_CPU: u32 = 32;
 /// CLI show for one left empty. None: as many as the account itself allows (AWS's CPUs at once, Modal's own limits);
 /// when AWS refuses a machine, the job goes to the next runner in the order. Only Cloudflare, whose containers have no
 /// limit of their own, has one of SuperCI's.
-/// (And a sandbox provider's: as many as its first plan runs, so a key never starts more than that unasked.)
-pub fn jobs_at_once(provider: &str) -> Option<u32> { if provider == "cloudflare" { Some(CLOUDFLARE_JOBS_AT_ONCE) } else { crate::sandboxes::Sandboxes::of(provider).map(|s| s.at_once()) } }
+/// (And a sandbox provider's: as many as the account's plan runs, its first where it says none, so a key never starts
+/// more than that unasked.)
+pub fn jobs_at_once(provider: &str, plan: Option<&str>) -> Option<u32> { if provider == "cloudflare" { Some(CLOUDFLARE_JOBS_AT_ONCE) } else { crate::sandboxes::Sandboxes::of(provider).map(|s| s.at_once(plan)) } }
 
 fn matches_repo(pattern: &str, repo: &str) -> bool {
     pattern == "*" || pattern.eq_ignore_ascii_case(repo)
@@ -6402,7 +6403,7 @@ impl<'a> ControlPlane<'a> {
 
     /// The most jobs a place runs at once: as set for it, or as its provider allows.
     fn most_at_once(&self, place: &str) -> Option<u32> {
-        self.config.routing.pool(place).and_then(|p| p.max_jobs).or(jobs_at_once(self.config.records.provider_of(place)))
+        self.config.routing.pool(place).and_then(|p| p.max_jobs).or(jobs_at_once(self.config.records.provider_of(place), self.plan_of(place)))
     }
 
     /// Whether a limit on jobs at once applies to a job of `queue` placed there.

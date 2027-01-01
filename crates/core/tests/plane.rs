@@ -2510,7 +2510,7 @@ fn jobs_at_once_are_twenty_on_cloudflare_unless_set_and_as_many_as_the_account_a
         assert_eq!(job(&store, 21)["state"], last, "{max_jobs:?}");
         if max_jobs.is_none() { assert_eq!(job(&store, 21)["error"], "waiting: Cloudflare runs 20 at once") }
     }
-    assert_eq!((superci_core::plane::jobs_at_once("cloudflare"), superci_core::plane::jobs_at_once("aws"), superci_core::plane::jobs_at_once("modal")), (Some(20), None, None));
+    assert_eq!((superci_core::plane::jobs_at_once("cloudflare", None), superci_core::plane::jobs_at_once("aws", None), superci_core::plane::jobs_at_once("modal", None)), (Some(20), None, None));
     // AWS with no number set: the 21st and the 30th start too.
     let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
     let mut config = Config::new(PLANE_ID.into());
