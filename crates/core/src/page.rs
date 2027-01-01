@@ -540,7 +540,7 @@ p.note{margin:0;color:var(--muted)}details.more{margin-top:12px}details.more>sum
 @media (max-width:680px){.pool{grid-template-columns:16px 32px minmax(0,1fr) 32px}.pool.in-queue{grid-template-columns:16px 32px minmax(0,1fr) 32px 32px}.pool.in-queue .pool-now{grid-column:3}.pool.in-queue .icon-btn{grid-column:auto;grid-row:1}.pool.still{grid-template-columns:32px minmax(0,1fr) 32px}.pool.still .pool-now{grid-column:2}.pool.still .icon-btn{grid-column:3}.pool.still.bare{grid-template-columns:minmax(0,1fr) auto;grid-auto-flow:row}.pool.still.bare .pool-now{grid-column:1;grid-row:2}.pool.still.bare>.button{grid-column:2;grid-row:1}.pool-now{grid-column:3;grid-row:2;justify-content:flex-start}.pool .icon-btn{grid-column:4;grid-row:1}}
 @media (max-width:980px){.layout{display:block}.side{position:relative;height:auto;padding:12px 16px}.side-foot{margin-top:2px;padding-top:0;gap:2px}.side-update{margin:8px 0}}@media (max-width:980px) and (hover:hover){.side .nav a,.side-search{position:relative}.side .nav a:hover::after,.side-search:hover::after{content:attr(aria-label);position:absolute;left:calc(100% + 10px);top:50%;transform:translateY(-50%);z-index:30;padding:5px 9px;border-radius:7px;background:var(--ink);color:var(--bg);font-size:12px;font-weight:500;white-space:nowrap;pointer-events:none;box-shadow:0 4px 14px rgba(0,0,0,.25)}}
 @media (max-width:680px){.main{padding:0 16px 56px}.bar{padding:12px 0}.row{grid-template-columns:8px minmax(0,1fr)}.row-end{grid-column:2;justify-content:flex-start}}
-:root .dlg{max-height:calc(100dvh - 44px);overflow-y:auto;overscroll-behavior:contain;width:min(462px,calc(100vw - 28px));border:1px solid var(--rule);border-radius:14px;background:var(--card);color:var(--ink);box-shadow:0 12px 64px #000b;scrollbar-width:thin}
+:root .dlg{max-height:calc(100dvh - 44px);overflow-y:auto;white-space:normal;overscroll-behavior:contain;width:min(462px,calc(100vw - 28px));border:1px solid var(--rule);border-radius:14px;background:var(--card);color:var(--ink);box-shadow:0 12px 64px #000b;scrollbar-width:thin}
 :root .dlg:focus{outline:none}
 :root .dlg::backdrop{background:#000a;-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px)}
 @media (prefers-color-scheme:light){:root .dlg{background:#fff;box-shadow:0 10px 38px #1919231a,0 2px 6px #1919230c}:root .dlg::backdrop{background:#17171c38}}
@@ -1123,7 +1123,7 @@ svg.ph{stroke:none!important}.button svg.ph{fill:currentColor!important}
 .chg-page .sec-tools{flex-wrap:wrap;justify-content:flex-end}
 @media (max-width:640px){.rel>summary .rel-tags{display:none}.rel-grants{padding:0 14px 12px 30px}}
 /* A run's number at GitHub (#N): beside its name, quieter. */
-.run-no{color:var(--muted);font-weight:450;font-variant-numeric:tabular-nums;margin-left:6px;white-space:nowrap}.title-line .run-no{font-size:22px;margin-left:0}
+.run-no{color:var(--muted);font-weight:450;font-variant-numeric:tabular-nums;margin-left:6px;white-space:nowrap}.rec-row>span>.run-no{flex:none}.title-line .run-no{font-size:22px;margin-left:0}
 /* A job's tests, in its log's place. */
 .log-tests{padding:4px 16px 16px}[data-log-tests] .ic-tests,[data-log-tests] .ic-log{display:inline-flex}[data-log-tests] [hidden]{display:none}.log-tests[hidden],.log-steps[hidden]{display:none}.t-none{padding:18px 4px;color:var(--muted);font-size:13.5px}
 .t-totals{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:10px 4px 12px;font-size:13.5px;color:var(--muted);border-bottom:1px solid var(--rule-soft)}.t-totals strong{color:var(--ink);font-weight:580}
