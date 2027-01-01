@@ -6675,7 +6675,7 @@ impl Dashboard {
         let routing = v.routing();
         let public: Vec<String> = cloudflare::plane_get(v.plane.url(), &self.status_key, "/github/public-repos").ok().and_then(|r| r["repos"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())).unwrap_or_default();
         let mut seen: Vec<(String, usize, u64)> = vec![];
-        for j in v.jobs().iter().filter(|j| j["provider"] != "gitlab") {
+        for j in v.jobs().iter().filter(|j| !["gitlab", "gitea"].contains(&code_host(j).0)) {
             let Some(r) = j["repo"].as_str().filter(|r| !r.is_empty()) else { continue };
             let at = j["at_ms"].as_u64().unwrap_or_default();
             match seen.iter_mut().find(|s| s.0 == r) { Some(s) => { s.1 += 1; s.2 = s.2.max(at) } None => seen.push((r.to_string(), 1, at)) }
@@ -7018,7 +7018,7 @@ jobs:
         let back = &format!(r#"<a class="crumb" href="/?p=jobs">{}Runs</a>"#, superci_core::icons::icon("ArrowLeft", false));
         let Some(v) = v else { return format!(r#"<div class="bar crumbs">{back}</div><div class="bar"><h1 class="page-title">Job</h1></div>"#) };
         let (id, gl) = self.job_shown.clone();
-        let found = v.jobs().into_iter().find(|j| j["job_id"].as_u64().is_some_and(|n| n.to_string() == id) && (gl.is_empty() || j["gitlab"].as_str() == Some(gl.as_str())));
+        let found = v.jobs().into_iter().find(|j| j["job_id"].as_u64().is_some_and(|n| n.to_string() == id) && (gl.is_empty() || job_which(j) == gl));
         let Some(j) = found.map(|j| with_hosts(v, &j)) else {
             return format!(r#"<div class="bar crumbs">{back}</div><div class="bar"><h1 class="page-title">Job</h1></div><div class="cards">{}</div>"#, empty_state(&icon("jobs"), "Not among the latest jobs", "The control plane keeps the latest jobs; this one is not among them.", ""))
         };
@@ -7113,8 +7113,9 @@ jobs:
         };
         let why = if why.is_empty() || waiting { String::new() } else { format!(r#"<div class="job-why">{why}</div>"#) } + &not_chosen(v, &j) + &skips_view::job_went(v, &j);
         // Its run's other jobs, a menu away (Switch job); and its id, for `superci jobs retrieve`.
-        // (Of its own GitLab connection: another's project may have the same path, run and job ids.)
-        let same_host = |x: &serde_json::Value| x["gitlab"].as_str().unwrap_or_default() == j["gitlab"].as_str().unwrap_or_default();
+        // (Of its own GitLab or Gitea connection: another's project may have the same path, run and job ids.)
+        let of = |x: &serde_json::Value| (code_host(x).0, x["gitlab"].as_str().unwrap_or_default().to_string(), x["gitea"].as_str().unwrap_or_default().to_string());
+        let same_host = |x: &serde_json::Value| of(x) == of(&j);
         let siblings: Vec<&serde_json::Value> = its_run.as_ref().map(|r| jobs.iter().filter(|x| same_host(x) && x["repo"] == r["repo"] && x["run_id"] == r["id"] && r["job_ids"].as_array().is_some_and(|ids| ids.contains(&x["job_id"]))).collect()).unwrap_or_default();
         let switch = if siblings.len() < 2 { String::new() } else {
             let rows = siblings.iter().map(|x| format!(r#"<a href="{}"{}>{}<span>{}</span></a>"#, esc(&job_page_link(x)), if x["job_id"] == j["job_id"] { r#" aria-current="true""# } else { "" }, runs_view::state_icon(job_ended(x).0), esc(&job_names(x).0))).collect::<String>();
@@ -7692,7 +7693,7 @@ jobs:
         // permissions, its deployments.
         let (queues, _) = view_queues(v);
         let jobs = v.jobs();
-        let repos = { let mut r: Vec<&str> = jobs.iter().filter(|j| j["provider"] != "gitlab").filter_map(|j| j["repo"].as_str()).collect(); r.sort_unstable(); r.dedup(); r.len() };
+        let repos = { let mut r: Vec<&str> = jobs.iter().filter(|j| !["gitlab", "gitea"].contains(&code_host(j).0)).filter_map(|j| j["repo"].as_str()).collect(); r.sort_unstable(); r.dedup(); r.len() };
         let order = v.order();
         let not_ready = order.iter().filter(|p| !p.off && !pool_state(v, p, String::new(), self.aws_look()).1.is_empty()).count();
         let healthy = |ok: bool, word: &str| if ok { format!(r#"<span class="svc-ok">{}Healthy</span>"#, superci_core::icons::icon("CheckCircle", true)) } else { format!(r#"<span class="svc-warn">{}{word}</span>"#, superci_core::icons::icon("WarningCircle", true)) };
@@ -8191,7 +8192,8 @@ fn setup_repos(v: &PlaneView) -> Vec<(String, bool, Vec<String>)> {
     let mut out: Vec<(String, bool, Vec<String>)> = vec![];
     for j in &jobs {
         let (Some(repo), provider) = (j["repo"].as_str().filter(|r| !r.is_empty()), j["provider"].as_str().unwrap_or_default()) else { continue };
-        if provider == "local" { continue }
+        // (A repository of Gitea's is switched on by the command line, and its workflows are not looked at yet.)
+        if ["local", "gitea"].contains(&provider) { continue }
         let at = match out.iter().position(|(r, _, _)| r == repo) { Some(at) => at, None => { out.push((repo.to_string(), provider == "gitlab", vec![])); out.len() - 1 } };
         let key = job_key(j["name"].as_str().unwrap_or_default().split(" (").next().unwrap_or_default());
         if !key.is_empty() && !out[at].2.contains(&key) && out[at].2.len() < 30 { out[at].2.push(key) }
@@ -9911,7 +9913,7 @@ fn queue_cards(v: &PlaneView, pools: impl Fn(Option<AsQueue>) -> String) -> Stri
         let takes = past.and_then(|s| s["to"].as_str()).map(str::to_string);
         let first = if past.is_some() { takes.as_ref() } else { order.iter().find(|c| { let p = routing.pool(c).cloned().unwrap_or_else(|| Pool::of(c)); let (_, _, what) = pool_text(v, &p); state_in(v, Some(q), &p, what, None).1.is_empty() && skips_view::off(v, c).is_none() && skips_view::of(v, &q.name, c).is_none() }) };
         let nobody = match past { Some(s) => ("Nowhere yet", if s["fails"] == true { "Jobs fail" } else { "Jobs wait" }), None => ("Waiting", "No runner is ready") };
-        let host = like.map_or("github", |j| if j["provider"] == "gitlab" { "gitlab" } else { "github" });
+        let host = like.map_or("github", |j| code_host(j).0);
         let job_node = match like {
             // (A run from a computer's: the terminal it came from, in a tile as a waiting step's.)
             Some(j) => format!(r#"<a class="flow-node" href="{}">{}<span><b>{}</b><small>{}</small></span></a>"#, esc(&job_page_link(j)), if j["provider"] == "local" { format!(r#"<span class="flow-core term">{}</span>"#, ph("TerminalWindow")) } else { logo(host, 49) }, esc(&job_names(j).0), esc(j["repo"].as_str().unwrap_or_default())),
@@ -10710,7 +10712,8 @@ fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]
     } else { jobs_kpi };
     // Minutes: what the machines ran, and what the code host bills (each job rounded up to a minute).
     let minutes = |m: f64| if m == 0.0 { "0 min".to_string() } else if m >= 6000.0 { format!("{:.0} h", m / 60.0) } else if m >= 100.0 { format!("{:.0} min", m) } else { format!("{:.1} min", m) };
-    let host = if jobs.iter().any(|j| j["provider"] == "gitlab") && jobs.iter().any(|j| j["provider"] != "gitlab") { "GitHub and GitLab" } else if jobs.iter().any(|j| j["provider"] == "gitlab") { "GitLab" } else { "GitHub" };
+    let host = [("github", "GitHub"), ("gitlab", "GitLab"), ("gitea", "Gitea")].iter().filter(|(h, _)| jobs.iter().any(|j| code_host(j).0 == *h)).map(|(_, n)| *n).collect::<Vec<_>>().join(" and ");
+    let host = if host.is_empty() { "GitHub" } else { &host };
     let minutes_spark = spark((0..count).map(|i| (s(i, "minutes"), 0.0, format!("{}: {}", step_name(i), minutes(s(i, "minutes"))))).collect());
     // (Hours from 6,000 minutes on.)
     let minutes_kpi = kpi(minutes(f("machine_minutes")), "Machine time", minutes_spark, format!("{} billable min on {host}", n("billed_minutes")));
@@ -11711,7 +11714,7 @@ fn answered(shared: &Arc<Mutex<Dashboard>>, req: &Req) -> Response {
                     *lock(skips_view::takes()) = (q("takes").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(32).collect(), q("job").chars().filter(|c| c.is_ascii_digit()).take(20).collect());
                 }
                 if q("p") == "queue" { d.queue_shown = q("name").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(32).collect() }
-                if q("p") == "job" { d.job_shown = (q("id").chars().filter(|c| c.is_ascii_digit()).take(20).collect(), q("gl").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(24).collect()) }
+                if q("p") == "job" { d.job_shown = (q("id").chars().filter(|c| c.is_ascii_digit()).take(20).collect(), q("gl").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(40).collect()) }
             };
             shown(&mut lock(shared));
             return Response::new(200, "text/html; charset=utf-8", Dashboard::live(shared, q("p"), q("plane").parse().ok(), new_here, req.last.as_deref(), &shown))

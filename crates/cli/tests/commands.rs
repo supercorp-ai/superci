@@ -40,7 +40,7 @@ fn what_the_control_plane_has_is_read_with_the_kept_key() {
     let (_, runners) = json(&home, &["runners", "list"]);
     assert_eq!(runners["order"].as_array().map(Vec::len), Some(1), "{runners}");
     let (_, connections) = json(&home, &["connections", "list"]);
-    assert_eq!(connections, serde_json::json!({ "github": [], "gitlab": [], "installations": [] }));
+    assert_eq!(connections, serde_json::json!({ "github": [], "gitlab": [], "gitea": [], "installations": [] }));
 
     // Limits, and nothing spent: 0, not -0 (an empty sum of floats is -0.0).
     let limits = superci(&home, &["limits", "retrieve", "--json"]);
