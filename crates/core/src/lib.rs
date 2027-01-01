@@ -27,6 +27,7 @@ pub mod ours;
 pub mod layers;
 pub mod plane;
 pub mod io;
+pub mod keeps;
 pub mod icons;
 pub mod page;
 pub mod people;
