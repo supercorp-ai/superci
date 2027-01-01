@@ -8266,6 +8266,51 @@ fn a_sweep_that_looks_again_starts_none_of_its_own_jobs_twice() {
     }
 }
 
+/// A store that answers for several records at once with what it said of each the first time: a copy behind.
+struct Behind<'a>(&'a Mem, RefCell<BTreeMap<String, Option<String>>>);
+#[async_trait(?Send)]
+impl Store for Behind<'_> {
+    async fn get(&self, k: &str) -> io::Result<Option<String>> { self.0.get(k).await }
+    async fn put(&self, k: &str, v: String) -> io::Result<()> { self.0.put(k, v).await }
+    async fn put_if_absent(&self, k: &str, v: String) -> io::Result<bool> { self.0.put_if_absent(k, v).await }
+    async fn swap(&self, k: &str, was: Option<&str>, v: String) -> io::Result<bool> { self.0.swap(k, was, v).await }
+    async fn delete(&self, k: &str) -> io::Result<()> { self.0.delete(k).await }
+    async fn list(&self, p: &str) -> io::Result<Vec<(String, String)>> { self.0.list(p).await }
+    async fn get_many(&self, keys: &[String]) -> io::Result<Vec<Option<String>>> {
+        let now = self.0.get_many(keys).await?;
+        Ok(keys.iter().zip(now).map(|(k, v)| self.1.borrow_mut().entry(k.clone()).or_insert(v).clone()).collect())
+    }
+}
+
+/// A sweep that looks again while a machine is slow to come, at a store that still has the job it started first as
+/// waiting: that job stands as the sweep wrote it, and gets no second machine.
+#[test]
+fn a_sweep_that_looks_again_at_a_store_that_is_behind_goes_by_what_it_wrote() {
+    const START: u64 = 1_790_000_000_000;
+    let (store, cache, asked, made) = (Mem::default(), Cache::default(), std::cell::Cell::new(0), RefCell::new(vec![]));
+    let woken = |_: u64| { asked.set(asked.get() + 1); true };
+    let time = Passing { now: std::cell::Cell::new(START), woken: &woken };
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
+        if !r.url.starts_with("https://api.freestyle.sh/v5/vms") { return None }
+        if r.url.ends_with("/vms") && r.method == "POST" { made.borrow_mut().push(serde_json::from_str::<serde_json::Value>(body).unwrap()["displayName"].as_str().unwrap().rsplit('-').next().unwrap().to_string()) }
+        Some(Response::new(200, "application/json", serde_json::json!({ "id": format!("vm{}", made.borrow().len()), "state": "running", "statusCode": 0 }).to_string()))
+    });
+    let slow = TakesTime(&clouds, |r: &Request, body: &str| if r.url.ends_with("/vms") && body.contains("-202\"") { 20_000 } else { 0 }, &time);
+    let behind = Behind(&store, RefCell::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.read_settings(&[("SANDBOX_KEY_FREESTYLE".to_string(), "fs-key".to_string())]);
+    config.app = Some(app());
+    store.0.borrow_mut().insert("plane_url".into(), serde_json::json!(PLANE_URL).to_string());
+    for id in [201, 202u64] {
+        let job = serde_json::json!({ "job_id": id, "run_id": 3, "repo": "acme/app", "state": "waiting", "label": "superci/provider=freestyle", "at_ms": START - 60_000 + id, "installation_id": 42, "app_id": 99, "cloud": "", "seen_in_progress": false, "rev": 1 });
+        store.0.borrow_mut().insert(format!("job:{id}"), job.to_string());
+        store.0.borrow_mut().insert(format!("live:{id}"), String::new());
+    }
+    block_on(ControlPlane { store: &behind, http: &slow, clock: &time, timer: &time, config: &config, cache: &cache, containers: None }.alarm()).unwrap();
+    made.borrow_mut().sort();
+    assert!(*made.borrow() == ["201", "202"] && asked.get() > 0 && [201, 202].into_iter().all(|id| job(&store, id)["state"] == "launched"), "{:?} {} {}", made.borrow(), asked.get(), job(&store, 201));
+}
+
 /// AWS taking two minutes and more over the one spot machine asked for: the job that asks for just the same waits for that
 /// answer, also when the sweep looks again meanwhile, and is started once AWS has given one. It looks again for two
 /// minutes and no longer: the rest of its work waits.
@@ -15384,8 +15429,13 @@ fn a_job_that_names_a_label_taken_out_of_this_ci_is_said_to_wait_and_starts_once
     sweep(&dropped);
     assert!(!started(8) && !started(13), "nothing is started for a label this CI has no more");
 
-    // The label back: what GitHub still holds is started, what is over is not, and nothing is said to wait.
+    // The label back: what GitHub still holds is started, a route job's too, what is over is not, and nothing is said to
+    // wait. (A record that cannot be read is no job.)
+    run(&dropped, labelled("queued", 15, "acme/app", None, "superci/route"));
+    store.0.borrow_mut().insert("gone-label:16".into(), "?".into());
     sweep(&both);
+    assert!(store.0.borrow().contains_key("route:15") && !started(15));
+    store.0.borrow_mut().remove("gone-label:16");
     assert!(started(8) && ![9, 10, 11, 12, 13].into_iter().any(started), "{:?}", store.0.borrow().keys().filter(|k| k.starts_with("job:")).collect::<Vec<_>>());
     assert_eq!((job(&store, 8)["label"].as_str(), waiting(&both), waiting(&dropped)), (Some("superci/cpu=2"), none.clone(), none.clone()));
 
@@ -15436,6 +15486,9 @@ fn jobs_that_waited_for_a_label_are_started_a_few_at_a_time_and_none_is_lost() {
     // Of an App, and of a GitLab, connected no more.
     let of = |more: serde_json::Value| { let mut g = serde_json::json!({ "label": "superci", "repo": "acme/app", "link": "", "at_ms": clock.0.get() }); g.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); g.to_string() };
     store.0.borrow_mut().insert("gone-label:201".into(), of(serde_json::json!({ "app_id": 999, "github": {} })));
+    // (And of the App that is connected, with no job of its in the record.)
+    store.0.borrow_mut().insert("gone-label:203".into(), of(serde_json::json!({ "app_id": 99 })));
+    store.0.borrow_mut().insert("gone-label:204".into(), of(serde_json::json!({ "app_id": 99, "github": {} })));
     store.0.borrow_mut().insert("gone-label:glgone-202".into(), of(serde_json::json!({ "gitlab": ["gone", { "job_id": 202, "status": "pending", "project_id": 1, "project": "acme/app", "pipeline_id": 2, "name": "test", "stage": "", "runner_id": null, "git_ref": null, "tag": false, "default_branch": null }] })));
     sweep(&both, &wakes);
     assert_eq!((started(), kept()), (12, 0));
@@ -15509,7 +15562,9 @@ fn a_label_taken_out_before_an_update_is_known_by_the_jobs_it_ran() {
 /// is cancelled or the label is back, which starts it.
 #[test]
 fn a_gitlab_job_that_names_a_label_taken_out_of_this_ci_is_said_to_wait_and_starts_once_it_is_back() {
-    let (store, clouds, wakes, cache, own) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default(), OwnContainers::default());
+    // (1982 names both of this CI's labels: which it is for cannot be told.)
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| r.url.ends_with("/projects/380/jobs/1982").then(|| Response::new(200, "application/json", r#"{"id":1982,"status":"pending","tag_list":["superci","acmeci"]}"#.to_string())));
+    let (store, wakes, cache, own) = (Mem::default(), Wakes::default(), Cache::default(), OwnContainers::default());
     let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
     let mut both = Config::new(PLANE_ID.into());
     both.containers = true;
@@ -15533,6 +15588,8 @@ fn a_gitlab_job_that_names_a_label_taken_out_of_this_ci_is_said_to_wait_and_star
     sweep(&both);
     let started = |id: u64| store.0.borrow().contains_key(&format!("job:gl{id}"));
     assert_eq!((started(1977), started(1979), started(1978), waiting()), (true, false, false, serde_json::json!([])));
+    event(&both, 1982, "pending");
+    assert!(!store.0.borrow().keys().any(|k| k.contains("1982")));
 }
 
 #[test]
@@ -17537,6 +17594,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_machine_whose_runner_is_still_its_jobs_is_put_on_the_record_another_request_wrote,
         machines_that_do_not_come_up_keep_no_other_job_waiting,
         a_sweep_that_looks_again_starts_none_of_its_own_jobs_twice,
+        a_sweep_that_looks_again_at_a_store_that_is_behind_goes_by_what_it_wrote,
         a_job_alike_one_that_aws_is_slow_to_answer_waits_for_that_answer,
         of_jobs_that_wait_for_the_same_spot_machine_one_is_asked_for_and_all_start_once_there_are_some,
         of_many_jobs_that_wait_for_one_place_on_a_computer_one_registers_a_runner,

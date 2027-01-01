@@ -1153,7 +1153,8 @@ fn address(given: &str) -> Option<String> {
     let whole = if given.contains("://") { given.to_string() } else { format!("http{}://{given}", if here(given) { "" } else { "s" }) };
     let at = whole.split(['?', '#']).next().unwrap_or_default().trim_end_matches('/');
     let (scheme, rest) = at.split_once("://")?;
-    ((scheme == "https" && !rest.is_empty() || scheme == "http" && here(rest)) && !rest.contains(char::is_whitespace)).then(|| at.to_string())
+    // (Something comes after `://`: with the slashes at its end gone, an address of nothing has no `://` left.)
+    ((scheme == "https" || scheme == "http" && here(rest)) && !rest.contains(char::is_whitespace)).then(|| at.to_string())
 }
 
 #[cfg(test)]
@@ -1186,7 +1187,7 @@ fn join(given: &str, plane: &str, name: Option<&str>, folder: &Path, again: &str
         let (at, status, got) = asks_to_join(plane, name)?;
         if status != 200 { return Err(Fail::Failed(got["error"].as_str().map_or_else(|| format!("No SuperCI control plane is at {at}. Its address is in the dashboard, under Providers, Your computers, Add a computer."), str::to_string))) }
         // (A page's address of one it is in: the code just given is over by itself.)
-        if let Some(k) = joins(folder).into_iter().find(|k| k.plane == at && at != plane) { return Ok(k) }
+        if let Some(k) = joins(folder).into_iter().find(|k| k.plane == at) { return Ok(k) }
         let (code, device) = (got["code"].as_str().unwrap_or_default().to_string(), got["device"].as_str().unwrap_or_default().to_string());
         println!("Approve this computer with the code {code}: on the dashboard (Providers → Your own computer), or `superci hosts approve {code}`.");
         said(json!({ "state": "joining", "plane": given.trim(), "code": code, "at_ms": now_ms() }));

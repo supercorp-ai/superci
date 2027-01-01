@@ -184,9 +184,14 @@ fn a_pages_address_leads_to_its_control_plane() {
     assert_eq!((joins(&served, &folder.join("c"), &at).1.as_str(), asked.lock().unwrap().len()), ("Not here either", 1));
     let (at, _) = page(409, r#"{"error":"Somewhere else","plane":"ftp://example.com"}"#);
     assert_eq!(joins(&served, &folder.join("d"), &at).1, "Somewhere else");
+    // One that leads to where nobody answers.
+    let gone = format!("http://127.0.0.1:{}", superci_testkit::free_port());
+    let (at, _) = page(409, serde_json::json!({ "error": "x", "plane": gone }).to_string());
+    let said = joins(&served, &folder.join("f"), &at).1;
+    assert!(said.contains(&format!("The control plane at {gone} did not answer: ")), "{said}");
     // A site that is no SuperCI at all.
     let (at, _) = page(404, "<h1>Not found</h1>");
     assert_eq!(joins(&served, &folder.join("e"), &at).1, format!("No SuperCI control plane is at {at}. Its address is in the dashboard, under Providers, Your computers, Add a computer."));
-    for f in ["b", "c", "d", "e"] { assert!(kept(&folder.join(f)).is_empty()) }
+    for f in ["b", "c", "d", "e", "f"] { assert!(kept(&folder.join(f)).is_empty()) }
     let _ = std::fs::remove_dir_all(&folder);
 }
