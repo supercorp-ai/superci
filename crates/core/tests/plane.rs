@@ -16000,6 +16000,33 @@ fn a_removed_label_that_others_serve_is_ignored_once_somebody_says_so() {
     assert_eq!(said(), looked(1));
 }
 
+/// A label put in and taken out between two sweeps, which an idle control plane makes every five minutes: known all the
+/// same, from the status a dashboard or the CLI reads once it has changed one.
+#[test]
+fn a_label_in_use_for_less_than_a_sweep_is_known_from_the_status_read_meanwhile() {
+    let (store, clouds, wakes, cache, clock) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default(), MovingClock(std::cell::Cell::new(1_790_000_000_000)));
+    let mut one = Config::new(PLANE_ID.into());
+    one.app = Some(app());
+    one.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    let both = Config { more_labels: vec!["acmeci".into()], ..one.clone() };
+    let on = |config: &Config, r: Request| block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config, cache: &cache, containers: None }.handle(r));
+    let status = |config: &Config| json(&on(config, get("/status?light=1").with_header("authorization", "Bearer dashboard-session-key-1")));
+    let known = || store.0.borrow().get("labels-known").cloned();
+    assert_eq!(status(&one)["labels_removed"], serde_json::json!([]));
+    assert_eq!(known().as_deref(), Some(r#"{"superci":0}"#));
+    status(&both);
+    assert_eq!(known().as_deref(), Some(r#"{"acmeci":0,"superci":0}"#));
+    // (Written when one is new, and not each time a page is opened.)
+    let written = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = written.clone();
+    store.meddling(move |op, k, _| if (op, k) == ("put", "labels-known") { count.set(count.get() + 1) });
+    (status(&both), status(&one));
+    assert_eq!(written.get(), 0);
+    assert_eq!(on(&one, labelled("queued", 8, "acme/app", None, "acmeci")).status, 202);
+    clock.0.set(clock.0.get() + 60_000);
+    assert_eq!(status(&one)["labels_gone"][0]["label"], "acmeci");
+}
+
 #[test]
 fn a_runner_service_known_not_to_be_on_the_organization_gets_no_job_until_it_is() {
     use std::cell::{Cell, RefCell as Cel};
@@ -17754,6 +17781,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_label_taken_out_before_an_update_is_known_by_the_jobs_it_ran,
         a_gitlab_job_that_names_a_label_taken_out_of_this_ci_is_said_to_wait_and_starts_once_it_is_back,
         a_removed_label_that_others_serve_is_ignored_once_somebody_says_so,
+        a_label_in_use_for_less_than_a_sweep_is_known_from_the_status_read_meanwhile,
         an_app_github_says_nothing_of_is_not_said_to_be_installed_nowhere,
         a_gitlab_project_whose_webhooks_gitlab_did_not_tell_is_not_passed_over,
         a_runner_service_known_not_to_be_on_the_organization_gets_no_job_until_it_is,
