@@ -1904,9 +1904,9 @@ impl Dashboard {
         if !(1..=24).contains(&name.len()) || !name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) { return Err("A key's name is letters and digits, 24 at most (agent, ci2).".into()) }
         if !(1..=366).contains(&days) { return Err("A key lasts from 1 to 366 days.".into()) }
         let seen = view::plane_view(&plane, Some(&self.status_key));
-        if view::older(seen.version.as_deref(), "0.11.0") { return Err("Update the control plane first: read keys need control plane 0.11.0 or newer (`superci planes update`).".into()) }
+        if seen.is_before("0.11.0") { return Err("Update the control plane first: read keys need control plane 0.11.0 or newer (`superci planes update`).".into()) }
         // (A key that may also start runs from a computer says so after its hash.)
-        if runs && view::older(seen.version.as_deref(), "0.18.0") { return Err("Update the control plane first: keys that start runs need control plane 0.18.0 or newer (`superci planes update`).".into()) }
+        if runs && seen.is_before("0.18.0") { return Err("Update the control plane first: keys that start runs need control plane 0.18.0 or newer (`superci planes update`).".into()) }
         // (One that answers and does not take this computer's key: why, rather than "did not answer".)
         let refused = self.key_refused(&seen);
         let status = seen.status.clone().or_else(|| status_soon(plane.url(), &self.status_key)).ok_or_else(|| refused.unwrap_or_else(|| "The control plane did not answer: try again in a few seconds".to_string()))?;
@@ -1953,7 +1953,7 @@ impl Dashboard {
     pub fn kept_secrets_said(&mut self) -> Result<serde_json::Value> {
         let plane = self.plane()?;
         let seen = view::plane_view(&plane, Some(&self.status_key));
-        if view::older(seen.version.as_deref(), "0.19.13") { return Err("Update the control plane first: secrets for runs from a computer need control plane 0.19.13 or newer (`superci planes update`).".into()) }
+        if seen.is_before("0.19.13") { return Err("Update the control plane first: secrets for runs from a computer need control plane 0.19.13 or newer (`superci planes update`).".into()) }
         cloudflare::plane_get(plane.url(), &self.status_key, "/secrets")
     }
 
@@ -3762,7 +3762,7 @@ impl Dashboard {
                 let which = match field("which").as_str() {
                     "new" if have.is_empty() => String::new(),
                     "new" => {
-                        if view::older(seen.version.as_deref(), "0.9.37") { return Ok(message(409, "Update the control plane first", "Another GitLab needs control plane 0.9.37 or newer (Control plane → Update).")) }
+                        if seen.is_before("0.9.37") { return Ok(message(409, "Update the control plane first", "Another GitLab needs control plane 0.9.37 or newer (Control plane → Update).")) }
                         format!("g{}", superci_core::crypto::random_id(5).to_lowercase())
                     }
                     id if id.is_empty() || have.iter().any(|(h, ..)| h == id) => id.to_string(),
@@ -4306,7 +4306,7 @@ impl Dashboard {
                 let owner = match github_owner(host.as_deref(), &login) { Ok(o) => o, Err(e) => return Ok(message(400, "Check the name", &esc(&e))) };
                 // A further organization: only a control plane that knows several (an older one would not see its App).
                 let seen = view::plane_view(&plane, Some(&self.status_key));
-                if host.is_some() && view::older(seen.version.as_deref(), "0.9.34") {
+                if host.is_some() && seen.is_before("0.9.34") {
                     return Ok(message(409, "Update the control plane first", "GitHub Enterprise needs control plane 0.9.34 or newer (Control plane → Update)."))
                 }
                 if seen.github && view::older(seen.version.as_deref(), "0.9.31") && !seen.app_owner().is_some_and(|o| o.eq_ignore_ascii_case(&owner.login)) {
