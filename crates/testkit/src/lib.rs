@@ -74,8 +74,11 @@ pub fn said_port(child: &mut std::process::Child, said: &str) -> u16 {
 pub fn free_port() -> u16 {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     std::iter::repeat_with(|| 20_000 + (std::process::id().wrapping_mul(131).wrapping_add(NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)) % 12_000) as u16)
-        .find(|port| held(*port) && TcpListener::bind(("127.0.0.1", *port)).is_ok()).expect("it goes on until one is free")
+        .find(|port| free(*port)).expect("it goes on until one is free")
 }
+
+/// Whether a port can be given to a test: no other was given it, and nothing listens on it.
+pub(crate) fn free(port: u16) -> bool { held(port) && TcpListener::bind(("127.0.0.1", port)).is_ok() }
 
 /// Whether a port is this program's from now on: a file of its name among every test program's, locked until this one ends.
 pub(crate) fn held(port: u16) -> bool {
