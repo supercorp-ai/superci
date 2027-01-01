@@ -11,12 +11,14 @@ window.superciDesign = (root) => {
     const wide = [...root.querySelectorAll('*')].filter(e => seen(e) && e.getBoundingClientRect().right > W + 1 && ![...e.children].some(c => c.getBoundingClientRect().right > W + 1) && !e.closest('[style*="overflow"],pre,.code-lines,.uc'));
     out.push(`wider than the screen (${document.documentElement.scrollWidth} > ${W}): ` + wide.slice(0, 3).map(name).join('; '));
   }
-  // 2. Text cut off: an element that clips what it holds, holding more than it shows, with no ellipsis to say so.
+  // 2. Text cut off: an element that clips what it holds, holding more than it shows, with no ellipsis to say so. A number
+  // is whole even so: "#18…" is another run's.
   for (const e of root.querySelectorAll('*')) {
     if (!seen(e) || ![...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) continue;
     const s = getComputedStyle(e);
     const clips = ['hidden', 'clip'].includes(s.overflowX) || ['hidden', 'clip'].includes(s.overflow);
     if (clips && e.scrollWidth > e.clientWidth + 2 && s.textOverflow !== 'ellipsis') out.push('text cut off: ' + name(e));
+    else if (clips && e.scrollWidth > e.clientWidth && /^[#$~<]*\d[\d.,:/ ]*$/.test(e.textContent.trim())) out.push('number cut off: ' + name(e));
   }
   // 3. Controls on top of each other.
   const ctl = [...root.querySelectorAll('a[href],button,input:not([type=hidden]),select,textarea,summary')].filter(e => seen(e) && !e.closest('dialog:not([open])'));

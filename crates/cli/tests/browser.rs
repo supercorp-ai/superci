@@ -22222,6 +22222,10 @@ fn every_page_and_dialog_holds_together_at(width: u32, height: u32) {
     let served = serve(|c| (c.aws_own, c.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())),
         Some(superci_core::aws::Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: Some("tok".into()), expires_at_ms: u64::MAX })));
     let (home, checkout) = common::everything(&served);
+    // (And a run of GitHub's, with a number, whose workflow has a long name.)
+    let (id, _) = served.github.queue("test (ubuntu-latest, 1)", "superci", served.now_ms());
+    served.github.set_workflow_name(id, "Build, test and publish every package of the workspace");
+    for event in [served.github.event("queued", id), served.github.start_elsewhere(id, "blacksmith-4vcpu-1"), served.github.finish(id, "success", "2026-10-15T10:00:00.0000000Z ok", served.now_ms())] { assert_eq!(served.webhook(event), 202) }
     let (mut child, link) = dashboard(&home);
     let (_, pages) = common::crawled(&link);
     assert!(pages.len() >= 15, "too few pages read: {pages:?}");

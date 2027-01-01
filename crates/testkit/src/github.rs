@@ -392,6 +392,9 @@ impl GitHub {
         self.event("queued", id)
     }
 
+    /// Its workflow's name (another than "Build and Test").
+    pub fn set_workflow_name(&self, id: u64, name: &str) { self.hub.lock().unwrap().jobs.get_mut(&id).unwrap()["workflow_name"] = name.into() }
+
     /// Its run's workflow (another than the fixture's), by its id.
     pub fn set_workflow(&self, id: u64, workflow_id: u64) { self.hub.lock().unwrap().jobs.get_mut(&id).unwrap()["workflow_id"] = workflow_id.into() }
 

@@ -448,7 +448,7 @@ pub fn crawled_by(get: &dyn Fn(&str) -> String) -> (BTreeSet<String>, Vec<String
 
 /// A CI with one of everything a page offers forms for, signed in to every cloud (the test kit's stand-ins): GitHub
 /// and GitLab connected, a run played, its own AWS account and a second one, Modal's and Cloudflare's further
-/// accounts, further runners, runner services, two queues with limits. Its workspace, and what to remove after.
+/// accounts, further runners, providers a route job reaches, three queues, one with limits. Its workspace, and what to remove after.
 pub fn everything(served: &superci_testkit::Served) -> (std::path::PathBuf, std::path::PathBuf) {
     use superci_testkit::PLANE;
     served.connect_github();
@@ -464,7 +464,9 @@ pub fn everything(served: &superci_testkit::Served) -> (std::path::PathBuf, std:
         "accounts": [{ "name": "aws-acme", "provider": "aws", "cloud_id": account }, { "name": "modal-acme-two", "provider": "modal", "cloud_id": "acme-two" }, { "name": "cf-globex", "provider": "cloudflare", "cloud_id": second }],
         "runners": [{ "name": "aws-acme", "account": "aws-acme" }, { "name": "aws-acme-on-demand", "account": "aws-acme", "on_demand": true }, { "name": "modal-acme-two", "account": "modal-acme-two" },
             { "name": "modal-acme-two-functions", "account": "modal-acme-two", "function": true }, { "name": "cf-globex", "account": "cf-globex" }],
-        "queues": [{ "name": "standard", "order": ["aws", "aws-acme", "cloudflare", "modal", "blacksmith", "github"] }, { "name": "release", "order": ["aws-on-demand"], "max_jobs": 2, "monthly_usd": 40.0, "pins": ["acme/app"] }] }).to_string());
+        "queues": [{ "name": "standard", "order": ["aws", "aws-acme", "cloudflare", "modal", "blacksmith", "github"] }, { "name": "release", "order": ["aws-on-demand"], "max_jobs": 2, "monthly_usd": 40.0, "pins": ["acme/app"] },
+            // (One whose providers only a route job reaches: its page has the window that writes one.)
+            { "name": "vendor", "order": ["blacksmith", "github"] }] }).to_string());
     served.store.0.lock().unwrap().insert("aws:connection:aws-acme".into(), serde_json::json!({ "account_id": account, "region": "eu-west-1", "regions": ["eu-west-1", "eu-west-2"],
         "role_arn": format!("arn:aws:iam::{account}:role/superci-plane-{PLANE}"), "connected": true, "error": null, "name": "aws-acme" }).to_string());
     let checkout = temp("checkout");
