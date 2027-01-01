@@ -40,5 +40,17 @@
     "now": null,
     "why": "While GitHub does not answer, the status says that it does not know where the App is installed (null), where it said nowhere ([]), on which the dashboard asked to install it again.",
     "users": "none: a dashboard or CLI of the last release reads null as it read an empty list, and says the same."
+  },
+  "program · crates/plane-cloudflare/src": {
+    "was": "v0.35.0",
+    "now": "changed",
+    "why": "The names of the settings it reads have Gitea's connections among them (GITEA, GITEA_<name>).",
+    "users": "none: a control plane with no such setting reads and does what it did."
+  },
+  "program · crates/plane-modal/src": {
+    "was": "v0.35.0",
+    "now": "changed",
+    "why": "The launcher says that it runs no Gitea jobs, as it says of other work it does not know.",
+    "users": "none: a control plane sends Modal no Gitea job."
   }
 }

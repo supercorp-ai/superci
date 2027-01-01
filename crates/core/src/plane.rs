@@ -521,6 +521,8 @@ pub struct Job {
     /// is of that time), and its run's page there.
     #[serde(default, skip_serializing_if = "String::is_empty")] pub gitea: String,
     #[serde(default, skip_serializing_if = "no_time")] pub gitea_again: u32,
+    /// The job its runner was given by Gitea instead of it (its machine, and what this record says of it, are that one's).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub gitea_ran: Option<u64>,
     #[serde(default, skip_serializing_if = "String::is_empty")] pub web: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub tags: Vec<String>,
     /// Its name and its workflow's (GitLab: its stage), for people to tell jobs apart.

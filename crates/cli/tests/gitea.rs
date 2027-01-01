@@ -168,6 +168,61 @@ fn a_refused_job_gets_no_machine_and_one_a_runner_took_all_the_same_is_refused_b
     assert_eq!(ask(&served, "POST", &format!("/gitea/check?gt={other}&t={}", its["check"].as_str().unwrap()), None, json!({})).1, "ok");
 }
 
+/// Where Gitea cancels no runs, a refused job waits on, and the runner made for another is given it: refused before Docker,
+/// and the other gets a machine of its own at once, under a record of its own.
+#[test]
+fn a_job_whose_runner_was_given_a_refused_one_gets_another_machine() {
+    let (served, key) = with_computer(|c| {
+        let mut q = standard_queue(&c.routing, &Default::default());
+        q.allow.branches = vec!["main".into()];
+        c.records.queues = vec![q];
+    });
+    served.gitea.version("1.26.2");
+    let other = served.gitea.run("push", "ci.yml@refs/heads/other");
+    let (refused, event) = served.gitea.queue_in(other, "tests", &["superci"], served.now_ms());
+    served.gitea_webhook(event);
+    assert!(record(&served, &refused.to_string())["refused"].is_string() && served.gitea.job(refused)["status"] == "queued");
+    let (main, event) = served.gitea.queue("tests", &["superci"], served.now_ms());
+    served.gitea_webhook(event);
+    let first = record(&served, &main.to_string());
+    hello(&served, &key, &[]);
+    let (took, begun) = served.gitea.take(first["runner_id"].as_u64().unwrap(), served.now_ms()).unwrap();
+    assert_eq!(took, refused);
+    // (Told twice: asked for once.)
+    for _ in 0..2 { assert_eq!(served.gitea_webhook(begun.clone()), 200); }
+    let (was, now) = (record(&served, &main.to_string()), record(&served, &format!("{main}-r1")));
+    assert!(was["gitea_ran"] == refused && was["state"] == "running" && now["state"] == "launched" && now["runner_id"] != was["runner_id"] && record(&served, &format!("{main}-r2")).is_null(), "{was} {now}");
+    served.gitea_webhook(served.gitea.finish(refused, "failure", "", served.now_ms()));
+    let was = record(&served, &main.to_string());
+    assert!(was["state"] == "done" && was["conclusion"].is_null() && was["error"].as_str().unwrap().contains("another job"), "{was}");
+    assert_eq!(record(&served, &refused.to_string())["conclusion"], "failure");
+    hello(&served, &key, &[]);
+    let (took, begun) = served.gitea.take(now["runner_id"].as_u64().unwrap(), served.now_ms()).unwrap();
+    assert!(took == main && served.gitea_webhook(begun) == 200);
+    served.gitea_webhook(served.gitea.finish(main, "success", "", served.now_ms()));
+    assert_eq!(record(&served, &format!("{main}-r1"))["conclusion"], "success");
+}
+
+/// Two jobs with the label, each runner given the other's: each record says how its own job ended.
+#[test]
+fn two_jobs_that_swap_runners_each_end_as_their_own() {
+    let (served, key) = with_computer(|_| {});
+    let (one, event) = served.gitea.queue("one", &["superci"], served.now_ms());
+    served.gitea_webhook(event);
+    let (two, event) = served.gitea.queue("two", &["superci"], served.now_ms());
+    served.gitea_webhook(event);
+    hello(&served, &key, &[]);
+    // (The second's runner asks first, and is given the first.)
+    for (of, is) in [(two, one), (one, two)] {
+        let (took, begun) = served.gitea.take(record(&served, &of.to_string())["runner_id"].as_u64().unwrap(), served.now_ms()).unwrap();
+        assert!(took == is && served.gitea_webhook(begun) == 200);
+    }
+    served.gitea_webhook(served.gitea.finish(one, "failure", "", served.now_ms()));
+    served.gitea_webhook(served.gitea.finish(two, "success", "", served.now_ms()));
+    for (id, ended) in [(one, "failure"), (two, "success")] { let j = record(&served, &id.to_string()); assert!(j["state"] == "done" && j["conclusion"] == ended, "{j}"); }
+    assert!(record(&served, &format!("{one}-r1")).is_null() && record(&served, &format!("{two}-r1")).is_null());
+}
+
 /// Jobs no machine here is for: said, and their run cancelled once nothing else of it runs; where Gitea cancels no
 /// runs by its API, left waiting, with that said too.
 #[test]

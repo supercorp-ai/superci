@@ -63,7 +63,7 @@ impl<'a> ControlPlane<'a> {
         self.timer.wake_in(300_000).await?;
         match ev.status.as_str() {
             "queued" => self.gitea_queued(g, ev, plane_url).await,
-            "in_progress" => self.gitea_began(g, ev).await,
+            "in_progress" => self.gitea_began(g, ev, plane_url).await,
             "completed" => self.gitea_ended(g, ev, plane_url).await,
             // (`waiting`, `pending`: it waits for other jobs, or for an approval. Gitea says when it is queued.)
             _ => Ok(Response::text(200, "not waiting for a runner")),
@@ -76,17 +76,24 @@ impl<'a> ControlPlane<'a> {
     async fn gitea_queued(&self, g: &Gitea, ev: GiteaJob, plane_url: &str) -> Result<Response> {
         let [label] = ev.labels.as_slice() else { return Ok(Response::text(200, "not ours")) };
         if self.config.parse(label).is_none() { return Ok(Response::text(200, "not ours")) }
-        let (mut key, mut again) = self.gitea_key(&g.id, ev.id).await?;
+        let (key, mut again) = self.gitea_key(&g.id, ev.id).await?;
         if let Some(before) = get_json::<Job>(self.store, &key).await? {
-            // Known, unless Gitea said that it ended: then it is run again, under the id it had.
-            if before.conclusion.is_none() { return Ok(Response::text(200, "known")) }
+            // Known, unless Gitea said that it ended: then it is run again, under the id it had. Or its machine ran another
+            // job to its end, and none comes for this one.
+            let without = over(&before) && before.gitea_ran.is_some() && !self.live_jobs().await?.iter().any(|(_, j)| j.on_gitea() && j.gitea == g.id && j.for_job == Some(ev.id) && !over(j));
+            if before.conclusion.is_none() && !without { return Ok(Response::text(200, "known")) }
             again += 1;
-            key = format!("job:gt{}", record(&g.id, ev.id, again));
         }
         // As Gitea has it now (an event can be late, and says nothing that is taken on trust).
         let there = gitea::job(self.http, g, &ev.repo, ev.id).await?;
         if there.status != "queued" || there.labels != ev.labels { return Ok(Response::text(200, "not queued")) }
-        let mut job = Job { job_id: ev.id, run_id: there.run_id, repo: ev.repo.clone(), state: "launching".into(), at_ms: self.clock.now_ms(), label: label.clone(),
+        self.gitea_claim(g, there, label, again, plane_url).await
+    }
+
+    /// A job that waits at Gitea, a record of it made and a machine asked for.
+    async fn gitea_claim(&self, g: &Gitea, there: GiteaJob, label: &str, again: u32, plane_url: &str) -> Result<Response> {
+        let (ev, key) = (&there, format!("job:gt{}", record(&g.id, there.id, again)));
+        let mut job = Job { job_id: ev.id, run_id: there.run_id, repo: ev.repo.clone(), state: "launching".into(), at_ms: self.clock.now_ms(), label: label.to_string(),
             provider: "gitea".into(), gitea: g.id.clone(), gitea_again: again, name: there.name.clone(), web: there.page.clone(), ..Default::default() };
         // (What its run is for: shown with it, and its times are told apart by its workflow. Not known: it runs the same.)
         if let Ok((facts, _)) = gitea::run_facts(self.http, g, &ev.repo, there.run_id).await {
@@ -111,21 +118,34 @@ impl<'a> ControlPlane<'a> {
     }
 
     /// A job began on a runner. The record that follows a machine is the one of the job its runner was made for.
-    async fn gitea_began(&self, g: &Gitea, ev: GiteaJob) -> Result<Response> {
+    async fn gitea_began(&self, g: &Gitea, ev: GiteaJob, plane_url: &str) -> Result<Response> {
         let Some(runner) = self.gitea_runner_of(g, &ev).await? else { return Ok(Response::text(200, "not on a runner of ours")) };
         let (key, _) = self.gitea_key(&g.id, ev.id).await?;
         let Some(mut j) = get_json::<Job>(self.store, &runner.job).await? else { return Ok(Response::text(200, "ok")) };
-        if runner.job != key {
-            // Another job than the runner's own: this job's machine, still coming, is for the runner's job now.
-            if let Some(mut own) = get_json::<Job>(self.store, &key).await?.filter(|o| active(o) && !o.seen_in_progress) {
-                own.for_job = Some(j.for_job.unwrap_or(j.job_id));
-                self.keep(&key, &own).await?;
-            }
-        }
         if over(&j) { return Ok(Response::text(200, "ok")) }
+        // Another job than the runner's own: this job's machine, still coming, is for the runner's job now. One that has
+        // none (refused, given up on, or never told of) leaves that job with none: another is asked for.
+        let (waits, told) = (j.for_job.unwrap_or(j.job_id), j.gitea_ran == Some(ev.id));
+        let mut without = false;
+        if runner.job != key {
+            match get_json::<Job>(self.store, &key).await?.filter(|o| (active(o) || o.state == "waiting") && !o.seen_in_progress) {
+                Some(mut own) => { own.for_job = Some(waits); self.keep(&key, &own).await? }
+                None if !told && waits != ev.id => {
+                    without = true;
+                    j.error = Some(format!("Gitea gave its runner another job ({}), so SuperCI asked for another machine for this one", ev.name.chars().take(100).collect::<String>()));
+                }
+                None => {}
+            }
+            j.gitea_ran = Some(ev.id);
+        }
         (j.for_job, j.state, j.seen_in_progress) = (None, "running".into(), true);
         j.started_ms.get_or_insert(ev.started_ms.unwrap_or(self.clock.now_ms()));
         self.keep(&runner.job, &j).await?;
+        if without {
+            let there = gitea::job(self.http, g, &j.repo, waits).await?;
+            let (_, again) = self.gitea_key(&g.id, waits).await?;
+            if there.status == "queued" && there.labels == [j.label.clone()] { return self.gitea_claim(g, there, &j.label, again + 1, plane_url).await }
+        }
         Ok(Response::text(200, "ok"))
     }
 
@@ -141,7 +161,8 @@ impl<'a> ControlPlane<'a> {
             if let Some(mut j) = get_json::<Job>(self.store, &r.job).await? {
                 let lost = j.interrupted && conclusion == "failure";
                 if !over(&j) { j.state = if conclusion == "cancelled" { "cancelled" } else if lost { "failed" } else { "done" }.into() }
-                j.conclusion = Some(conclusion.clone());
+                // (How another job ended that its runner was given is that job's.)
+                if r.job == key { j.conclusion = Some(conclusion.clone()) } else { j.gitea_ran = Some(ev.id) }
                 if let Some(at) = ev.started_ms { j.started_ms.get_or_insert(at); }
                 j.ended_ms.get_or_insert(ev.ended_ms.unwrap_or(now));
                 // Its machine taken back while it ran: the job it was running is run again once its run is over (see
@@ -318,8 +339,15 @@ impl<'a> ControlPlane<'a> {
     /// A job with a machine as Gitea has it now, where an event did not come: what it would have said is done.
     pub(super) async fn gitea_settle(&self, j: &Job, plane_url: &str) -> Result<Stands> {
         let Some(g) = self.gitea_of(j) else { return Ok(Stands::Unknown) };
+        // (What its runner runs: this one, or the one it was given.)
+        if j.seen_in_progress {
+            let runs = gitea::job(self.http, g, &j.repo, j.gitea_ran.unwrap_or(j.job_id)).await?;
+            if runs.status != "completed" { return Ok(Stands::Unknown) }
+            self.gitea_job(g, runs, plane_url).await?;
+            return Ok(if get_json::<Job>(self.store, &job_key(j)).await?.is_none_or(|j| over(&j)) { Stands::Settled } else { Stands::Gone })
+        }
         // (Its runner took a job: this one, or another with the same label.)
-        if let (false, Some(runner)) = (j.seen_in_progress, j.runner_id) {
+        if let Some(runner) = j.runner_id {
             if let Some(took) = gitea::runner_job(self.http, g, &j.repo, runner).await? { self.gitea_job(g, took, plane_url).await?; return Ok(Stands::Settled) }
         }
         // The job its machine is for: its own, or the one whose runner took its own.
@@ -328,7 +356,6 @@ impl<'a> ControlPlane<'a> {
         match wanted.status.as_str() {
             "queued" => Ok(Stands::Waits),
             "completed" if itself && !j.over => { self.gitea_job(g, wanted, plane_url).await?; Ok(Stands::Settled) }
-            "in_progress" if itself && j.seen_in_progress => Ok(Stands::Unknown),
             // (On another runner of this control plane's: this machine is for that runner's job now.)
             "in_progress" if itself && self.gitea_runner_of(g, &wanted).await?.is_some() => { self.gitea_job(g, wanted, plane_url).await?; Ok(Stands::Settled) }
             "completed" | "in_progress" => Ok(Stands::Gone),
