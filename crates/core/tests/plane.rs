@@ -7427,6 +7427,14 @@ fn missed_events_are_asked_for_at_a_github_of_ones_own_and_for_an_app_whose_key_
     clock.0.set(t + 60_000);
     block_on(plane.alarm()).unwrap();
     assert_eq!((hook.asked(), first, pages() - first), (vec![], 1 + 3, 1 + 1));
+    // An App whose key is none signs no question: none is asked, and the rest of the sweep goes on.
+    let before = pages();
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(App { pem: "not a key".into(), ..app() });
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &*clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    clock.0.set(t + 120_000);
+    block_on(plane.alarm()).unwrap();
+    assert_eq!(pages(), before);
 }
 
 #[test]
@@ -12648,6 +12656,11 @@ fn a_gitlab_project_whose_webhooks_gitlab_did_not_tell_is_not_passed_over() {
         assert_eq!(left(), [now.clone(), now], "{path} {body}");
         both();
     }
+    // Moved here with no project that sends its jobs to the one before: none to move.
+    hooks.borrow_mut().values_mut().for_each(|h| h.clear());
+    let none = post(NEW_URL, "/move/claim", serde_json::json!({ "from": PLANE_URL }));
+    assert_eq!((none.status, json(&none)["gitlab_projects"].as_u64(), left()), (200, Some(0), vec![vec![], vec![]]), "{}", none.body_text());
+    both();
     // Refused, not failed: the other's are done.
     says.set((403, 9));
     assert_eq!((post(PLANE_URL, "/leave", serde_json::json!({})).status, left()), (200, vec![vec![], vec![here.clone()]]));

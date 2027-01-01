@@ -8893,18 +8893,18 @@ impl<'a> ControlPlane<'a> {
     /// with why. One request for all of an account's in a region. Where AWS does not answer, none of them: a machine that
     /// never began its job is replaced after its 8 minutes either way.
     async fn gone_at_aws(&self, plane_url: &str, kept: &[(String, Job)], now: u64) -> BTreeMap<String, String> {
-        let mut quiet: BTreeMap<(&str, Option<&str>), Vec<&str>> = BTreeMap::new();
+        // (As many together as one filter may name.)
+        let (mut quiet, mut asked): (BTreeMap<(&str, Option<&str>, usize), Vec<&str>>, usize) = (BTreeMap::new(), 0);
         for (_, j) in kept {
             let waited = now.saturating_sub(j.launched_ms.unwrap_or(j.at_ms));
             let asks = j.state == "launched" && !j.seen_in_progress && waited > AWS_UP_MS && self.config.records.provider_of(&j.cloud) == "aws";
-            if let Some(id) = j.machine_id.as_deref().filter(|_| asks) { quiet.entry((&j.cloud, j.region.as_deref())).or_default().push(id) }
+            if let Some(id) = j.machine_id.as_deref().filter(|_| asks) { quiet.entry((&j.cloud, j.region.as_deref(), asked / 200)).or_default().push(id); asked += 1 }
         }
         let mut gone = BTreeMap::new();
-        for ((cloud, region), ids) in quiet {
+        for ((cloud, region, _), ids) in quiet {
             let Ok(Some(a)) = self.aws_connection_of(cloud).await else { continue };
             let Ok(c) = self.aws_creds(plane_url, &a).await else { continue };
-            // (As many as one filter may name.)
-            for ids in ids.chunks(200) { gone.extend(aws::ended_machines(self.http, region.unwrap_or(&a.region), &c, ids, now).await.unwrap_or_default()) }
+            gone.extend(aws::ended_machines(self.http, region.unwrap_or(&a.region), &c, &ids, now).await.unwrap_or_default());
         }
         gone
     }

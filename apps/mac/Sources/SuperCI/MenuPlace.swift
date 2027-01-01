@@ -21,6 +21,22 @@ enum MenuPlace {
         }
     }
 
+    /// How its icon was pressed: by a click on it; whether macOS says it is drawn; and whether that can be believed.
+    struct Pressed { let clicked, drawn, sure: Bool }
+
+    /// How far below a menu bar what hangs from one reaches, as a menu bar manager's panel with the icons it keeps.
+    static let reach: CGFloat = 200
+
+    /// Whether its menu opens under its icon. An icon that macOS does not draw keeps the place it had: pressed there by a
+    /// menu bar manager, its menu opened under nothing, away from where it was pressed. Where macOS does not say so, a press
+    /// with no click, the pointer just under a menu bar, is taken for such a one.
+    static func underIcon(_ icon: NSRect?, _ how: Pressed, _ pointer: NSPoint, _ screens: [Screen]) -> Bool {
+        guard seen(icon, screens) else { return false }
+        if how.clicked { return true }
+        let near = screens.contains { NSMouseInRect(pointer, $0.frame, false) && pointer.y >= $0.frame.maxY - menuBar($0) - reach }
+        return how.drawn && (how.sure || !near)
+    }
+
     /// Half of the menu's width, and a little room to the screen's edge.
     static let half: CGFloat = 178
 
