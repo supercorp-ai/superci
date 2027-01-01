@@ -1373,6 +1373,7 @@ pub fn runner_user_data_for(work: &crate::io::Work, max_minutes: u32, os: &str, 
         let (at, stop, process) = match work {
             crate::io::Work::GitHub { .. } => ("cd /home/runner && ", "pkill -INT -f Runner.Listener", "Runner.Listener"),
             crate::io::Work::GitLab { .. } => ("export GL_URL=", "pkill -TERM -f /tmp/gitlab-runner", "/tmp/gitlab-runner"),
+            crate::io::Work::Gitea { .. } => (crate::gitea::START, "pkill -TERM -x gitea-runner", "gitea-runner -c"),
             crate::io::Work::Fail { .. } | crate::io::Work::Image { .. } => return Ok(script),
         };
         let Some(url) = notice else { return Ok(script) };
@@ -1669,7 +1670,7 @@ pub fn with_hello(script: String, url: &str) -> Result<String> {
     const LOG: &str = "exec > >(tee /var/log/superci.log > /dev/console) 2>&1\n";
     const READ: &str = "# First reads from a new volume are slow";
     // (Its caller gives it a GitHub or GitLab job's script only, never a failing runner's: see `runner_user_data`.)
-    let runner = if script.contains("cd /home/runner && ") { "cd /home/runner && " } else { "export GL_URL=" };
+    let runner = if script.contains("cd /home/runner && ") { "cd /home/runner && " } else if script.contains(crate::gitea::START) { crate::gitea::START } else { "export GL_URL=" };
     let said = HELLO.replace("HELLO_URL", url);
     let script = script.replacen(LOG, &format!("{LOG}superci_t0=$(date +%s%3N); superci_up=$(cut -d' ' -f1 /proc/uptime)\n"), 1).replacen(READ, &format!("superci_t1=$(date +%s%3N)\n{READ}"), 1);
     let (before, after) = script.split_once(runner).ok_or("no runner in the start-up script")?;
@@ -1839,7 +1840,7 @@ pub fn mac_vm_script(work: &crate::io::Work, max_minutes: u32) -> Result<String>
     let (jit, fail, check) = match work {
         crate::io::Work::GitHub { jit, check } => (jit.as_str(), None, check.as_deref()),
         crate::io::Work::Fail { jit, why } => (jit.as_str(), Some(why.as_str()), None),
-        crate::io::Work::GitLab { .. } => return Err("macOS machines run GitHub's jobs only".into()),
+        crate::io::Work::GitLab { .. } | crate::io::Work::Gitea { .. } => return Err("macOS machines run GitHub's jobs only".into()),
         crate::io::Work::Image { .. } => return Err("this is told to containers alone".into()),
     };
     if !jit.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)) { return Err("invalid runner config".into()); }
@@ -1933,6 +1934,11 @@ pub fn runner_user_data(work: &crate::io::Work, max_minutes: u32) -> Result<Stri
         crate::io::Work::GitHub { jit, check } => (jit.as_str(), None, check.as_deref()),
         crate::io::Work::Fail { jit, why } => (jit.as_str(), Some(why.as_str()), None),
         crate::io::Work::Image { .. } => return Err("this is told to containers alone".into()),
+        crate::io::Work::Gitea { runner, check } => {
+            let run = crate::gitea::runner_script(runner, check.as_deref(), max_minutes)?;
+            return Ok(format!(concat!("#!/bin/bash\nexec > >(tee /var/log/superci.log > /dev/console) 2>&1\n", bound!(), "\n{grow}{settings}{group} 2>/dev/null||:\nmkdir -p /etc/docker;f=/etc/docker/daemon.json;[ -e $f ]||echo {{}}>$f;jq '.[\"max-concurrent-downloads\"]=16' $f>$f.n&&mv $f.n $f\n{docker}\n{run}poweroff\n"),
+                grow = GROW_ROOT, settings = KERNEL_SETTINGS, group = DOCKER_GROUP, docker = START_DOCKER, run = run, secs = max_minutes * 60, minutes = max_minutes + 1))
+        }
         crate::io::Work::GitLab { url, token } => {
             let safe = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b":/._-".contains(&b));
             if !safe(url) || !safe(token) { return Err("invalid GitLab runner settings".into()) }

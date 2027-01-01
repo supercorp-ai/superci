@@ -23,7 +23,7 @@ const VOUCHED: &str = "x-superci-key-until";
 /// Durable Object keeps the ones it started with until it restarts, which can take half a minute after a change).
 /// One from outside is dropped: only the Worker sets it.
 const SETTINGS: &str = "x-superci-settings";
-const SETTING_NAMES: [&str; 16] = ["LABELS", "NAME", "GITHUB_APP", "GITLAB", "LAUNCHERS", "ROUTING", "MACHINE", "CONTAINERS", "AWS_CONNECT", "AWS_REGIONS", "AWS_NETWORKS", "AWS_RUNNERS", "CF_LOCATION", "CF_IMAGE", "MOVE_TOKEN", "INSTANCE_TYPES"];
+const SETTING_NAMES: [&str; 17] = ["LABELS", "NAME", "GITHUB_APP", "GITLAB", "GITEA", "LAUNCHERS", "ROUTING", "MACHINE", "CONTAINERS", "AWS_CONNECT", "AWS_REGIONS", "AWS_NETWORKS", "AWS_RUNNERS", "CF_LOCATION", "CF_IMAGE", "MOVE_TOKEN", "INSTANCE_TYPES"];
 
 /// JSON with every character outside ASCII escaped, so it can travel in a header.
 fn ascii_json(v: &serde_json::Value) -> String {
@@ -47,7 +47,7 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     // (SECRET_<name>_<scope>), only where they are read (a run made, their list, a move).
     let path = req.path();
     let kept = path == "/runs" || path == "/secrets" || path == "/move/export";
-    for n in js_sys::Object::keys(env.unchecked_ref::<js_sys::Object>()).iter().filter_map(|n| n.as_string()).filter(|n| n.starts_with("GITHUB_APP_") || n.starts_with("GITLAB_") || n.starts_with("SANDBOX_KEY_") || n.starts_with("READ_KEY_") || (kept && n.starts_with("SECRET_"))) {
+    for n in js_sys::Object::keys(env.unchecked_ref::<js_sys::Object>()).iter().filter_map(|n| n.as_string()).filter(|n| n.starts_with("GITHUB_APP_") || n.starts_with("GITLAB_") || n.starts_with("GITEA_") || n.starts_with("SANDBOX_KEY_") || n.starts_with("READ_KEY_") || (kept && n.starts_with("SECRET_"))) {
         if let Ok(v) = env.secret(&n) { settings.insert(n, v.to_string().into()); }
     }
     // Read keys as they are now are the Worker's to say: the Durable Object takes them over its own.

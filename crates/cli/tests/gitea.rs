@@ -1,0 +1,326 @@
+//! Gitea's jobs, through the control plane and the CLI as they run (Gitea itself: `superci_testkit::Gitea`): a job's
+//! life on a computer of one's own, a queue's rules asked before and after a runner takes its job, a job run again, one
+//! nothing can run, what Gitea's events did not tell, and the commands that connect one and switch its repositories on.
+mod common;
+use serde_json::{json, Value};
+use superci_core::plane::{standard_queue, Config, Pool};
+use superci_testkit::{gitea, serve, Served, PLANE};
+
+fn ask(served: &Served, method: &str, path: &str, key: Option<&str>, body: Value) -> (u16, String) {
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let url = format!("{}{path}", served.url);
+    let auth = key.map(|k| format!("Bearer {k}")).unwrap_or_default();
+    let mut r = if method == "GET" { agent.get(&url).header("authorization", &auth).call() } else { agent.post(&url).header("authorization", &auth).send(body.to_string()) }.unwrap();
+    (r.status().as_u16(), r.body_mut().read_to_string().unwrap())
+}
+
+fn repos(served: &Served, change: Value) -> (u16, String) { ask(served, "POST", "/gitea/repos", Some(&served.key), change) }
+
+/// A control plane with a runner of computers alone in its order, Gitea connected and `acme/app` switched on, and one
+/// computer joined: with that computer's key.
+fn with_computer(more: impl Fn(&mut Config) + Send + 'static) -> (Served, String) {
+    let served = serve(move |c| {
+        c.records = serde_json::from_value(json!({ "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }] })).unwrap();
+        c.routing.order = vec![Pool::of("computers"), Pool { off: true, ..Pool::of("cloudflare") }];
+        more(c);
+    });
+    served.connect_gitea();
+    assert_eq!(repos(&served, json!({ "gitea": "", "repo": gitea::PATH, "enabled": true })).0, 200);
+    let parsed = |(status, said): (u16, String)| { assert_eq!(status, 200, "{said}"); serde_json::from_str::<Value>(&said).unwrap() };
+    let j = parsed(ask(&served, "POST", "/hosts/join", None, json!({ "name": "build-box", "os": "linux", "arch": "x64", "cpus": 16, "memory_mb": 65536, "version": "0.36.0" })));
+    parsed(ask(&served, "POST", "/hosts/approve", Some(&served.key), json!({ "code": j["code"], "runner": "computers" })));
+    let key = parsed(ask(&served, "POST", "/hosts/join/poll", None, json!({ "code": j["code"], "device": j["device"] })))["key"].as_str().unwrap().to_string();
+    hello(&served, &key, &[]);
+    (served, key)
+}
+
+/// The computer asks, saying what it runs: the jobs it is given.
+fn hello(served: &Served, key: &str, running: &[&str]) -> Value {
+    let (status, said) = ask(served, "POST", "/hosts/hello", Some(key), json!({ "room": { "jobs": 4, "cpus": 16, "memory_mb": 65536, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }, "running": running }));
+    assert_eq!(status, 200, "{said}");
+    serde_json::from_str::<Value>(&said).unwrap()["work"].clone()
+}
+
+fn record(served: &Served, which: &str) -> Value { let key = format!("job:gt{which}"); served.store.under(&key).into_iter().find(|(k, _)| *k == key).map(|(_, j)| j).unwrap_or_default() }
+
+fn sh(script: &str) -> String {
+    // (What is written as base64 in it, read.)
+    use base64::Engine;
+    script.split(|c: char| !(c.is_ascii_alphanumeric() || "+/=".contains(c))).filter(|w| w.len() > 60).filter_map(|w| base64::engine::general_purpose::STANDARD.decode(w).ok()).filter_map(|b| String::from_utf8(b).ok()).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn a_gitea_job_gets_a_computer_and_a_runner_of_its_own_and_ends_as_gitea_says() {
+    let (served, key) = with_computer(|_| {});
+    let health: Value = serde_json::from_str(&ask(&served, "GET", "/health", None, json!({})).1).unwrap();
+    assert_eq!(health["gitea"], true);
+    // Only what the connection's secret signed is heard.
+    let (id, (body, signature)) = served.gitea.queue("tests", &["superci"], served.now_ms());
+    assert_eq!(served.gitea_webhook((body.clone(), "0".repeat(64))), 401);
+    assert!(served.gitea.runners().is_empty() && record(&served, &id.to_string()).is_null());
+    assert_eq!(served.gitea_webhook((body.clone(), signature.clone())), 200);
+    let j = record(&served, &id.to_string());
+    assert!(j["state"] == "launched" && j["provider"] == "gitea" && j["repo"] == "acme/app" && j["cloud"] == "computers" && j["workflow"] == ".gitea/workflows/ci.yml" && j["branch"] == "main", "{j}");
+    // One runner, for this repository, one job and one label; told again, the same one.
+    assert_eq!(served.gitea_webhook((body, signature)), 200);
+    let runners = served.gitea.runners();
+    assert!(runners.len() == 1 && runners[0].ephemeral && runners[0].labels == ["superci"] && Some(runners[0].id) == j["runner_id"].as_u64(), "{runners:?} {j}");
+    assert!(served.gitea.asked.lock().unwrap().iter().any(|a| a == "POST https://gitea.com/api/v1/repos/acme/app/actions/runners/registration-token"));
+    // Its machine is given that runner's own credentials, and never what registers others.
+    let work = hello(&served, &key, &[]);
+    let script = work[0]["work"]["script"].as_str().unwrap();
+    let (told, inside) = (work.to_string(), sh(script));
+    assert!(inside.contains(&format!("gitea-runner-token-for-tests-{}", runners[0].id)) && inside.contains(r#""ephemeral":true"#) && inside.contains("superci:docker://docker.gitea.com/runner-images:ubuntu-"), "{script}\n{inside}");
+    for secret in [gitea::REGISTRATION, gitea::TOKEN, gitea::HOOK_SECRET] { assert!(!told.contains(secret) && !inside.contains(secret)) }
+    // (A queue that takes every run: nothing stands before Docker.)
+    assert!(!script.contains("gate.py") && script.contains("dl.gitea.com/gitea-runner/"), "{script}");
+    let name = j["runner"].as_str().unwrap().to_string();
+    hello(&served, &key, &[&name]);
+    let (took, begun) = served.gitea.take(runners[0].id, served.now_ms()).unwrap();
+    assert!(took == id && served.gitea_webhook(begun) == 200);
+    assert_eq!(record(&served, &id.to_string())["state"], "running");
+    served.later(60_000);
+    assert_eq!(served.gitea_webhook(served.gitea.finish(id, "success", "line one\nall good\n", served.now_ms())), 200);
+    let j = record(&served, &id.to_string());
+    assert!(j["state"] == "done" && j["conclusion"] == "success" && served.gitea.runners().is_empty() && served.store.under("gtrunner:").is_empty(), "{j}");
+    // Its log, and its page at Gitea, whose number for a run is not the run's id.
+    let home = common::home(&served);
+    let (code, said) = common::json(&home, &["jobs", "retrieve", &id.to_string()]);
+    assert!(code == 0 && said.to_string().contains("all good") && said.to_string().contains(&format!("https://gitea.com/acme/app/actions/runs/1/jobs/{id}")), "{said}");
+    let (_child, link) = common::dashboard(&home);
+    let page = common::part(&link, &format!("/?p=job&id={id}&gl=gt--0&fragment=1")).1;
+    assert!(page.contains("Gitea job") && page.contains(&format!("/job/view?id={id}&amp;gl=gt--0")), "{page}");
+    assert!(common::part(&link, &format!("/job/view?id={id}&gl=gt--0")).1.contains("all good"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn a_job_that_is_not_ours_or_waits_for_others_or_names_two_labels_starts_nothing() {
+    let (served, _) = with_computer(|_| {});
+    for labels in [&["ubuntu-latest"][..], &["superci", "gpu"], &[]] {
+        let (id, event) = served.gitea.queue("tests", labels, served.now_ms());
+        assert_eq!(served.gitea_webhook(event), 200);
+        assert!(record(&served, &id.to_string()).is_null(), "{labels:?}");
+    }
+    // Waiting for another job, or an approval: until Gitea says it is queued.
+    let (id, _) = served.gitea.queue("deploy", &["superci"], served.now_ms());
+    for status in ["waiting", "pending"] { assert_eq!(served.gitea_webhook(served.gitea.set(id, "status", json!(status))), 200) }
+    // An event from before, the job no longer queued by now.
+    let (body, signature) = served.gitea.set(id, "status", json!("queued"));
+    served.gitea.set(id, "status", json!("waiting"));
+    assert_eq!(served.gitea_webhook((body, signature)), 200);
+    assert!(record(&served, &id.to_string()).is_null() && served.gitea.runners().is_empty());
+    // Not of a job at all.
+    let body = br#"{"ref":"refs/heads/main"}"#.to_vec();
+    let signature = superci_core::crypto::hex(&superci_core::crypto::hmac_sha256(gitea::HOOK_SECRET.as_bytes(), &body));
+    assert_eq!(served.gitea_webhook((body, signature)), 200);
+}
+
+/// A queue for `main` alone, and no fork's: a job of a fork's pull request is refused before any machine is asked for,
+/// and its run cancelled; a job of `main` runs, its machine's Docker behind the gate. The runner took another job with
+/// the label than it was made for (Gitea gives it whichever waits): the gate is told of that one.
+#[test]
+fn a_refused_job_gets_no_machine_and_one_a_runner_took_all_the_same_is_refused_before_docker() {
+    let (served, key) = with_computer(|c| {
+        let mut q = standard_queue(&c.routing, &Default::default());
+        q.allow.branches = vec!["main".into()];
+        q.allow.forks = false;
+        c.records.queues = vec![q];
+    });
+    served.gitea.pull(5, "main", true);
+    let run = served.gitea.run("pull_request", "ci.yml@refs/pull/5/head");
+    let (fork, event) = served.gitea.queue_in(run, "tests", &["superci"], served.now_ms());
+    assert_eq!(served.gitea_webhook(event), 200);
+    let j = record(&served, &fork.to_string());
+    assert!(j["state"] == "failed" && j["refused"].is_string() && j["error"].as_str().unwrap().contains("its run was cancelled at Gitea") && served.gitea.runners().is_empty(), "{j}");
+    assert_eq!(served.gitea.job(fork)["conclusion"], "cancelled");
+    assert_eq!(hello(&served, &key, &[]), json!([]));
+    // One it takes: its machine has the gate, with a link of its own.
+    let (main, event) = served.gitea.queue("tests", &["superci"], served.now_ms());
+    assert_eq!(served.gitea_webhook(event), 200);
+    let j = record(&served, &main.to_string());
+    let script = hello(&served, &key, &[])[0]["work"]["script"].as_str().unwrap().to_string();
+    let check = format!("/gitea/check?gt={main}&t={}", j["check"].as_str().unwrap());
+    assert!(script.contains("gate.py") && script.contains(&check) && sh(&script).contains("unix:///run/superci-docker.sock"), "{script}");
+    let asked = || ask(&served, "POST", &check, None, json!({}));
+    assert!(asked().1.starts_with("not known yet"), "its runner has no job");
+    assert_eq!(ask(&served, "POST", &format!("/gitea/check?gt={main}&t=wrong-wrong-wrong-wrong"), None, json!({})).0, 404);
+    assert_eq!(ask(&served, "POST", "/gitea/check", None, json!({})).0, 404);
+    // Gitea gives its runner the fork's job, queued again.
+    served.gitea.again(fork);
+    let runner = served.gitea.runners()[0].id;
+    let (took, _) = served.gitea.take(runner, served.now_ms()).unwrap();
+    assert_eq!(took, fork);
+    let (status, said) = asked();
+    assert!(status == 200 && said.starts_with("no: ") && !said.contains('\n'), "{said}");
+    assert!(record(&served, &fork.to_string())["refused"].is_string());
+    // Gitea does not answer: neither yes nor no.
+    served.gitea.fail("GET", "/actions/jobs", 500);
+    assert!(asked().1.starts_with("not known yet"));
+    served.gitea.fail_none();
+    // Its own job, in the end: it may.
+    served.gitea.finish(fork, "failure", "", served.now_ms());
+    let (other, event) = served.gitea.queue("lint", &["superci"], served.now_ms());
+    assert_eq!(served.gitea_webhook(event), 200);
+    let its = record(&served, &other.to_string());
+    served.gitea.finish(main, "cancelled", "", served.now_ms());
+    served.gitea.take(its["runner_id"].as_u64().unwrap(), served.now_ms()).unwrap();
+    assert_eq!(ask(&served, "POST", &format!("/gitea/check?gt={other}&t={}", its["check"].as_str().unwrap()), None, json!({})).1, "ok");
+}
+
+/// Jobs no machine here is for: said, and their run cancelled once nothing else of it runs; where Gitea cancels no
+/// runs by its API, left waiting, with that said too.
+#[test]
+fn a_job_nothing_can_run_has_its_run_cancelled_once_the_others_of_it_are_over() {
+    let (served, _) = with_computer(|_| {});
+    let run = served.gitea.run("push", "ci.yml@refs/heads/main");
+    let (good, event) = served.gitea.queue_in(run, "tests", &["superci"], served.now_ms());
+    assert_eq!(served.gitea_webhook(event), 200);
+    let (mac, event) = served.gitea.queue_in(run, "mac", &["superci/os=macos"], served.now_ms());
+    assert_eq!(served.gitea_webhook(event), 200);
+    let j = record(&served, &mac.to_string());
+    assert!(j["state"] == "failed" && j["error"].as_str().unwrap().contains("Gitea jobs run in Docker on Linux machines for now, not on macos machines") && j["fail_pending"].is_string() && served.gitea.job(good)["status"] == "queued", "{j}");
+    served.later(61_000);
+    served.upkeep();
+    assert_eq!(served.gitea.job(mac)["status"], "queued", "its other job has not ended");
+    let runner = record(&served, &good.to_string())["runner_id"].as_u64().unwrap();
+    let (_, begun) = served.gitea.take(runner, served.now_ms()).unwrap();
+    served.gitea_webhook(begun);
+    served.gitea_webhook(served.gitea.finish(good, "success", "", served.now_ms()));
+    served.later(61_000);
+    served.upkeep();
+    let j = record(&served, &mac.to_string());
+    assert!(served.gitea.job(mac)["conclusion"] == "cancelled" && j["fail_pending"].is_null() && j["error"].as_str().unwrap().ends_with("its run was cancelled at Gitea"), "{j}");
+    // From before 28.0, which cancels none.
+    served.gitea.version("1.26.2");
+    let (gpu, event) = served.gitea.queue("train", &["superci/gpu=a10g"], served.now_ms());
+    assert_eq!(served.gitea_webhook(event), 200);
+    let j = record(&served, &gpu.to_string());
+    assert!(served.gitea.job(gpu)["status"] == "queued" && j["fail_pending"].is_null() && j["error"].as_str().unwrap().contains("until its run is cancelled there"), "{j}");
+}
+
+/// Run again at Gitea, a job keeps its id there: each time has a record here of its own.
+#[test]
+fn a_job_run_again_under_its_id_gets_a_machine_and_a_record_of_its_own() {
+    let (served, key) = with_computer(|_| {});
+    let (id, event) = served.gitea.queue("tests", &["superci"], served.now_ms());
+    served.gitea_webhook(event);
+    for time in [String::new(), "-r1".into(), "-r2".into()] {
+        let which = format!("{id}{time}");
+        let j = record(&served, &which);
+        assert_eq!(j["state"], "launched", "{which}: {j}");
+        hello(&served, &key, &[]);
+        let (_, begun) = served.gitea.take(j["runner_id"].as_u64().unwrap(), served.now_ms()).unwrap();
+        served.gitea_webhook(begun);
+        served.later(5_000);
+        served.gitea_webhook(served.gitea.finish(id, "failure", &format!("time {which}\n"), served.now_ms()));
+        assert!(record(&served, &which)["conclusion"] == "failure", "{}", record(&served, &which));
+        served.later(5_000);
+        assert_eq!(served.gitea_webhook(served.gitea.again(id)), 200);
+    }
+}
+
+/// Gitea sends each event once: what it did not send is asked for, a job that waits and one that began and ended.
+#[test]
+fn what_gitea_did_not_tell_is_asked_for() {
+    let (served, key) = with_computer(|_| {});
+    let (id, _) = served.gitea.queue("tests", &["superci"], served.now_ms());
+    served.later(200_000);
+    served.upkeep();
+    let j = record(&served, &id.to_string());
+    assert_eq!(j["state"], "launched", "{j}");
+    hello(&served, &key, &[]);
+    let name = j["runner"].as_str().unwrap().to_string();
+    hello(&served, &key, &[&name]);
+    served.gitea.take(j["runner_id"].as_u64().unwrap(), served.now_ms()).unwrap();
+    let on = || { for _ in 0..4 { served.later(50_000); hello(&served, &key, &[&name]); } served.upkeep() };
+    on();
+    assert_eq!(record(&served, &id.to_string())["state"], "running");
+    served.gitea.finish(id, "success", "", served.now_ms());
+    on();
+    let j = record(&served, &id.to_string());
+    assert!(j["state"] == "done" && j["conclusion"] == "success", "{j}");
+}
+
+/// A computer lost while it ran a job: run again once Gitea says the job failed and its run is over.
+#[test]
+fn a_job_whose_computer_was_lost_is_run_again_once_its_run_is_over() {
+    let (served, key) = with_computer(|_| {});
+    let run = served.gitea.run("push", "ci.yml@refs/heads/main");
+    let (id, event) = served.gitea.queue_in(run, "tests", &["superci"], served.now_ms());
+    let (other, _) = served.gitea.queue_in(run, "elsewhere", &["ubuntu-latest"], served.now_ms());
+    served.gitea_webhook(event);
+    let j = record(&served, &id.to_string());
+    hello(&served, &key, &[]);
+    hello(&served, &key, &[j["runner"].as_str().unwrap()]);
+    let (_, begun) = served.gitea.take(j["runner_id"].as_u64().unwrap(), served.now_ms()).unwrap();
+    served.gitea_webhook(begun);
+    served.later(10 * 60_000);
+    served.upkeep();
+    assert_eq!(record(&served, &id.to_string())["interrupted"], true);
+    served.gitea_webhook(served.gitea.finish(id, "failure", "", served.now_ms()));
+    assert_eq!(record(&served, &id.to_string())["rerun"]["state"], "pending");
+    served.later(61_000);
+    served.upkeep();
+    assert_eq!(record(&served, &id.to_string())["rerun"]["state"], "pending", "its run goes on");
+    served.gitea.finish(other, "success", "", served.now_ms());
+    served.later(61_000);
+    served.upkeep();
+    let j = record(&served, &id.to_string());
+    assert!(j["rerun"]["state"] == "asked" && served.gitea.job(id)["status"] == "queued" && j["error"].as_str().unwrap().contains("ran the job again by itself"), "{j}");
+}
+
+/// The commands: a Gitea connected (one too old, or a token it refuses, is not), its repositories listed and switched on
+/// and off, connected again with the secret its webhooks then have, and disconnected.
+#[test]
+fn a_gitea_is_connected_switched_on_and_disconnected_from_the_command_line() {
+    let served = serve(|_| {});
+    let home = common::signed_in(&served);
+    let run = |args: &[&str], token: &str| { let o = common::command(&home).args(args).env("SUPERCI_GITEA_TOKEN", token).output().unwrap(); (o.status.code().unwrap(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))) };
+    let create = ["connections", "create", "gitea", "--url=https://gitea.com"];
+    let kept = || served.aws.settings(PLANE).into_iter().find(|(k, _)| k == "GITEA").map(|(_, v)| serde_json::from_str::<Value>(&v).unwrap_or_default());
+    assert!(run(&["repositories", "list"], "").1.contains("Gitea is not connected"));
+    assert!(run(&create, "").1.contains("SUPERCI_GITEA_TOKEN"));
+    assert!(run(&["connections", "create", "gitea"], "t").1.contains("Say where it is"));
+    assert!(run(&["connections", "create", "gitea", "--url=http://gitea.com"], "t").1.contains("https://"));
+    served.gitea.version("1.25.5");
+    let (code, said) = run(&create, gitea::TOKEN);
+    assert!(code != 0 && said.contains("1.26.2 or newer") && kept().is_none(), "{said}");
+    served.gitea.version("28.5.0");
+    assert!(run(&create, "another-token").0 != 0 && kept().is_none());
+    let (code, said) = run(&create, gitea::TOKEN);
+    assert!(code == 0 && said.contains("Gitea is connected") && !said.contains(gitea::TOKEN), "{said}");
+    let secret = kept().unwrap()["hook_secret"].as_str().unwrap().to_string();
+    assert!(run(&["connections", "list"], "").1.contains("gitea  https://gitea.com"));
+    let (_, listed) = run(&["repositories", "list"], "");
+    assert!(listed.contains("off  acme/app") && !listed.contains("acme/docs"), "{listed}");
+    let (code, said) = run(&["repositories", "update", "acme/app", "--enabled=true"], "");
+    assert!(code == 0 && said.contains("runs-on: superci"), "{said}");
+    assert_eq!(served.gitea.hooks(), [(format!("{}/gitea/webhook", served.url), secret.clone())]);
+    assert!(run(&["repositories", "list", "--gitea=gitea.com"], "").1.contains("on   acme/app"));
+    assert!(run(&["repositories", "list", "--gitea=git.acme.dev"], "").1.contains("Say which Gitea: gitea.com."));
+    assert!(run(&["repositories", "update", "app", "--enabled=true"], "").1.contains("OWNER/NAME"));
+    // Connected again: the one webhook there is has the new secret.
+    assert_eq!(run(&create, gitea::TOKEN).0, 0);
+    let again = kept().unwrap()["hook_secret"].as_str().unwrap().to_string();
+    assert!(again != secret && served.gitea.hooks() == [(format!("{}/gitea/webhook", served.url), again)], "{:?}", served.gitea.hooks());
+    assert_eq!(run(&["repositories", "update", "acme/app", "--enabled=false"], "").0, 0);
+    assert!(served.gitea.hooks().is_empty());
+    assert_eq!(run(&["repositories", "update", "acme/app", "--enabled=true"], "").0, 0);
+    assert!(run(&["connections", "delete", "gitea"], "").1.contains("--confirm"));
+    let (code, said) = run(&["connections", "delete", "gitea", "--confirm"], "");
+    assert!(code == 0 && served.gitea.hooks().is_empty() && !run(&["connections", "list"], "").1.contains("gitea"), "{said}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Stopping SuperCI: Gitea's webhooks and runners go.
+#[test]
+fn leaving_takes_the_webhooks_and_the_runners_out() {
+    let (served, _) = with_computer(|_| {});
+    let (_, event) = served.gitea.queue("tests", &["superci"], served.now_ms());
+    served.gitea_webhook(event);
+    assert!(served.gitea.hooks().len() == 1 && served.gitea.runners().len() == 1);
+    let (status, said) = ask(&served, "POST", "/leave", Some(&served.key), json!({}));
+    assert!(status == 200 && said.contains(r#""gitea_repos":1"#) && said.contains(r#""gitea_runners":1"#), "{said}");
+    assert!(served.gitea.hooks().is_empty() && served.gitea.runners().is_empty());
+}

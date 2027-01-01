@@ -94,7 +94,7 @@ impl ControlPlane<'_> {
     /// would take there is no part of its estimates (see `estimate_rows`).
     pub(super) async fn skipped(&self, j: &Job) -> Result<Vec<Value>> {
         let Some(Ok(label)) = self.config.parse_taken(&j.label) else { return Ok(vec![]) };
-        let spec = Spec { gitlab: j.on_gitlab(), ..self.config.machine_for(&label) };
+        let spec = Spec { gitlab: j.on_gitlab(), gitea: j.on_gitea(), ..self.config.machine_for(&label) };
         let Ok(queue) = self.config.queue_for(spec.queue.as_deref()) else { return Ok(vec![]) };
         let (mut out, order) = (vec![], self.rows_of(&queue, &self.connected_places().await?));
         for row in self.computer_runners().into_iter().filter(|r| *r != j.cloud && order.contains(r)) {

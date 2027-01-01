@@ -78,7 +78,7 @@ struct Hub {
 }
 
 #[derive(Clone, Default)]
-pub struct GitHub { hub: Arc<Mutex<Hub>>, /** Whoever has an account there. */ pub people: Arc<Mutex<crate::people::People>>, pub asked: Arc<Mutex<Vec<String>>>, pub unanswered: Arc<Mutex<Vec<String>>>, /** gitlab.com, beside it. */ pub gitlab: crate::GitLab, /** Daytona, E2B, Freestyle and Blaxel, too. */ pub sandboxes: crate::sandboxes::Sandboxes,
+pub struct GitHub { hub: Arc<Mutex<Hub>>, /** Whoever has an account there. */ pub people: Arc<Mutex<crate::people::People>>, pub asked: Arc<Mutex<Vec<String>>>, pub unanswered: Arc<Mutex<Vec<String>>>, /** gitlab.com, beside it. */ pub gitlab: crate::GitLab, /** Gitea, too. */ pub gitea: crate::Gitea, /** Daytona, E2B, Freestyle and Blaxel, too. */ pub sandboxes: crate::sandboxes::Sandboxes,
     /** AWS's stand-in, for what a control plane asks of AWS (but S3, kept here). */ pub aws: Arc<Mutex<Option<crate::Aws>>>,
     /** What happens as a call is made (`during`): another request's doing meanwhile. */ pub during: Arc<Mutex<Vec<(String, String, Arc<dyn Fn() + Send + Sync>)>>> }
 
@@ -717,7 +717,7 @@ impl Http for GitHub {
                 None => {}
             }
         }
-        if let Some(answer) = self.gitlab.answer(&r) { return Ok(answer) }
+        if let Some(answer) = self.gitlab.answer(&r).or_else(|| self.gitea.answer(&r)) { return Ok(answer) }
         if let Some(answer) = self.sandboxes.answer(&r) { return Ok(answer) }
         // Another control plane served on this computer (one moved to): asked as it is, as a deployed one would be.
         if r.url.starts_with("http://127.0.0.1:") { return Ok(local(&r)) }
@@ -773,5 +773,19 @@ fn local(r: &Request) -> Response {
     let _ = s.read_to_end(&mut out);
     let text = String::from_utf8_lossy(&out).to_string();
     let status = text.get(9..12).and_then(|c| c.parse().ok()).unwrap_or(502);
-    Response::new(status, "text/plain", text.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default())
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or_default();
+    let body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { chunks(&out[head.len() + 4..]) } else { body.to_string() };
+    Response::new(status, "text/plain", body)
+}
+
+/// A body sent in chunks, put together.
+fn chunks(mut b: &[u8]) -> String {
+    let mut out = vec![];
+    while let Some(end) = b.windows(2).position(|w| w == b"\r\n") {
+        let size = std::str::from_utf8(&b[..end]).ok().and_then(|s| usize::from_str_radix(s.split(';').next().unwrap_or_default().trim(), 16).ok()).unwrap_or(0);
+        let Some(part) = b.get(end + 2..end + 2 + size).filter(|p| !p.is_empty()) else { break };
+        out.extend_from_slice(part);
+        b = b.get(end + 4 + size..).unwrap_or_default();
+    }
+    String::from_utf8_lossy(&out).to_string()
 }

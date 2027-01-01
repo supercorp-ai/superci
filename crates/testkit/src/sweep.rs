@@ -160,7 +160,7 @@ pub(crate) fn failed_answer(url: &str, target: &str) -> (u16, Vec<(String, Strin
         (500, "application/json", json!({ "Type": "Service", "message": "An internal error occurred. Try again." }).to_string())
     } else if host.ends_with(".amazonaws.com") || host.ends_with(".amazon.com") {
         (500, "text/xml", crate::ec2_error("InternalError", "An internal error has occurred"))
-    } else if host.contains("gitlab") {
+    } else if host.contains("gitlab") || host == "gitea.com" {
         (500, "application/json", json!({ "message": "500 Internal Server Error" }).to_string())
     } else if host.ends_with("cloudflare.com") || host.ends_with(".workers.dev") {
         (500, "application/json", json!({ "success": false, "errors": [{ "code": 10000, "message": "Internal server error" }], "messages": [], "result": null }).to_string())

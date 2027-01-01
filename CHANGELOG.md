@@ -2,6 +2,10 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## Unreleased
+
+- **Gitea Actions, a first part.** Jobs of your own Gitea (1.26.2 or newer) whose `runs-on` is your SuperCI label run on your computers and your AWS machines: `superci connections create gitea --url=https://git.acme.dev`, then `superci repositories update OWNER/NAME --enabled=true`. Each job gets a runner of its own, which Gitea deletes after it. The token that registers runners stays in your control plane, and a job that your queue's rules refuse does not run. For now: Linux jobs in Docker, one repository at a time, from the command line. The dashboard shows the jobs; connecting a Gitea there comes later. Asked for by [@zjc17](https://github.com/zjc17) in [#343](https://github.com/supercorp-ai/superci/issues/343).
+
 ## 0.36.0 — 2027-01-01
 
 Dead AWS machines are replaced in two minutes, and jobs missed in an outage start

@@ -125,7 +125,7 @@ mod tests {
     fn a_found_job_carries_its_time_only_when_it_has_one() {
         let plane = Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme Inc.".into(), script: "superci".into(), url: "https://superci.acme.workers.dev".into(), plane_id: "p1".into(), label: "superci".into() };
         let job = |id: u64, at: u64| json!({ "job_id": id, "run_id": 0, "repo": "acme/app", "name": "test", "state": "done", "conclusion": "success", "cloud": "cloudflare", "at_ms": at });
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: None,
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: None,
             status: Some(json!({ "jobs": [job(1, 1_790_000_000_000), job(2, 0)] })) };
         let html = index(Some(&view));
         let found: serde_json::Value = serde_json::from_str(html.trim_start_matches(r#"<script type="application/json" data-search>"#).trim_end_matches("</script>")).unwrap();
@@ -138,7 +138,7 @@ mod tests {
     #[test]
     fn queues_are_found_the_default_said_and_the_pages_without_a_control_plane() {
         let plane = Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme Inc.".into(), script: "superci".into(), url: "https://superci.acme.workers.dev".into(), plane_id: "p1".into(), label: "superci".into() };
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: None,
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: None,
             status: Some(json!({ "jobs": [], "routing": { "default_queue": "standard", "order": [] }, "queues": [{ "name": "standard", "order": [] }, { "name": "release", "order": [] }] })) };
         let found = |html: String| -> Vec<serde_json::Value> { serde_json::from_str::<serde_json::Value>(html.trim_start_matches(r#"<script type="application/json" data-search>"#).trim_end_matches("</script>")).unwrap().as_array().unwrap().clone() };
         let queues: Vec<(String, String)> = found(index(Some(&view))).iter().filter(|x| x["k"] == "Queue").map(|x| (x["t"].as_str().unwrap_or_default().to_string(), x["s"].as_str().unwrap_or_default().to_string())).collect();
