@@ -10,6 +10,7 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - Fixed: an event that GitHub sent hours late, or that someone had it send again on its page, started a machine even when its job was over by then. SuperCI now asks GitHub first.
 - **A job that waits for a computer which runs others says so**: "MacBook Pro is busy with 2 jobs (0 CPUs left for jobs, 2 needed)". It said that the computer was "short of CPUs", as if it lacked something. From [#346](https://github.com/supercorp-ai/superci/issues/346).
 - **The warning that two SuperCIs take the same jobs says both ways to end it**: uninstall the other one's GitHub App if you no longer use it, with a link to your installed Apps and this one's name, which stays; or give this one a label of its own. It said only the second. From [#346](https://github.com/supercorp-ai/superci/issues/346).
+- The empty field for a new label showed "acmeci", which read as the one to take. It now shows an example made from your workspace's name. From [#346](https://github.com/supercorp-ai/superci/issues/346).
 - Fixed: SuperCI for Mac read its "Recent jobs" only when its window opened. In a window left open, jobs that ended since did not show. Found by [@assaf](https://github.com/assaf) in [#346](https://github.com/supercorp-ai/superci/issues/346).
 - Fixed: a label that was added and removed again within five minutes was not remembered, so jobs that waited for it were not shown.
 - Fixed: `superci accounts list` and `superci status` did not say that an AWS sign-in had ended.

@@ -1348,6 +1348,9 @@ pub fn taken_beside(status: &serde_json::Value) -> Option<(String, String)> {
     Some((label.to_string(), format!("Another SuperCI on your GitHub answers to the label {label} too. Its machines, named {}-…, took a job in {}. If you no longer use it, uninstall its GitHub App. If you do, give this one a label of its own; its name can stay.", s("runners").unwrap_or_default(), s("repo").unwrap_or_default())))
 }
 
+/// What an empty field for a label shows: an example, and said to be one (a name of nobody's alone reads as the one to take).
+fn label_example(v: &PlaneView) -> String { format!("e.g. {}", esc(&label_offered(v, "").unwrap_or_else(|| "mycompany".into()))) }
+
 /// A label to offer a CI that shares its own: made of its name. None when that is no label, is one it has, or is how the
 /// other one's machines are named (`runners`: that one has the same name).
 fn label_offered(v: &PlaneView, runners: &str) -> Option<String> {
@@ -7725,7 +7728,7 @@ jobs:
         }).unwrap_or_default();
         let add = match new {
             Some(n) => done(&format!("<code>{}</code>", esc(n))),
-            None => format!(r#"<form method="post" action="/labels" class="limit-do"><input type="hidden" name="from" value="label"><input name="label" value="{}" placeholder="acmeci" aria-label="The new label" pattern="[a-z][a-z0-9]{{1,23}}" required spellcheck="false" autocomplete="off"><button class="button primary sm">Add</button></form>"#, esc(&label_offered(v, runners).unwrap_or_default())),
+            None => format!(r#"<form method="post" action="/labels" class="limit-do"><input type="hidden" name="from" value="label"><input name="label" value="{}" placeholder="{}" aria-label="The new label" pattern="[a-z][a-z0-9]{{1,23}}" required spellcheck="false" autocomplete="off"><button class="button primary sm">Add</button></form>"#, esc(&label_offered(v, runners).unwrap_or_default()), label_example(v)),
         };
         let used = label_in_use(&status, &old);
         let named = new.map_or("the new label".to_string(), |n| if default_route_services(v).is_empty() { format!("<code>runs-on: {}</code>", esc(n)) } else { format!("<code>{}</code> in a route job's <code>jobs</code>", esc(n)) });
@@ -10316,7 +10319,7 @@ fn called_card(v: &PlaneView) -> String {
     let kept = labels.iter().enumerate().map(|(i, l)| format!(r#"<form method="post" action="/labels" class="kept-label"><input type="hidden" name="action" value="remove"><input type="hidden" name="label" value="{l}"><span><code>{l}</code>{}</span>{}</form>"#,
         if i == 0 && labels.len() > 1 { r#" <small class="faint">shown in examples</small>"# } else { "" },
         if labels.len() > 1 { r#"<button class="button secondary sm">Remove</button>"# } else { "" }, l = esc(l))).collect::<String>();
-    let label_dialog = format!(r#"<dialog class="dlg" id="labels" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head">{}<span><strong>Labels</strong><small>A workflow may name any of them {named_in}.</small></span>{close}</div><div class="kept-labels">{kept}</div><form method="post" action="/labels" class="limit-do"><input name="label" placeholder="acmeci" aria-label="A label to add" pattern="[a-z][a-z0-9]{{1,23}}" required spellcheck="false" autocomplete="off"><button class="button primary sm">Add</button></form></div></dialog>"#, logo(ICON_TAG));
+    let label_dialog = format!(r#"<dialog class="dlg" id="labels" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head">{}<span><strong>Labels</strong><small>A workflow may name any of them {named_in}.</small></span>{close}</div><div class="kept-labels">{kept}</div><form method="post" action="/labels" class="limit-do"><input name="label" placeholder="{}" aria-label="A label to add" pattern="[a-z][a-z0-9]{{1,23}}" required spellcheck="false" autocomplete="off"><button class="button primary sm">Add</button></form></div></dialog>"#, logo(ICON_TAG), label_example(v));
     // (Another SuperCI has one of them too: what to do about it, here where it is done.)
     let shared = v.status.as_ref().and_then(taken_beside).map(|(l, _)| format!(r#"<span data-beside> Another SuperCI answers to <code>{l}</code> too. <a href="/?p=label">See how to end that</a></span>"#, l = esc(&l))).unwrap_or_default();
     let label_row = format!(r#"<div class="default-machine">{}<span class="dm-main"><strong>Labels</strong><small>What workflows name {named_in}.{shared}</small></span><span class="dm-spec">{}</span><button type="button" class="button secondary sm" onclick="document.getElementById('labels').showModal()">Change</button></div>"#,
@@ -18738,6 +18741,9 @@ mod rest_tests {
         // What is offered: its name as a label, unless that is none, is one it has, or the other one is named the same.
         let offers = |name: &str, labels: serde_json::Value, runners: &str| label_offered(&at(labels, json!([]), runners, name), runners);
         assert_eq!(offers("Acme CI", json!(["superci"]), other).as_deref(), Some("acmeci"));
+        // (An empty field shows that one as an example, and one of no name here when there is none to offer.)
+        let example = |name: &str| { let v = at(json!(["superci"]), json!([]), "", name); (label_example(&v), called_card(&v)) };
+        for (name, shown) in [("Acme CI", "e.g. acmeci"), ("SuperCI", "e.g. mycompany")] { let (said, card) = example(name); assert!(said == shown && card.contains(&format!(r#"placeholder="{shown}""#)), "{card}") }
         for none in [offers("SuperCI", json!(["superci"]), other), offers("Linux", json!(["superci"]), other), offers("Acme CI", json!(["superci", "acmeci"]), other), offers("Acme CI", json!(["superci"]), "acmeci-gm8muzk538gi")] { assert_eq!(none, None) }
     }
 
