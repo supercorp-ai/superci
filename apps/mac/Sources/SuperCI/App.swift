@@ -142,8 +142,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             peg.orderFrontRegardless()
             popover.show(relativeTo: from.bounds, of: from, preferredEdge: .minY)
         } else { open(.thisMac); return }
-        // (A click on the wallpaper has macOS move every window past the edges of the screen: macOS 27 this one too, where
-        // it is still there as that begins, and from then on it opened there, where nobody sees it. It stands still.)
+        // (A click on the wallpaper has macOS move every window past the edges of the screen: macOS 26 and 27 this one too,
+        // where it is still there as that begins, and from then on it opened there, where nobody sees it. It stands still.)
         popover.contentViewController?.view.window?.collectionBehavior.insert(.stationary)
         popover.contentViewController?.view.window?.makeKey()
         let folder = hostFolder.appendingPathComponent("logs")

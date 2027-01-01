@@ -286,9 +286,9 @@ _ = press()
 usable("icon")
 quit()
 
-// (A click on the wallpaper has macOS move every window past the edges of the screen. On macOS 27 a menu still there as
-// that begins goes with them, and opened there from then on: once in a hundred runs of the above, on a slow Mac. Here the
-// app is held for that moment, each time.)
+// (A click on the wallpaper has macOS move every window past the edges of the screen. On macOS 26 and 27 a menu still
+// there as that begins went with them, and opened there from then on: once in a hundred runs of the above, on a slow Mac.
+// Here the app is held for that moment, each time.)
 say("Its icon pressed after the wallpaper was clicked with its menu open")
 open(signIn: true)
 _ = wait { icon() != nil }
