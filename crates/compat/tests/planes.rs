@@ -729,7 +729,7 @@ fn made_at_random(seen: &Seen) -> Vec<String> {
 }
 
 /// Each thing done, by a name both share, down to each value in it (`plane · <scenario> · <step> · <where in it>`):
-/// what was sent out, each answer, what was kept.
+/// each answer, what was kept (what was sent out: `asked_by_both`).
 fn named(scenario: &str, steps: &[Asked], seen: &Seen) -> BTreeMap<String, Value> {
     RANDOM.with(|r| *r.borrow_mut() = made_at_random(seen));
     let mut out = BTreeMap::new();
@@ -743,20 +743,74 @@ fn named(scenario: &str, steps: &[Asked], seen: &Seen) -> BTreeMap<String, Value
         else { format!("{} #{i}", step.split('?').next().unwrap_or(step)) }).unwrap_or_default();
         put(format!("{what} · answer"), steady(answer));
     }
-    // (Calls by where they went, in order there: a step's calls may come in another order and mean the same.)
-    let mut by: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for c in &seen.calls { by.entry(steady_text(c["to"].as_str().unwrap_or_default())).or_default().push(steady(c)) }
-    for (to, calls) in by {
-        put(format!("calls to {to}"), json!(calls.len()));
-        for (i, mut c) in calls.into_iter().enumerate() {
-            // (A machine's boot script whole: its lines said apart when it differs.)
-            if let Some(script) = c["aws"].as_object_mut().and_then(|f| f.remove("UserData")) { put(format!("calls to {to} · {i} · boot script"), json!({ "": script })); }
-            c.as_object_mut().map(|o| o.remove("to"));
-            put(format!("calls to {to} · {i}"), c);
-        }
-    }
     for (k, v) in kept(&seen.store) { put(format!("kept {k}"), v) }
     out
+}
+
+/// What was sent out, by where it went, in order there (a step's calls may come in another order and mean the same).
+fn asked(seen: &Seen) -> BTreeMap<String, Vec<Value>> {
+    RANDOM.with(|r| *r.borrow_mut() = made_at_random(seen));
+    let mut by: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for c in &seen.calls { by.entry(steady_text(c["to"].as_str().unwrap_or_default())).or_default().push(steady(c)) }
+    by
+}
+
+/// Two lists of calls side by side, each in its order: a call beside the same one in the other list, else beside one that
+/// asks for the same kind of thing (at AWS: its action, by the same filter), else alone. So one call more is said as that
+/// one, and not as every call after it having changed.
+fn side_by_side<'a>(was: &'a [Value], now: &'a [Value]) -> Vec<(Option<&'a Value>, Option<&'a Value>)> {
+    let kind = |c: &Value| (c["aws"]["Action"].clone(), c["aws"]["Filter.1.Name"].clone());
+    let alike = |i: usize, j: usize| if was[i] == now[j] { 3 } else { usize::from(kind(&was[i]) == kind(&now[j])) };
+    // (How much is alike from each place in both on, at most.)
+    let mut most = vec![vec![0; now.len() + 1]; was.len() + 1];
+    for i in (0..was.len()).rev() {
+        for j in (0..now.len()).rev() { most[i][j] = most[i + 1][j].max(most[i][j + 1]).max(match alike(i, j) { 0 => 0, a => a + most[i + 1][j + 1] }) }
+    }
+    let (mut i, mut j, mut out) = (0, 0, vec![]);
+    while i < was.len() || j < now.len() {
+        let beside = if i < was.len() && j < now.len() { alike(i, j) } else { 0 };
+        if beside > 0 && most[i][j] == beside + most[i + 1][j + 1] { out.push((Some(&was[i]), Some(&now[j]))); i += 1; j += 1 }
+        else if i < was.len() && most[i][j] == most[i + 1][j] { out.push((Some(&was[i]), None)); i += 1 }
+        else { out.push((None, Some(&now[j]))); j += 1 }
+    }
+    out
+}
+
+/// What was sent out in both, each call under a number the two have in common (see `side_by_side`), down to each value in it.
+fn asked_by_both(scenario: &str, was: &Seen, now: &Seen) -> [BTreeMap<String, Value>; 2] {
+    let (was, now, none) = (asked(was), asked(now), vec![]);
+    let mut out = [BTreeMap::new(), BTreeMap::new()];
+    for to in was.keys().chain(now.keys()).collect::<std::collections::BTreeSet<_>>() {
+        for (i, (w, n)) in side_by_side(was.get(to).unwrap_or(&none), now.get(to).unwrap_or(&none)).into_iter().enumerate() {
+            for (call, out) in [w, n].into_iter().zip(&mut out) {
+                let Some(mut c) = call.cloned() else { continue };
+                let key = format!("plane · {scenario} · calls to {to} · {i}");
+                // (A machine's boot script whole: its lines said apart when it differs.)
+                if let Some(script) = c["aws"].as_object_mut().and_then(|f| f.remove("UserData")) { leaves(&format!("{key} · boot script"), &json!({ "": script }), out) }
+                c.as_object_mut().map(|o| o.remove("to"));
+                leaves(&key, &c, out);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn one_call_more_is_said_as_that_one_and_not_as_each_after_it() {
+    let call = |action: &str, by: &str, what: &str| json!({ "aws": { "Action": action, "Filter.1.Name": by, "Filter.1.Value.1": what } });
+    let (network, ends, other) = (call("DescribeSubnets", "tag:superci-network", "a"), call("TerminateInstances", "", "i-1"), call("TerminateInstances", "", "i-2"));
+    let (machine, tagged) = (call("DescribeInstances", "instance-id", "i-1"), call("DescribeInstances", "tag:superci-plane", "a"));
+    let pairs = |was: &[&Value], now: &[&Value]| { let own = |l: &[&Value]| l.iter().map(|c| (*c).clone()).collect::<Vec<_>>(); let (w, n) = (own(was), own(now)); side_by_side(&w, &n).into_iter().map(|(w, n)| (w.cloned(), n.cloned())).collect::<Vec<_>>() };
+    let (both, gone, new) = (|c: &Value| (Some(c.clone()), Some(c.clone())), |c: &Value| (Some(c.clone()), None), |c: &Value| (None, Some(c.clone())));
+    // One more, at the start, between and at the end; one less.
+    assert_eq!(pairs(&[&network, &ends], &[&machine, &network, &machine, &ends, &machine]), [new(&machine), both(&network), new(&machine), both(&ends), new(&machine)]);
+    assert_eq!(pairs(&[&network, &machine, &ends], &[&network, &ends]), [both(&network), gone(&machine), both(&ends)]);
+    // One that asks otherwise for the same kind of thing: that one, changed. For another kind: one gone, one new.
+    assert_eq!(pairs(&[&network, &ends], &[&network, &other]), [both(&network), (Some(ends.clone()), Some(other.clone()))]);
+    assert_eq!(pairs(&[&tagged], &[&machine]), [gone(&tagged), new(&machine)]);
+    // In another order: said.
+    assert_eq!(pairs(&[&network, &ends], &[&ends, &network]).iter().filter(|(w, n)| w.is_none() || n.is_none()).count(), 2);
+    assert!(pairs(&[], &[]).is_empty());
 }
 
 /// What was kept, steady: a record whose key is made at random (`change:<ms>-<random>`, `cachem:<random>`, one with a
@@ -861,7 +915,11 @@ fn each_row_is_asked_answered_and_kept_as_the_last_release_did_and_each_reads_wh
             let took = |seen: &Seen| seen.store.iter().filter(|(k, _)| k.starts_with("job:")).filter(|(_, v)| serde_json::from_str::<Value>(v).is_ok_and(|j| j["cloud"] == row || row == "aws-on-demand" && j["cloud"] == "aws" && j["on_demand"] == true)).count();
             assert!(took(&w) > 0 && took(&n) > 0, "{}: the row {row} took no job ({} in the last release, {} in this one)", s.name, took(&w), took(&n));
         }
-        problems.extend(unlisted(&named(s.name, &all, &w), &named(s.name, &all, &n), &intended, &mut used));
+        let (mut did, mut does) = (named(s.name, &all, &w), named(s.name, &all, &n));
+        let [asked, asks] = asked_by_both(s.name, &w, &n);
+        did.extend(asked);
+        does.extend(asks);
+        problems.extend(unlisted(&did, &does, &intended, &mut used));
         // (An update: this one reads the last release's store as the last release read it.)
         let (old_by_old, old_by_new) = (was::run_at(w.at, &s.settings, w.store.clone(), &read), now::run_at(w.at, &s.settings, w.store.clone(), &read));
         let only_answers = |seen: Seen| Seen { calls: vec![], store: BTreeMap::new(), ..seen };
