@@ -3118,7 +3118,7 @@ fn machines_larger_than_allowed_are_refused_and_on_demand_counts_toward_budgets(
     let launch = clouds.calls.borrow().iter().find(|c| c.2.contains("Action=RunInstances") && c.2.contains("InstanceType=t3a.small")).cloned().expect("a failing runner");
     let user_data: String = url::form_urlencoded::parse(launch.2.as_bytes()).find(|(k, _)| k == "UserData").map(|(_, v)| v.to_string()).unwrap();
     let script = String::from_utf8(STANDARD.decode(user_data).unwrap()).unwrap();
-    assert!(script.contains("ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-fail.sh") && script.contains("( sleep 600; poweroff )"));
+    assert!(script.contains("ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-fail.sh") && script.contains("( sleep 600 && poweroff )"));
     block_on(plane.handle(labelled("queued", 2, "acme/app", None, "superci/cpu=8/spot=false")));
     assert_eq!(job(&store, 2)["state"], "launched");
     let price = job(&store, 2)["usd_per_hour"].as_f64().unwrap();
@@ -5150,7 +5150,7 @@ fn a_queues_limits_hold_its_jobs_and_its_spend_is_kept_by_queue() {
     // Its longest job: its machine's time bound. One at once: the next waits, saying so.
     let j = queued(&config, 1, "superci/queue=big");
     assert_eq!((j["state"].as_str(), j["queue"].as_str()), (Some("launched"), Some("big")), "{j}");
-    assert!(user_data_of(&launches(&clouds)[0]).contains("( sleep 1800; poweroff )"));
+    assert!(user_data_of(&launches(&clouds)[0]).contains("( sleep 1800 && poweroff )"));
     let j = queued(&config, 2, "superci/queue=big");
     assert_eq!((j["state"].as_str(), j["error"].as_str()), (Some("waiting"), Some("waiting: the queue big runs 1 at once")), "{j}");
     // (The other queue is not held by it.)

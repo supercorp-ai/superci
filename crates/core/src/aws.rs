@@ -1276,9 +1276,13 @@ pub async fn terminate_instance(http: &dyn Http, region: &str, creds: &Credentia
 /// The runner machine's user data: GitHub's runner (already in the image, /home/runner) for exactly one job, or
 /// GitLab's runner (downloaded at boot) for the next job with its tags, in Docker (privileged, as GitLab's own runners).
 /// The machine's own time bound, whatever happens to the control plane: it powers off (and so terminates) after the
-/// job's longest time. Twice: a timer a job might end (`pkill sleep`), and the system's scheduled shutdown a minute
-/// later, which only `shutdown -c` cancels.
-macro_rules! bound { () => { "( sleep {secs}; poweroff ) > /dev/null 2>&1 &\nshutdown -P +{minutes} > /dev/null 2>&1 || true" } }
+/// job's longest time. Twice: a timer a job might end (`pkill sleep`: that ends the timer, not the machine, so `&&`),
+/// and one of systemd's a minute later. Never `shutdown` with a delay: it asks logind by D-Bus, and where that is not
+/// there it powers the machine off at once. The Ubuntu 26 image runs this script before D-Bus is up (by 0.2 s; growing
+/// the disk, which comes first, mostly made up for it), so machines were gone before their jobs (#347). systemd itself
+/// is there from the first moment; a limit it could not set is in the log, and ends nothing. (Without systemd, as in
+/// some job VMs: the first alone.)
+macro_rules! bound { () => { "( sleep {secs} && poweroff ) > /dev/null 2>&1 &\n[ ! -d /run/systemd/system ]||systemd-run -q --no-block --on-active={minutes}m poweroff||:" } }
 
 /// What a spot machine does when AWS gives its two minutes' notice (instance metadata's `spot/instance-action`): it
 /// tells the control plane (`NOTICE_URL`, a link only this machine has), and lets the job go on for what is left of
@@ -1833,7 +1837,7 @@ pub fn mac_vm_script(work: &crate::io::Work, max_minutes: u32) -> Result<String>
     // (Started by launchd, whose PATH is the system's four folders: Homebrew's and /usr/local's after them, so what a job
     // installs there is found, as on GitHub's Macs, and nothing found before is another program now. And with no
     // language of its own, so its programs took text for ASCII: UTF-8, as there. A job's own `env:` comes before it.)
-    Ok(format!("#!/bin/bash\nexec >>/var/log/superci.log 2>&1\n( sleep {secs}; shutdown -h now ) >/dev/null 2>&1 &\n{hook}cd /Users/runner/actions-runner && sudo -u runner -H env \"PATH=$PATH:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin\" LANG=en_US.UTF-8 {run} --jitconfig {jit}\nshutdown -h now\n", secs = max_minutes * 60))
+    Ok(format!("#!/bin/bash\nexec >>/var/log/superci.log 2>&1\n( sleep {secs} && shutdown -h now ) >/dev/null 2>&1 &\n{hook}cd /Users/runner/actions-runner && sudo -u runner -H env \"PATH=$PATH:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin\" LANG=en_US.UTF-8 {run} --jitconfig {jit}\nshutdown -h now\n", secs = max_minutes * 60))
 }
 
 /// A macOS job's script (`mac_vm_script`) with GitHub's cache on its computer: `superci-cache`, macOS's, from its
@@ -2347,7 +2351,7 @@ mod tests {
         assert_eq!(xml_tag("<a/>", "instanceId"), None);
         let gh = |jit: &str| crate::io::Work::GitHub { jit: jit.into(), check: None };
         let script = runner_user_data(&gh("abc+/="), 70).unwrap();
-        assert!(script.contains("--jitconfig abc+/=") && script.contains("( sleep 4200; poweroff )") && script.contains("shutdown -P +71"));
+        assert!(script.contains("--jitconfig abc+/=") && script.contains("( sleep 4200 && poweroff )") && script.contains("--on-active=71m poweroff"));
         assert!(runner_user_data(&gh("abc; rm -rf /"), 70).is_err());
         let gl = runner_user_data(&crate::io::Work::GitLab { url: "https://gitlab.com".into(), token: "glrt-abc_123".into() }, 70).unwrap();
         assert!(gl.contains("GL_URL=https://gitlab.com GL_TOKEN=glrt-abc_123") && gl.contains("run-single"));

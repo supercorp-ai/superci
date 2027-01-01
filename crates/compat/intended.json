@@ -1,1 +1,14 @@
-{}
+{
+  "plane · * · calls to POST https://ec2.*.amazonaws.com/ · * · boot script": {
+    "was": "*",
+    "now": "*",
+    "why": "A machine's time limits end it at their time and never before (#347): the second is set with systemd itself (`systemd-run --on-active`), not with `shutdown -P +MINUTES`, which powers the machine off at once where D-Bus is not up yet; and a job that ends every `sleep` no longer ends its machine (`&&`, not `;`). The same minutes; nothing else of the script changed.",
+    "users": "none: a machine ends at the same time as before, and no longer at its start."
+  },
+  "plane · * · POST /hosts/hello #* · answer · body.work[*].work.script": {
+    "was": "*",
+    "now": "*",
+    "why": "A machine's time limits end it at their time and never before (#347): the second is set with systemd itself (`systemd-run --on-active`), not with `shutdown -P +MINUTES`, which powers the machine off at once where D-Bus is not up yet; and a job that ends every `sleep` no longer ends its machine (`&&`, not `;`). The same minutes; nothing else of the script changed.",
+    "users": "none: a machine ends at the same time as before, and no longer at its start."
+  }
+}
