@@ -2,7 +2,7 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## 0.35.0
+## 0.35.0 — 2027-01-01
 
 A job that names a label you removed no longer waits with nothing said
 
