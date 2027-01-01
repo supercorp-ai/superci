@@ -85,6 +85,11 @@ struct SettingUp { link: Option<(String, u64)>, by: Option<(String, u64)> }
 #[derive(Serialize, Deserialize)]
 struct Going { state: String, what: String, next: String, until_ms: u64, #[serde(default)] verifier: Option<String>, #[serde(default)] host: Option<String> }
 
+/// Nobody can sign in yet: how whoever runs the server goes on.
+fn not_set_up(status: u16, first: &str) -> Response {
+    pages::said(status, "This dashboard is not set up yet", &format!("{first}Its server printed a link to set it up with. The link works once, and set-up ends after an hour without use. Start the server again for another link. With Docker: <code>docker compose restart superci</code>, then <code>docker compose logs superci</code>."), None)
+}
+
 /// Whoever asks.
 enum Who {
     Nobody,
@@ -358,8 +363,11 @@ impl Team {
         let session = asked.cookie(&self.cookie("")).and_then(|held| lock(&self.state).who(held, now).cloned());
         let Some(session) = session else {
             let by = asked.cookie(&self.cookie("-setup"));
-            let its = by.is_some_and(|by| lock(&self.setting_up).by.as_ref().is_some_and(|(held, until)| now < *until && safe_eq(held.as_bytes(), by.as_bytes())));
-            return if its { Who::SettingUp } else { Who::Nobody }
+            // (Each use gives it its hour again: set-up waits for somebody at GitHub, or for a cloud.)
+            let mut s = lock(&self.setting_up);
+            let Some(until) = by.and_then(|by| s.by.as_mut().filter(|(held, until)| now < *until && safe_eq(held.as_bytes(), by.as_bytes())).map(|(_, until)| until)) else { return Who::Nobody };
+            *until = now + SET_UP_MS;
+            return Who::SettingUp
         };
         // (Tailscale says with each request who asks: somebody else on that device is somebody else here.)
         if session.with == "tailscale" && self.tailscale(asked, local).ok().flatten().is_none_or(|c| c.id != session.person) { return Who::Nobody }
@@ -501,6 +509,8 @@ impl Team {
                 let to = match url.query() { Some(q) => format!("{path}?{q}"), None => path.to_string() };
                 return Response::redirect(&if to == "/" { "/signin".into() } else { format!("/signin?next={}", part(&to)) })
             }
+            // (Set-up left for longer than its hour: nobody can sign in yet.)
+            Who::Nobody if lock(&self.setup).ways().is_empty() => return not_set_up(403, "Nothing has changed. "),
             Who::Nobody => return pages::said(403, "You are signed out", "Nothing has changed.", Some(("/signin", "Sign in"))),
             Who::Gone => {
                 self.signs_out(asked);
@@ -570,7 +580,7 @@ impl Team {
     fn sign_in_page(&self, asked: &Asked, local: bool, next: &str) -> Response {
         if let Who::One(_) | Who::SettingUp = self.whoever(asked, local, LOOKS_MS) { return Response::redirect(next) }
         let setup = lock(&self.setup).clone();
-        if setup.ways().is_empty() { return pages::said(200, "This dashboard is not set up yet", "Its server printed a link to set it up with when it started. (The link is over after an hour: start the server again for another.)", None) }
+        if setup.ways().is_empty() { return not_set_up(200, "") }
         pages::sign_in(200, &self.called(), &setup, next, self.tailscale(asked, local).ok().flatten().as_ref(), "")
     }
 
@@ -690,7 +700,8 @@ impl Team {
         }
         if !name.is_empty() { self.names(name) }
         self.its_key(false);
-        self.gives(Response::redirect("/setup"), "-setup", &held, SET_UP_MS)
+        // (The browser holds it for longer than it may be good for: that is known here.)
+        self.gives(Response::redirect("/setup"), "-setup", &held, kept::SESSION_MS)
     }
 
     /// What the CI is to be called once it is made. (One that is there has its own.)
