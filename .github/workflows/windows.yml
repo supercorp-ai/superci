@@ -270,6 +270,8 @@ jobs:
           if (-not (Get-Process SuperCI -ErrorAction SilentlyContinue)) { throw "SuperCI did not open" }
           # (What it registers itself, for its links and, where that is turned on in it, for the sign-in: gone with it.)
           $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          # (An account nothing was ever opened for at sign-in has no such key.)
+          if (-not (Test-Path $run)) { New-Item -Force $run | Out-Null }
           Set-ItemProperty $run SuperCI "`"$app\SuperCI.exe`" --background"
           $its = @(Offered | Where-Object { $others -notcontains $_ })
           if (-not $its) { throw "its links are not registered where this looks for them" }
