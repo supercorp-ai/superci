@@ -3936,7 +3936,7 @@ fn no_command_takes_a_control_plane_that_does_not_answer_for_an_empty_one() {
     let wrong: Vec<String> = [
         "jobs list", "jobs retrieve 1", "jobs retrieve --run=1 --job=tests", "runs list", "runs retrieve 1", "usage retrieve", "runners list", "queues list", "queues retrieve standard", "labels list", "name retrieve",
         "machine retrieve", "limits retrieve", "hosts list", "public_repos list", "runner_images list", "keys list", "people list", "connections list", "deliveries list", "caches list", "secrets list", "accounts retrieve aws",
-        "labels delete superci --dry-run --confirm", "limits update --monthly-usd=5 --dry-run", "runners order aws --dry-run",
+        "labels delete superci --dry-run --confirm", "limits update --monthly-usd=5 --dry-run", "runners order aws --dry-run", "runners delete further --confirm",
     ].iter().filter_map(|line| {
         let o = superci(&home, &line.split(' ').collect::<Vec<_>>());
         let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
