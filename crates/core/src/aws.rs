@@ -2527,6 +2527,48 @@ dd if=piece of=got/$n bs=1M seek=$at oflag=seek_bytes conv=notrunc status=none; 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A machine that has just started, where what would plan its time limit does not answer yet (#347). `shutdown` with a
+    /// delay asks logind, and powers off at once where that is not there ("on all other errors, try low-level operation",
+    /// systemd's systemctl-compat-halt.c): the machine was gone before its job, which waited until it was replaced. Of
+    /// every machine whose script this is: a limit that could not be planned ends nothing and says why, and the other
+    /// one stands.
+    #[test]
+    fn a_machine_whose_time_limit_cannot_be_planned_yet_goes_on_to_its_job() {
+        use crate::io::Work;
+        let dir = std::env::temp_dir().join(format!("superci-limit-{}-{}", std::process::id(), crate::crypto::random_id(6)));
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let tool = |name: &str, body: &str| { let f = bin.join(name); std::fs::write(&f, format!("#!/bin/bash\n{body}\n")).unwrap(); std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap(); };
+        tool("shutdown", r#"case "$*" in *+*) echo "Failed to schedule shutdown: Connection refused" >&2;; esac; echo "shutdown $*" >> "$AT/off""#);
+        tool("poweroff", r#"echo poweroff >> "$AT/off""#);
+        tool("systemd-run", r#"[ -e "$AT/up" ] || { echo "Failed to start transient timer unit: Connection refused" >&2; exit 1; }; echo "$*" >> "$AT/planned""#);
+        // (Said, and what waits for it ended, so that nothing of it is left.)
+        tool("sleep", r#"echo "$1" >> "$AT/slept"; kill -9 $PPID"#);
+        let gh = || Work::GitHub { jit: "abc".into(), check: None };
+        let gl = Work::GitLab { url: "https://gitlab.com".into(), token: "glrt-abc_123".into() };
+        let notice = "https://plane.example/spot-notice?runner=x&t=tok";
+        let scripts = [runner_user_data(&gh(), 70), runner_user_data(&Work::Fail { jit: "abc".into(), why: "abc".into() }, 70), runner_user_data(&gl, 70), runner_user_data_for(&gh(), 70, "linux", Some(notice)), vm_script(&gh(), 70)].map(|s| s.unwrap());
+        for script in &scripts {
+            // Its limits alone, its first two lines once its log is open; systemd's folder one of the test's.
+            let (_, from) = script.split_once("\n( sleep ").expect("a time limit");
+            let limits: String = format!("( sleep {from}").split_inclusive('\n').take(2).collect::<String>().replace("/run/systemd/system", &dir.join("systemd").display().to_string());
+            for (systemd, up) in [(true, false), (true, true), (false, false)] {
+                for f in ["off", "up", "planned", "slept"] { let _ = std::fs::remove_file(dir.join(f)); }
+                let _ = std::fs::remove_dir_all(dir.join("systemd"));
+                if systemd { std::fs::create_dir(dir.join("systemd")).unwrap() }
+                if up { std::fs::write(dir.join("up"), "").unwrap() }
+                let o = std::process::Command::new("/bin/bash").args(["-c", &format!("{limits}wait\necho on to the job")]).env_clear().env("PATH", format!("{}:/usr/bin:/bin", bin.display())).env("AT", &dir).output().unwrap();
+                let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+                let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                assert_eq!(read("off"), "", "powered off at once: {limits}");
+                assert!(o.status.success() && said.contains("on to the job") && read("slept") == "4200\n", "{limits}{said}");
+                assert_eq!(said.contains("Connection refused"), systemd && !up, "why it was not planned, where the log has it: {said}");
+                assert_eq!(read("planned").contains("--on-active=71m "), up, "{limits}{}", read("planned"));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The hook a computer's Linux job starts with, run as the runner runs it: Docker waited for when it is installed (not when it
     /// is not), the job warned and let go when it never answers, and the queue's check after it deciding the job.
     #[test]
