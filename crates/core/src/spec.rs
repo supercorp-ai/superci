@@ -31,6 +31,11 @@ pub struct Spec {
     #[serde(skip)] pub folder: bool,
     /// The job is GitLab's (see `on_machine`). Not of the label: said where the job is placed.
     #[serde(skip)] pub gitlab: bool,
+    /// The job's label names no architecture: the one here is its queue's machine's, or x64 as nothing says one. Known
+    /// once the two are put together (`plane::Config::machine_for`), and kept nowhere.
+    #[serde(skip)] pub arch_unsaid: bool,
+    /// Nor a size: the same.
+    #[serde(skip)] pub size_unsaid: bool,
     /// The Ubuntu an image of one's own is made on, by GitHub's name for it (`os=ubuntu-24.04/image=api`).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub base: Option<String>,
     /// One GPU: by name (one of `GPUS`), or "any" (each place's least costly).
@@ -295,7 +300,7 @@ impl Spec {
     /// This, with unset parts taken from `default`.
     pub fn or(&self, default: &Spec) -> Spec {
         Spec {
-            folder: false, gitlab: self.gitlab, on_github: self.on_github,
+            folder: false, gitlab: self.gitlab, arch_unsaid: false, size_unsaid: false, on_github: self.on_github,
             // CPU asked for without memory: memory follows the CPU (4 GB each), not the default's.
             cpu: self.cpu.or(default.cpu), ram_gb: self.ram_gb.or(if self.cpu.is_some() { None } else { default.ram_gb }), disk_gb: self.disk_gb.or(default.disk_gb),
             // A label that names another kind of machine (Windows, a GPU, arm64) does not take the default's

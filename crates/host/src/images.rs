@@ -1010,11 +1010,11 @@ fn all(images: &Path) -> Vec<(std::time::SystemTime, PathBuf)> {
 }
 
 /// What a Mac's jobs run on without an image, which is there whatever images are: what images share with it is not
-/// theirs.
-fn under(images: &Path) -> Together {
+/// theirs. And what it takes.
+fn under(images: &Path) -> (Together, u64) {
     let mut t = Together::default();
-    t.add(&images.parent().unwrap_or(images).join("macos"));
-    t
+    let n = t.add(&images.parent().unwrap_or(images).join("macos"));
+    (t, n)
 }
 
 /// What images take here, in bytes: macOS itself, which a Mac's jobs run on whatever images there are, and what the
@@ -1029,8 +1029,8 @@ pub fn kept(images: &Path, ci: Option<&str>) -> (u64, u64) {
     let of = (images.join(ci.unwrap_or_default()), now);
     let mut known = KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((_, n)) = known.get(&of.0).filter(|(k, _)| *k == of.1) { return *n }
-    let mut t = under(images);
-    let n = (t.all, own.iter().map(|p| t.add(p)).sum());
+    let (mut t, macos) = under(images);
+    let n = (macos, own.iter().map(|p| t.add(p)).sum());
     known.insert(of.0, (of.1, n));
     n
 }
@@ -1057,7 +1057,7 @@ pub fn tidy(images: &Path, most: u64, given: Option<u64>) {
             if p.metadata().and_then(|m| m.modified()).ok().and_then(|t| now.duration_since(t).ok()).is_some_and(|a| a > LONGEST) { let _ = remove(&p); }
         }
     }
-    let (mut together, mut sum, mut stay, mut last) = (under(images), 0, vec![], true);
+    let (mut together, mut sum, mut stay, mut last) = (under(images).0, 0, vec![], true);
     for (at, p) in all(images) {
         // (What goes gives back what no other before it shares: so it is counted in this order.)
         let size = together.add(&p);

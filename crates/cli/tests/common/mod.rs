@@ -111,6 +111,7 @@ pub struct Dashboard(std::process::Child);
 // (Waited for as it ends: one still ending can write its sign-ins over what a test writes next.)
 impl Dashboard { pub fn of(child: std::process::Child) -> Dashboard { Dashboard(child) } pub fn kill(&mut self) -> std::io::Result<()> { let _ = self.0.kill(); self.0.wait().map(|_| ()) }
     /// Asked to stop, as what runs it as a service asks: how it ended then.
+    #[cfg(unix)]
     pub fn stops(&mut self) -> Option<i32> { unsafe { libc::kill(self.0.id() as libc::pid_t, libc::SIGTERM); } self.0.wait().ok().and_then(|ended| ended.code()) }
     pub fn id(&self) -> u32 { self.0.id() }
     /// Whether it is still running.

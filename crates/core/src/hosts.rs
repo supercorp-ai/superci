@@ -97,13 +97,13 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// What it said, if it can be: a name of 1 to 64 printable characters, macOS or Linux, arm64 or x64, its CPUs and
+    /// What it said, if it can be: a name of 1 to 64 printable characters, macOS, Linux or Windows, arm64 or x64, its CPUs and
     /// memory within what a computer has, and its SuperCI's version.
     pub fn of(v: &Value) -> Option<Machine> {
         let m: Machine = serde_json::from_value(v.clone()).ok()?;
         let name = m.name.trim();
         let ok = (1..=64).contains(&name.chars().count()) && !name.chars().any(char::is_control)
-            && matches!(m.os.as_str(), "macos" | "linux") && matches!(m.arch.as_str(), "arm64" | "x64")
+            && matches!(m.os.as_str(), "macos" | "linux" | "windows") && matches!(m.arch.as_str(), "arm64" | "x64")
             && (1..=1024).contains(&m.cpus) && (256..=16 << 20).contains(&m.memory_mb)
             && version_ok(&m.version);
         ok.then(|| Machine { name: name.to_string(), ..m })
@@ -175,6 +175,9 @@ pub struct Room { pub jobs: u32, pub cpus: u32, pub memory_mb: u64, pub job_cpus
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub grows: bool,
     /// A Mac with Apple silicon that takes x64 Linux jobs too, run by Rosetta (their disk made).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub x64: bool,
+    /// One that is to, and is getting ready for them: their disk is made after the one for its own jobs. (An earlier
+    /// version says so only while that is made: see `Host::making`.)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub x64_soon: bool,
     /// Its Linux jobs of its own architecture can start VMs of their own (`/dev/kvm` in the job): a Linux computer
     /// whose KVM allows nesting, a Mac with nested virtualisation (M3 and later). Unsaid (an earlier version): no.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub nested_virt: bool,
@@ -380,7 +383,7 @@ impl Host {
     }
     /// Whether it is on now (heard from lately).
     pub fn on(&self, now: u64) -> bool { now < self.last_ms + ON_MS }
-    fn fit_job(&self, spec: &Spec, public: Option<bool>) -> std::result::Result<Size, String> {
+    pub(crate) fn fit_job(&self, spec: &Spec, public: Option<bool>) -> std::result::Result<Size, String> {
         let mut c = self.capacity();
         if self.room.github_sizing && spec.os() == "linux" {
             if let Some(public) = public {
@@ -482,7 +485,7 @@ pub(crate) async fn asking(store: &dyn Store, now: u64) -> Result<Vec<Value>> {
 
 /// A computer asks to join: it is given a code to show and a secret of its own to ask with. `network`: where it asks from.
 pub async fn join(store: &dyn Store, now: u64, body: &[u8], network: &str) -> Result<Response> {
-    let Some(machine) = serde_json::from_slice::<Value>(body).ok().and_then(|v| Machine::of(&v)) else { return Ok(error(400, "Say the computer's name, os (macos or linux), arch (arm64 or x64), cpus, memory_mb and version")) };
+    let Some(machine) = serde_json::from_slice::<Value>(body).ok().and_then(|v| Machine::of(&v)) else { return Ok(error(400, "Say the computer's name, os (macos, linux or windows), arch (arm64 or x64), cpus, memory_mb and version")) };
     let from = mark_of(network);
     if full(waiting(store, now).await?.iter().map(|j| j.from.as_str()), &from) { return Ok(error(429, "Too many computers are waiting to be approved: try again in a few minutes")) }
     let device = hex(&random_bytes(32));
@@ -534,8 +537,9 @@ pub async fn approve(store: &dyn Store, now: u64, body: &[u8], by: &str, runners
 }
 
 /// The computers joined, and those waiting for an approval.
-/// (`off_waits`: how many jobs wait for each runner's computers, all of them off, as `waiting_for_off` counts.)
-pub async fn list(store: &dyn Store, now: u64, off_waits: std::collections::BTreeMap<String, usize>) -> Result<Response> {
+/// (`off_waits`: how many jobs wait for each runner's computers, all of them off, as `waiting_for_off` counts. `skips`: the
+/// queues whose plain label goes past them for their architecture, see `plane::skips`.)
+pub async fn list(store: &dyn Store, now: u64, off_waits: std::collections::BTreeMap<String, usize>, skips: Vec<Value>) -> Result<Response> {
     let mut hosts: Vec<Host> = store.list("host:").await?.into_iter().filter_map(|(_, v)| serde_json::from_str(&v).ok()).collect();
     hosts.sort_by(|a, b| (&a.runner, &a.machine.name, &a.id).cmp(&(&b.runner, &b.machine.name, &b.id)));
     let waiting: Vec<Value> = waiting(store, now).await?.into_iter().filter(|j| j.approved.is_none())
@@ -547,7 +551,7 @@ pub async fn list(store: &dyn Store, now: u64, off_waits: std::collections::BTre
         if let Some(n) = off_waits.get(&h.runner).filter(|_| !h.on(now)) { v["jobs_waiting"] = (*n).into() }
         v
     }).collect();
-    Ok(Response::json(&json!({ "hosts": hosts, "waiting": waiting, "now_ms": now })))
+    Ok(Response::json(&json!({ "hosts": hosts, "waiting": waiting, "now_ms": now, "skips": skips })))
 }
 
 /// A computer taken out: its key ends at once.
@@ -1327,6 +1331,15 @@ mod tests {
         use futures::executor::block_on;
         let machine = serde_json::json!({ "name": " Mac ", "os": "macos", "arch": "arm64", "cpus": 12, "memory_mb": 16384, "version": "0.25.0" });
         assert_eq!(super::Machine::of(&machine).unwrap().name, "Mac");
+        // (Each system superci-host runs on, and no other.)
+        let of = |os: &str| super::Machine::of(&serde_json::json!({ "name": "PC", "os": os, "arch": "x64", "cpus": 16, "memory_mb": 32768, "version": "0.33.1" })).map(|m| m.os);
+        assert_eq!(["macos", "linux", "windows", "freebsd"].map(of), [Some("macos".into()), Some("linux".into()), Some("windows".into()), None]);
+        // (A Windows computer runs Linux jobs, and no others.)
+        let pc: super::Host = serde_json::from_value(serde_json::json!({
+            "id": "h2", "runner": "computers", "machine": { "name": "PC", "os": "windows", "arch": "x64", "cpus": 16, "memory_mb": 32768, "version": "0.33.1" }, "key_hash": "", "by": "", "joined_ms": 1, "last_ms": 1_000,
+            "room": { "jobs": 3, "cpus": 16, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 8192, "job_disk_gb": 20 }
+        })).unwrap();
+        assert_eq!((pc.capacity().os, pc.capacity().arch), (vec!["linux".to_string()], vec!["x64".to_string()]));
         // (Codes drawn from every letter: 2,000 of them leave one out by a chance under 1 in 10^40.)
         let drawn: std::collections::BTreeSet<char> = (0..250).flat_map(|_| super::new_code().chars().collect::<Vec<_>>()).filter(|c| c.is_ascii_alphabetic()).collect();
         assert_eq!(drawn.len(), super::CODE_LETTERS.len());

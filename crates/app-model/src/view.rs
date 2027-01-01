@@ -2,7 +2,7 @@
 //! library) says what SuperCI for Linux and for Mac say, in their words.
 use crate::recent::{ago, Outcome, RecentJob};
 use crate::standing::{Look, Now, Tone};
-use crate::{since, took, Ci, Issue, Joining, Page, Resources, Status};
+use crate::{gb, since, took, Ci, Issue, Joining, Lack, Page, Resources, Room, Status};
 use serde::Serialize;
 
 /// What one look at this computer gives the pages: its name and size, where it stands, what it asks of the person,
@@ -25,10 +25,29 @@ pub struct View {
     pub jobs: Vec<JobView>,
     /// What the jobs list says with none running.
     pub no_jobs: String,
-    /// What it keeps for jobs now: rows of a name and what it is.
+    /// The jobs' image while it is being made: how far it is (0 to 1, where it says), and in words.
+    pub image: Option<Making>,
+    /// The room it has for jobs now, and what it takes on the disk: rows of a name and what it is.
     pub allocated: Vec<Row>,
-    pub cis: Vec<Ci>,
+    /// What it takes on the disk, part by part.
+    pub takes: Vec<Row>,
+    pub cis: Vec<CiView>,
     pub recent: Vec<RecentView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Making { pub fraction: Option<f64>, pub words: String }
+
+/// A CI it is in: what it goes by, its address, and whether it answers.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CiView { pub title: String, pub plane: String, pub state: &'static str, pub tone: &'static str }
+
+impl CiView {
+    pub fn of(ci: &Ci) -> CiView {
+        // (Paired, not connected: whether its jobs reach it is another matter, said apart.)
+        let (state, tone) = if ci.answers() { ("Paired", "good") } else { ("Can't reach it", "warn") };
+        CiView { title: ci.title().into(), plane: ci.plane.clone(), state, tone }
+    }
 }
 
 /// A row: its title and the line under it.
@@ -38,12 +57,21 @@ pub struct Row { pub title: String, pub detail: String }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Pairing { pub code: String, pub hint: String }
 
-/// Something to look at, and the pages that fix it (each its page's name and the button's words).
+/// Something to look at, or only to know (`quiet`), and what fixes it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct IssueView { pub title: String, pub detail: String, pub fixes: Vec<Fix> }
+pub struct IssueView { pub title: String, pub detail: String, pub quiet: bool, pub fixes: Vec<Fix> }
 
+/// A button that fixes something: the page of the app it opens, or the address of one of a dashboard's, and its words.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Fix { pub page: &'static str, pub label: String }
+pub struct Fix { pub page: &'static str, #[serde(skip_serializing_if = "Option::is_none")] pub url: Option<String>, pub label: String }
+
+impl IssueView {
+    /// What is left until a CI's jobs come here.
+    pub fn of(l: &Lack) -> IssueView {
+        let fix = l.way().map(|(label, page)| Fix { page: "", url: Some(page.into()), label: label.into() }).or_else(|| l.here().map(|(label, p)| Fix { page: page_name(p), url: None, label: label.into() }));
+        IssueView { title: l.title.clone(), detail: l.detail.clone(), quiet: !l.bad(), fixes: fix.into_iter().collect() }
+    }
+}
 
 /// A job running here: its name, the line under it, and its steps' folder (for its log as it runs).
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -66,6 +94,23 @@ pub struct Seen<'a> {
     pub quitting: bool,
     pub recent: &'a [RecentJob],
     pub now_ms: u64,
+}
+
+/// The room it has for jobs now, and last what SuperCI takes on the disk and what is free there.
+pub fn allocated(st: &Status) -> Vec<Row> {
+    let more = |room: &Room| match (room.github_count(false), room.github_count(true)) {
+        (0, 0) => "None now. A private repository's job takes 2 cores and 8 GB.".to_string(),
+        (private, 0) => format!("{private} of a private repository's jobs, or none of a public one's"),
+        (private, public) => format!("{private} of a private repository's jobs, or {public} of a public one's"),
+    };
+    let mut rows = st.room.as_ref().map(|room| vec![
+        Row { title: "Room for more".into(), detail: more(room) },
+        Row { title: "Left for them".into(), detail: format!("{} cores · {} GB memory", room.cpus, room.memory_mb / 1024) },
+    ]).unwrap_or_default();
+    let (takes, free) = (st.takes.filter(|t| t.all > 0).map(|t| format!("SuperCI takes {}", gb(t.all))), st.room.as_ref().and_then(|r| r.free_disk_gb).map(|f| format!("{f} GB free")));
+    let disk: Vec<String> = takes.into_iter().chain(free).collect();
+    if !disk.is_empty() { rows.push(Row { title: "Disk".into(), detail: disk.join(" · ") }) }
+    rows
 }
 
 /// A page by the name the pages go by.
@@ -95,19 +140,20 @@ pub fn view(s: &Seen) -> View {
     let pairing = s.joining.map(|j| Pairing { code: j.code.clone().unwrap_or_else(|| "…".into()), hint: "Approve on your dashboard: Providers → Your computers, or superci hosts approve.".into() });
     let live = s.status.filter(|_| s.fresh);
     let free = live.and_then(|st| st.room.as_ref()).and_then(|r| r.free_disk_gb);
-    let issues = live.and_then(|st| st.room.as_ref()).and_then(|r| r.notes.as_ref()).into_iter().flatten().map(|n| {
+    let noted = live.and_then(|st| st.room.as_ref()).and_then(|r| r.notes.as_ref()).into_iter().flatten().map(|n| {
         let i = Issue::of(n, free);
-        IssueView { title: i.title, detail: i.detail, fixes: i.fixes.into_iter().map(|p| Fix { page: page_name(p), label: p.fixing(COMPUTER) }).collect() }
-    }).collect();
+        IssueView { title: i.title, detail: i.detail, quiet: false, fixes: i.fixes.into_iter().map(|p| Fix { page: page_name(p), url: None, label: p.fixing(COMPUTER) }).collect() }
+    });
+    // (First what keeps jobs from coming at all, then what is up here.)
+    let issues = live.map(Status::lacks).unwrap_or_default().into_iter().map(IssueView::of).chain(noted).collect();
     let jobs = live.and_then(|st| st.running.as_ref()).into_iter().flatten().map(|j| {
         let mut sub = vec![j.making().unwrap_or_else(|| j.repo.clone().unwrap_or_default()), format!("{} CPUs · {} GB", j.cpu, j.memory_mb / 1024)];
         if let Some(ms) = j.started_ms { sub.push(format!("for {}", since(ms, s.now_ms))) }
         JobView { title: j.title.clone().unwrap_or_else(|| j.name.clone()), detail: sub.into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "), steps: j.steps.as_ref().map(|p| p.display().to_string()) }
     }).collect();
-    let allocated = live.and_then(|st| st.room.as_ref()).map(|room| vec![
-        Row { title: "Jobs now".into(), detail: format!("{} at GitHub's private size · {} at the public size", room.github_count(false), room.github_count(true)) },
-        Row { title: "For jobs".into(), detail: format!("{} cores · {} GB memory{}", room.cpus, room.memory_mb / 1024, free.map(|f| format!(" · {f} GB disk free")).unwrap_or_default()) },
-    ]).unwrap_or_default();
+    let making = live.filter(|st| st.getting_ready()).and_then(|st| st.image.as_ref()).map(|i| { let (fraction, words) = i.progress(); Making { fraction, words } });
+    let allocated = live.map(allocated).unwrap_or_default();
+    let takes = live.and_then(|st| st.takes.as_ref()).filter(|t| t.all > 0);
     let now_s = (s.now_ms / 1000) as i64;
     let recent = s.recent.iter().map(|j| {
         let mut sub = vec![j.result.word().to_string(), ago(now_s - j.started)];
@@ -120,6 +166,7 @@ pub fn view(s: &Seen) -> View {
     View {
         computer: s.computer.to_string(), machine: format!("{} cores · {} GB RAM", s.machine.cpus, s.machine.memory_gb),
         state, tone: tone_name(tone), look: look_name(now.look()), count: now.count(), primary, pairing, issues, jobs,
-        no_jobs: now.no_jobs().to_string(), allocated, cis: s.status.and_then(|st| st.joins.clone()).unwrap_or_default(), recent,
+        no_jobs: now.no_jobs().to_string(), image: making, allocated, takes: takes.into_iter().flat_map(|t| t.parts()).map(|(title, b)| Row { title: title.into(), detail: gb(b) }).collect(),
+        cis: s.status.and_then(|st| st.joins.as_ref()).into_iter().flatten().map(CiView::of).collect(), recent,
     }
 }

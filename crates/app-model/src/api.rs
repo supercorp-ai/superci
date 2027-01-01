@@ -12,20 +12,22 @@
 //! | `stop_and_quit` |                                        | `quit: true`: its jobs stopped                      |
 //! | `keep_running`  |                                        | `{}`                                                |
 //! | `tick`          |                                        | `quit`: whether the app quits now                   |
-//! | `settings`      |                                        | `settings`, `machine`                               |
+//! | `settings`      |                                        | `settings`, `machine`, and in words what they are: `job_disks`, `github_sizes`, `image` |
+//! | `fits`          | `settings`                             | `private`, `public`: how many of each repository's jobs fit at once; `held`: what keeps more out, if anything; `make`: whose get no room by the cores and memory given (`public`), and the words of the button that makes it (`label`) |
+//! | `make_room`     | `settings`, `public`                   | `settings`: with room for a job of a private repository, or of a public one |
 //! | `save`          | `settings`                             | `ok`, `said`                                        |
 //! | `pair`          | `plane`, `name`                        | `ok`, `said`                                        |
-//! | `pairing`       |                                        | `state` (`waiting`, `paired`, `failed`, `none`), `code`, `left_s`, `said` |
+//! | `pairing`       |                                        | `state` (`waiting`, `paired`, `failed`, `none`), `code`, `left_s`, `said`; once paired, `asking` until its CI says what is left, then `title` (its name), `left` (the first thing to do, as an issue) and `making` (its jobs' image is) |
 //! | `cancel_pair`   |                                        | `{}`                                                |
 //! | `leave`         |                                        | `ok`, `said`                                        |
 //! | `about`         |                                        | `versions`, `update`, `log`                         |
 //! | `update_now`    |                                        | `{}`: its host updates the app once it can          |
-//! | `link`          | `uri`: a superci:// link               | `plane`: the control plane it names, if any         |
+//! | `link`          | `uri`: a superci:// link               | `plane`: the control plane it names, if any; `page`: the page of the app's |
 use crate::host::Host;
 use crate::lifecycle::{self, Quit};
 use crate::recent::{Logs, RecentJob};
-use crate::view::{view, Seen};
-use crate::{versions, AppVersion, Resources, Settings};
+use crate::view::{view, IssueView, Seen};
+use crate::{versions, AppVersion, Lack, Resources, Settings, Status};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -34,6 +36,27 @@ use std::sync::Mutex;
 
 /// How long a pairing code waits for its approval (as the control plane keeps it).
 const PAIRING_MS: u64 = 600_000;
+/// How long a CI just joined is waited for to say what is left until its jobs come here (one from before says nothing).
+pub const SAYS_MS: u64 = 8_000;
+
+/// What is known of a CI just joined, at `plane`: what it is called and the first thing left to do there, once it said so.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct JustIn { pub title: Option<String>, pub left: Option<Lack>, pub said: bool, pub making: bool }
+
+impl JustIn {
+    pub fn of(status: Option<&Status>, plane: &str) -> JustIn {
+        let at = plane.trim_end_matches('/');
+        let ci = status.and_then(|s| s.joins.as_ref()).into_iter().flatten().find(|c| c.plane.trim_end_matches('/') == at);
+        JustIn {
+            title: ci.and_then(|c| c.name.clone()).filter(|n| !n.is_empty()), said: ci.is_some_and(|c| c.lacks.is_some()),
+            left: ci.and_then(|c| c.lacks.iter().flatten().find(|l| l.bad()).cloned()), making: status.is_some_and(Status::getting_ready),
+        }
+    }
+}
+
+/// How a join ended: this computer is in the CI at an address (since when, in ms), or why not.
+#[derive(Clone)]
+enum Ended { In(String, u64), Not(String) }
 
 /// What the app is: where superci-host is, this computer and the app's version.
 pub struct App {
@@ -47,7 +70,7 @@ pub struct App {
     /// The join running, and its control plane.
     pairing: Mutex<Option<(Child, String)>>,
     /// How the last join ended (none: still running, or none yet).
-    paired: Mutex<Option<Value>>,
+    paired: Mutex<Option<Ended>>,
     /// The jobs' logs as last read.
     logs: Mutex<Logs>,
 }
@@ -64,7 +87,9 @@ impl App {
     /// folder; its settings in `%APPDATA%\SuperCI\app.json`; superci-host beside the app, or `SUPERCI_HOST_PROGRAM`.
     pub fn windows(env: impl Fn(&str) -> Option<String>, app_dir: &Path, computer: &str, machine: Resources, version: &str) -> App {
         let profile = PathBuf::from(env("USERPROFILE").unwrap_or_default());
-        let superci = crate::superci_home(env("SUPERCI_HOME").as_deref(), &profile);
+        // (Where superci-host itself looks, or neither finds what the other wrote: a HOME of theirs goes first.)
+        let home = env("HOME").filter(|h| !h.is_empty()).map_or_else(|| profile.clone(), PathBuf::from);
+        let superci = crate::superci_home(env("SUPERCI_HOME").as_deref(), &home);
         let appdata = env("APPDATA").filter(|a| !a.is_empty()).map_or_else(|| profile.join("AppData/Roaming"), PathBuf::from);
         let bundled = Some(app_dir.join("superci-host.exe")).filter(|p| p.is_file());
         let given = env("SUPERCI_HOST_PROGRAM").filter(|p| !p.is_empty()).map(PathBuf::from);
@@ -112,7 +137,18 @@ impl App {
                 if now { self.quitting.store(false, Ordering::SeqCst); self.host.finish_quitting(); }
                 json!({ "quit": now })
             }
-            "settings" => json!({ "settings": self.settings(), "machine": self.machine }),
+            "settings" => json!({ "settings": self.settings(), "machine": self.machine, "job_disks": crate::JOB_DISKS, "github_sizes": crate::GITHUB_SIZES, "image": crate::image_words(std::env::consts::ARCH) }),
+            "fits" => {
+                let s: Settings = serde_json::from_value(r["settings"].clone()).map_err(|e| format!("settings: {e}"))?;
+                let (status, fresh) = self.host.folder().status(now_ms());
+                let f = fits(&s, self.machine, self.word, status.as_ref().filter(|_| fresh));
+                json!({ "private": f.private, "public": f.public, "held": f.held, "make": f.make.map(|(public, label)| json!({ "public": public, "label": label })) })
+            }
+            "make_room" => {
+                let mut s: Settings = serde_json::from_value(r["settings"].clone()).map_err(|e| format!("settings: {e}"))?;
+                s.allow_job(self.machine, r["public"] == true);
+                json!({ "settings": s })
+            }
             "save" => {
                 let s: Settings = serde_json::from_value(r["settings"].clone()).map_err(|e| format!("settings: {e}"))?;
                 if !s.valid() { return Ok(json!({ "ok": false, "said": "Each job's cores and memory must fit in what all jobs get, and job disks need 14 to 16000 GB." })) }
@@ -136,7 +172,7 @@ impl App {
                     json!({ "lines": lines, "left": left })
                 }
             }
-            "link" => json!({ "plane": crate::join_link(&text("uri")) }),
+            "link" => json!({ "plane": crate::join_link(&text("uri")), "page": crate::page_link(&text("uri")).map(crate::view::page_name) }),
             "update_now" => {
                 // (Its host updates the app once it can, updates turned off or not: as SuperCI for Mac's Update Now.)
                 std::fs::create_dir_all(&self.host.superci).map_err(|e| e.to_string())?;
@@ -174,10 +210,11 @@ impl App {
         }
     }
 
-    /// Where the join stands: its code and the time it has left while it waits; once it ends, served (or why not).
+    /// Where the join stands: its code and the time it has left while it waits; once it ends, served (or why not), and
+    /// what is left to do.
     fn pairing(&self) -> Value {
         let mut slot = lock(&self.pairing);
-        let Some((child, plane)) = slot.as_mut() else { return lock(&self.paired).clone().unwrap_or(json!({ "state": "none" })) };
+        let Some((child, plane)) = slot.as_mut() else { drop(slot); let ended = lock(&self.paired).clone(); return ended.map_or(json!({ "state": "none" }), |e| self.ended(&e)) };
         let plane = plane.clone();
         match child.try_wait() {
             Ok(None) => {
@@ -187,27 +224,52 @@ impl App {
             }
             ended => {
                 let (child, _) = slot.take().expect("a join");
-                drop(slot);
                 let ok = matches!(ended, Ok(Some(s)) if s.success());
                 let out = child.wait_with_output().map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))).unwrap_or_default();
-                let answer = if !ok {
-                    json!({ "state": "failed", "said": out.trim().lines().last().unwrap_or("Not paired.") })
-                } else {
+                let mut ended = if ok { Ended::In(plane.clone(), now_ms()) } else { Ended::Not(out.trim().lines().last().unwrap_or("Not paired.").into()) };
+                // (Said before the next is asked, each second, while it is served: that takes longer on some computers.)
+                *lock(&self.paired) = Some(ended.clone());
+                drop(slot);
+                if ok {
                     // (Served already: that serve takes this workspace on.)
                     let serving = self.host.folder().status(now_ms()).1;
                     let (ok, why) = if serving { (true, String::new()) } else { self.host.serve(&self.settings()) };
-                    if ok { json!({ "state": "paired" }) } else { json!({ "state": "failed", "said": why }) }
-                };
-                *lock(&self.paired) = Some(answer.clone());
-                answer
+                    ended = if ok { Ended::In(plane, now_ms()) } else { Ended::Not(why) };
+                    *lock(&self.paired) = Some(ended.clone());
+                }
+                self.ended(&ended)
             }
         }
+    }
+
+    /// How a join ended, as its dialog says it: in, with what is left until its jobs come, once its CI said that.
+    fn ended(&self, e: &Ended) -> Value {
+        let (plane, since) = match e { Ended::Not(why) => return json!({ "state": "failed", "said": why }), Ended::In(plane, since) => (plane, *since) };
+        let (status, fresh) = self.host.folder().status(now_ms());
+        let is = JustIn::of(status.as_ref().filter(|_| fresh), plane);
+        if !is.said && now_ms().saturating_sub(since) < SAYS_MS { return json!({ "state": "paired", "asking": true }) }
+        json!({ "state": "paired", "title": is.title, "left": is.left.as_ref().map(IssueView::of), "making": is.making })
     }
 
     /// The join running, ended.
     fn cancel_pair(&self) {
         if let Some((mut c, _)) = lock(&self.pairing).take() { let _ = c.kill(); let _ = c.wait(); }
     }
+}
+
+/// How many jobs of a private repository, and of a public one, fit at once with some settings, in words; what keeps more
+/// out, if anything; and whose get no room by the cores and memory given (a public one's?), with the words of the button
+/// that makes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fits { pub private: String, pub public: String, pub held: Option<String>, pub make: Option<(bool, String)> }
+
+/// With these settings, on this computer (`word`: what it is called).
+pub fn fits(s: &Settings, machine: Resources, word: &str, status: Option<&Status>) -> Fits {
+    let free = status.and_then(|s| s.room.as_ref()).and_then(|r| r.free_disk_gb).map(|f| u32::try_from(f).unwrap_or(u32::MAX));
+    let c = s.capacity(free);
+    let said = |n: u32| match n { 0 => "None".into(), 1 => "1 job".into(), n => format!("{n} jobs") };
+    let why: Vec<String> = if s.valid() { s.held(free).into_iter().chain(Settings::beyond(machine, word)).collect() } else { vec![] };
+    Fits { private: said(c.github_jobs(false)), public: said(c.github_jobs(true)), held: Some(why.join(" ")).filter(|w| !w.is_empty()), make: s.room_to_make(machine).filter(|_| s.valid()) }
 }
 
 /// Its lock, held: one a thread panicked holding still taken (what it guards is whole between calls).

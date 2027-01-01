@@ -30,3 +30,16 @@ static partial class Native
     public static int Number(this JsonNode? n, string key) => n?[key] is JsonValue v && v.TryGetValue(out int i) ? i : 0;
     public static IEnumerable<JsonNode> Items(this JsonNode? n, string key) => (n?[key] as JsonArray)?.OfType<JsonNode>() ?? [];
 }
+
+/// <summary>Windows in front: which may come there, and one brought there.</summary>
+static partial class Front
+{
+    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool AllowSetForegroundWindow(uint process);
+    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool SetForegroundWindow(nint window);
+    [LibraryImport("user32.dll")] private static partial uint GetDpiForWindow(nint window);
+
+    public static void Allow(uint process) => AllowSetForegroundWindow(process);
+    public static void Bring(nint window) => SetForegroundWindow(window);
+    /// <summary>How many of its pixels are one of the app's.</summary>
+    public static double Scale(nint window) => GetDpiForWindow(window) is var d and > 0 ? d / 96.0 : 1;
+}

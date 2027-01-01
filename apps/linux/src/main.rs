@@ -10,7 +10,8 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use superci_app_model::{lifecycle, since, took, versions, AppVersion, Issue, Joining, Launch, Now, Outcome, Page, Quit, RecentJob, Settings, Status, Tone};
+use superci_app_model::api::{JustIn, SAYS_MS};
+use superci_app_model::{lifecycle, since, took, versions, AppVersion, Issue, Joining, Lack, Launch, Now, Outcome, Page, Quit, RecentJob, Settings, Status, Tone};
 
 const APP_ID: &str = "dev.superci.SuperCI";
 const COMPUTER: &str = "computer";
@@ -75,7 +76,8 @@ fn main() -> glib::ExitCode {
             let Some(a) = me.borrow().clone() else { return };
             for f in files {
                 let uri = f.uri();
-                if let Some(plane) = join_link(&uri) { *a.linked.borrow_mut() = Some(plane); a.pair(); }
+                if let Some(plane) = superci_app_model::join_link(&uri) { *a.linked.borrow_mut() = Some(plane); a.pair(); }
+                if let Some(page) = superci_app_model::page_link(&uri) { a.window.present(); a.show(page) }
             }
         });
     }
@@ -116,12 +118,6 @@ fn look() {
 
 /// A page's title, as the dashboard's.
 fn page_title(page: Page) -> gtk::Label { label(&page.title(COMPUTER).replace("This computer", "This Computer"), &["page-title"]) }
-
-/// superci://join?plane=https://… (the dashboard's "Add a computer"): its control plane.
-fn join_link(uri: &str) -> Option<String> {
-    let q = uri.strip_prefix("superci://join?")?;
-    q.split('&').find_map(|kv| kv.strip_prefix("plane=")).map(|v| glib::Uri::unescape_string(v, None::<&str>).map_or_else(|| v.to_string(), |s| s.to_string()))
-}
 
 fn label(text: &str, classes: &[&str]) -> gtk::Label {
     let l = gtk::Label::builder().label(text).xalign(0.0).wrap(true).build();
@@ -507,9 +503,19 @@ impl App {
         let me = row(&host::machine_name(), &format!("{} cores · {} GB RAM", m.cpus, m.memory_gb));
         me.add_prefix(&gtk::Image::builder().icon_name("dev.superci.SuperCI-computer-symbolic").pixel_size(32).build());
         let s = label(&state, &["heading"]);
+        s.set_wrap(false);
         tone(&s, t);
         me.add_suffix(&s);
         head.add(&me);
+        // (What its jobs start from, while it is being made: how far.)
+        if let Some(i) = seen.status.as_ref().filter(|s| seen.fresh && s.getting_ready()).and_then(|s| s.image.as_ref()) {
+            let (far, words) = i.progress();
+            let r = row("Getting the image jobs start from", &format!("{words} · Once, then a job starts in seconds."));
+            let bar = gtk::ProgressBar::builder().valign(gtk::Align::Center).width_request(160).build();
+            match far { Some(f) => bar.set_fraction(f), None => { r.add_suffix(&gtk::Spinner::builder().spinning(true).build()); bar.set_visible(false) } }
+            r.add_suffix(&bar);
+            head.add(&r);
+        }
         b.append(&head);
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let a = Rc::downgrade(self);
@@ -544,8 +550,11 @@ impl App {
         if let Some(s) = seen.status.as_ref().filter(|_| seen.fresh) {
             let free = s.room.as_ref().and_then(|r| r.free_disk_gb);
             let notes = s.room.as_ref().and_then(|r| r.notes.clone()).unwrap_or_default();
-            if !notes.is_empty() {
+            let (loud, known): (Vec<&Lack>, Vec<&Lack>) = s.lacks().into_iter().partition(|l| l.bad());
+            // (What keeps jobs from coming, and what is up here; then what is only worth knowing.)
+            if !loud.is_empty() || !notes.is_empty() {
                 let g = group("Needs a look");
+                for l in loud { g.add(&self.lack_row(l)) }
                 for n in &notes {
                     let i = Issue::of(n, free);
                     let r = row(&i.title, &i.detail);
@@ -558,6 +567,11 @@ impl App {
                     }
                     g.add(&r);
                 }
+                b.append(&g);
+            }
+            if !known.is_empty() {
+                let g = group("");
+                for l in known { g.add(&self.lack_row(l)) }
                 b.append(&g);
             }
             let running = s.running.clone().unwrap_or_default();
@@ -577,10 +591,10 @@ impl App {
                 g.add(&r);
             }
             b.append(&g);
-            if let Some(room) = &s.room {
-                let g = group("Allocated to jobs");
-                g.add(&row("Jobs now", &format!("{} at GitHub's private size · {} at the public size", room.github_count(false), room.github_count(true))));
-                g.add(&row("For jobs", &format!("{} cores · {} GB memory{}", room.cpus, room.memory_mb / 1024, free.map(|f| format!(" · {f} GB disk free")).unwrap_or_default())));
+            let rows = superci_app_model::view::allocated(s);
+            if !rows.is_empty() {
+                let g = group("Room for jobs");
+                for r in rows { g.add(&row(&r.title, &r.detail)) }
                 let edit = button("Resources", &["flat"]);
                 let a = Rc::downgrade(self);
                 edit.connect_clicked(move |_| if let Some(a) = a.upgrade() { a.show(Page::Resources) });
@@ -588,6 +602,27 @@ impl App {
                 b.append(&g);
             }
         }
+    }
+
+    /// What is left until a workspace's jobs come here, with the page of its dashboard's where it is done.
+    fn lack_row(self: &Rc<Self>, l: &Lack) -> adw::ActionRow {
+        let r = row(&l.title, &l.detail);
+        r.add_prefix(&gtk::Image::from_icon_name(if l.bad() { "dialog-warning-symbolic" } else { "dialog-information-symbolic" }));
+        if let Some(f) = self.page_button(l, &["flat"]) { r.add_suffix(&f) }
+        r
+    }
+
+    /// The button of what is left: a page of its dashboard's, or one of this app's own.
+    fn page_button(self: &Rc<Self>, l: &Lack, classes: &[&str]) -> Option<gtk::Button> {
+        if let Some((label, page)) = l.here() {
+            let (b, a) = (button(label, classes), Rc::downgrade(self));
+            b.connect_clicked(move |_| if let Some(a) = a.upgrade() { a.show(page) });
+            return Some(b);
+        }
+        let (label, page) = l.way()?;
+        let (b, a, page) = (button(&format!("{label} ↗"), classes), Rc::downgrade(self), page.to_string());
+        b.connect_clicked(move |_| if let Some(a) = a.upgrade() { a.open_uri(&page) });
+        Some(b)
     }
 
     fn draw_recent(self: &Rc<Self>) {
@@ -642,9 +677,10 @@ impl App {
             g.set_description(Some("All workspaces share this computer's limits and pause state."));
         }
         for ci in &cis {
-            let r = row(&ci.runner, &ci.plane);
-            let s = label(if ci.state != "off" { "Connected" } else { "Can't reach it" }, &[]);
-            tone(&s, if ci.state != "off" { Tone::Good } else { Tone::Warn });
+            let r = row(ci.title(), &ci.plane);
+            // (Paired, not connected: whether its jobs reach it is another matter, said on this computer's page.)
+            let s = label(if ci.answers() { "Paired" } else { "Can't reach it" }, &[]);
+            tone(&s, if ci.answers() { Tone::Good } else { Tone::Warn });
             r.add_suffix(&s);
             g.add(&r);
         }
@@ -718,13 +754,34 @@ impl App {
         let s = host::settings();
         let m = host::machine();
         let draft = Rc::new(RefCell::new(s.clone()));
+        // (How many fit, as the numbers change, before they are saved.)
+        let counts: [gtk::Label; 3] = [label("", &["heading"]), label("", &["heading"]), label("", &["dim-label"])];
+        // (And what makes room for the jobs that get none by the cores and memory given, on a computer that has them.)
+        let (make, words) = (button("", &[]), label("", &[]));
+        words.set_wrap(true);
+        make.set_child(Some(&words));
+        make.set_halign(gtk::Align::Start);
+        let fits = {
+            let (d, me, [private, public, held], make) = (draft.clone(), Rc::downgrade(self), counts.clone(), make.clone());
+            Rc::new(move || {
+                let Some(a) = me.upgrade() else { return };
+                let seen = a.seen.borrow();
+                let f = superci_app_model::api::fits(&d.borrow(), m, COMPUTER, seen.status.as_ref().filter(|_| seen.fresh));
+                private.set_label(&f.private);
+                public.set_label(&f.public);
+                held.set_label(f.held.as_deref().unwrap_or_default());
+                held.set_visible(f.held.is_some());
+                words.set_label(f.make.as_ref().map_or("", |(_, said)| said));
+                make.set_visible(f.make.is_some());
+            })
+        };
         let spin = |title: &str, sub: &str, v: u32, lo: u32, hi: u32, set: fn(&mut Settings, u32)| {
             let r = adw::SpinRow::with_range(lo as f64, hi.max(lo) as f64, 1.0);
             r.set_title(title);
             if !sub.is_empty() { r.set_subtitle(sub) }
             r.set_value(v as f64);
-            let d = draft.clone();
-            r.connect_value_notify(move |r| set(&mut d.borrow_mut(), r.value() as u32));
+            let (d, fits) = (draft.clone(), fits.clone());
+            r.connect_value_notify(move |r| { set(&mut d.borrow_mut(), r.value() as u32); fits() });
             r
         };
         let b = self.page_box(Page::Resources);
@@ -732,33 +789,66 @@ impl App {
         b.append(&page_title(Page::Resources));
         let total = group("For all jobs");
         total.set_description(Some(&format!("This computer has {} cores and {} GB of memory.", m.cpus, m.memory_gb)));
-        total.add(&spin("Cores", "", s.total.cpus, 1, m.cpus, |s, v| s.total.cpus = v));
-        total.add(&spin("Memory", "GB", s.total.memory_gb, 2, m.memory_gb, |s, v| s.total.memory_gb = v));
-        total.add(&spin("Disk", "GB for job disks", s.total_disk_gb, 14, 16000, |s, v| s.total_disk_gb = v));
+        let (cores, memory) = (spin("Cores", "", s.total.cpus, 1, m.cpus, |s, v| s.total.cpus = v), spin("Memory", "GB", s.total.memory_gb, 2, m.memory_gb, |s, v| s.total.memory_gb = v));
+        total.add(&cores);
+        total.add(&memory);
+        total.add(&spin("Job disks", &format!("GB. {}", superci_app_model::JOB_DISKS), s.total_disk_gb, 14, 16000, |s, v| s.total_disk_gb = v));
         total.add(&spin("Jobs at once", "", s.jobs, 1, 16, |s, v| s.jobs = v));
         b.append(&total);
         let each = group("Each job, at most");
-        each.set_description(Some("Jobs get GitHub's sizes: 4 cores and 16 GB for a public repository, 2 and 8 for a private one."));
-        each.add(&spin("Cores", "", s.cpus, 1, m.cpus, |s, v| s.cpus = v));
-        each.add(&spin("Memory", "GB", s.memory_gb, 2, m.memory_gb, |s, v| s.memory_gb = v));
+        let (job_cores, job_memory) = (spin("Cores", "", s.cpus, 1, m.cpus, |s, v| s.cpus = v), spin("Memory", "GB", s.memory_gb, 2, m.memory_gb, |s, v| s.memory_gb = v));
+        each.add(&job_cores);
+        each.add(&job_memory);
         each.add(&spin("Disk", "GB", s.disk_gb, 14, 1000, |s, v| s.disk_gb = v));
+        let fit = group("How many fit at once");
+        fit.set_description(Some(superci_app_model::GITHUB_SIZES));
+        for (n, (title, sub)) in counts.iter().zip([("Private repositories", "2 cores · 8 GB of memory"), ("Public repositories", "4 cores · 16 GB of memory")]) {
+            let r = row(title, sub);
+            r.add_suffix(n);
+            fit.add(&r);
+        }
+        b.append(&fit);
+        let d = draft.clone();
+        make.connect_clicked(move |_| {
+            let mut s = d.borrow().clone();
+            let Some((public_repo, _)) = s.room_to_make(m) else { return };
+            s.allow_job(m, public_repo);
+            // (Each row sets its own number, and what fits is said again.)
+            for (row, v) in [(&cores, s.total.cpus), (&memory, s.total.memory_gb), (&job_cores, s.cpus), (&job_memory, s.memory_gb)] { row.set_value(v as f64) }
+        });
+        // (What makes room is right under what does not fit, in sight as the page opens.)
+        b.append(&make);
+        b.append(&counts[2]);
         b.append(&each);
+        fits();
         b.append(&self.save_button(draft.clone()));
         let b = self.page_box(Page::Images);
         clear(&b);
         b.append(&page_title(Page::Images));
-        let g = group("Job image");
-        let image = adw::ComboRow::builder().title("Image").subtitle("Full has GitHub's tools; Slim is smaller and quicker to get.").model(&gtk::StringList::new(&["Full", "Slim"])).selected(u32::from(s.slim)).build();
+        let g = group("");
+        let image = adw::ComboRow::builder().title("Image").subtitle(superci_app_model::image_words(std::env::consts::ARCH)).model(&gtk::StringList::new(&["Full", "Slim"])).selected(u32::from(s.slim)).build();
         let d = draft.clone();
         image.connect_selected_notify(move |r| d.borrow_mut().slim = r.selected() == 1);
         g.add(&image);
         let sizes = [0u32, 10, 25, 50, 100, 250];
-        let cache = adw::ComboRow::builder().title("Cache").subtitle("Automatic uses up to half the free disk, leaving at least 30 GB free.")
+        let cache = adw::ComboRow::builder().title("Caches and artifacts").subtitle("The most they may keep. Automatic uses up to half the free disk, leaving at least 30 GB free.")
             .model(&gtk::StringList::new(&["Automatic", "10 GB", "25 GB", "50 GB", "100 GB", "250 GB"])).selected(sizes.iter().position(|c| *c == s.cache_gb).unwrap_or(0) as u32).build();
         let d = draft.clone();
         cache.connect_selected_notify(move |r| d.borrow_mut().cache_gb = sizes[r.selected() as usize]);
         g.add(&cache);
         b.append(&g);
+        // (What all of it takes, as the host said last. The image not chosen any more goes once the other is made.)
+        let seen = self.seen.borrow();
+        if let Some(s) = seen.status.as_ref().filter(|_| seen.fresh) {
+            let takes = s.takes.map(|t| t.parts()).unwrap_or_default();
+            if !takes.is_empty() {
+                let g = group("On this disk now");
+                if let Some(r) = superci_app_model::view::allocated(s).last() { g.set_description(Some(&format!("{}.", r.detail))) }
+                for (title, bytes) in takes { let r = row(title, ""); r.add_suffix(&label(&superci_app_model::gb(bytes), &["heading"])); g.add(&r) }
+                b.append(&g);
+            }
+        }
+        drop(seen);
         b.append(&self.save_button(draft));
     }
 
@@ -793,13 +883,17 @@ impl App {
         let plane = adw::EntryRow::builder().title("Control plane address").text(self.linked.borrow_mut().take().unwrap_or_default()).build();
         let name = adw::EntryRow::builder().title("Computer name").text(host::machine_name()).build();
         fields.append(&plane); fields.append(&name);
-        body.append(&label("Check the details from your dashboard.", &["dim-label"]));
-        body.append(&fields);
+        // (The form stays, out of sight, while its code waits: a join that ends without this computer in comes back to it.)
+        let form = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        body.append(&form);
+        form.append(&label("Check the details from your dashboard.", &["dim-label"]));
+        form.append(&fields);
         let said = label("", &["warning"]);
-        body.append(&said);
+        said.set_visible(false);
+        form.append(&said);
         let go = button("Get pairing code", &["pill", "suggested-action"]);
         go.set_halign(gtk::Align::Center);
-        body.append(&go);
+        form.append(&go);
         let check = { let go = go.clone(); move |p: &adw::EntryRow| go.set_sensitive(p.text().trim().starts_with("https://")) };
         check(&plane);
         plane.connect_changed(check);
@@ -807,6 +901,11 @@ impl App {
         tool.add_top_bar(&adw::HeaderBar::new());
         tool.set_content(Some(&body));
         d.set_child(Some(&tool));
+        // (Enter in either field is the button's press.)
+        plane.set_activates_default(true);
+        name.set_activates_default(true);
+        d.set_default_widget(Some(&go));
+        d.set_focus(Some(&plane));
         let me = Rc::downgrade(self);
         let dialog = d.clone();
         go.connect_clicked(move |go| {
@@ -814,12 +913,25 @@ impl App {
             go.set_sensitive(false);
             go.set_label("Asking…");
             let (p, n) = (plane.text().trim().to_string(), name.text().trim().to_string());
+            // (Not let in: what was typed again, with why, to try once more.)
+            let back = { let (d, plane, form, said, go) = (dialog.clone(), plane.clone(), form.clone(), said.clone(), go.clone()); move |why: &str| {
+                said.set_label(why);
+                said.set_visible(true);
+                go.set_sensitive(true);
+                go.set_label("Get pairing code");
+                form.set_visible(true);
+                // (GTK takes Enter from a button that goes out of sight, and gives it back to none. The address asks for
+                // the keys itself: given to its row, nothing is typed anywhere.)
+                d.set_default_widget(gtk::Widget::NONE);
+                d.set_default_widget(Some(&go));
+                plane.grab_focus();
+            } };
             match host::join(&p, &n) {
-                Err(e) => { said.set_label(&e.to_string()); go.set_sensitive(true); go.set_label("Get pairing code"); }
+                Err(e) => back(&e.to_string()),
                 Ok(child) => {
-                    let id = child.id();
                     *a.pairing.borrow_mut() = Some(child);
-                    a.waiting(&dialog, &body, id, &p);
+                    form.set_visible(false);
+                    a.waiting(&dialog, &body, &p, back);
                 }
             }
         });
@@ -829,9 +941,10 @@ impl App {
         d.present(Some(&self.window));
     }
 
-    /// The code to approve and the time it has left, until the join ends: then served (or why not).
-    fn waiting(self: &Rc<Self>, d: &adw::Dialog, body: &gtk::Box, _pid: u32, plane: &str) {
-        clear(body);
+    /// The code to approve and the time it has left, until the join ends: then served, or `back` with why not.
+    fn waiting(self: &Rc<Self>, d: &adw::Dialog, body: &gtk::Box, plane: &str, back: impl Fn(&str) + 'static) {
+        let wait = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        body.append(&wait);
         let title = label("Approve on your dashboard", &["title-2"]);
         title.set_halign(gtk::Align::Center);
         let hint = label("Providers → Your computers, or superci hosts approve.", &["dim-label"]);
@@ -841,9 +954,14 @@ impl App {
         code.set_selectable(true);
         let left = label("Waiting for approval", &["dim-label", "numeric"]);
         left.set_halign(gtk::Align::Center);
-        let said = label("", &["warning"]);
-        for w in [title.upcast_ref::<gtk::Widget>(), hint.upcast_ref(), code.upcast_ref(), left.upcast_ref(), said.upcast_ref()] { body.append(w) }
-        let (me, d, plane) = (Rc::downgrade(self), d.clone(), plane.to_string());
+        let copy = button("Copy", &["pill"]);
+        copy.set_halign(gtk::Align::Center);
+        { let code = code.clone(); copy.connect_clicked(move |w| w.clipboard().set_text(&code.label())); }
+        for w in [title.upcast_ref::<gtk::Widget>(), hint.upcast_ref(), code.upcast_ref(), left.upcast_ref(), copy.upcast_ref()] { wait.append(w) }
+        // (Else the code has the keys, and their mark before its first letter reads as one more.)
+        d.set_focus(Some(&copy));
+        let back = { let (body, wait) = (body.clone(), wait.clone()); Rc::new(move |why: &str| { body.remove(&wait); back(why) }) };
+        let (me, d, plane, body) = (Rc::downgrade(self), d.clone(), plane.to_string(), body.clone());
         glib::timeout_add_seconds_local(1, move || {
             let Some(a) = me.upgrade() else { return glib::ControlFlow::Break };
             if let Some(j) = host::folder().joining(now_ms()).filter(|j| j.plane.as_deref() == Some(plane.as_str())) {
@@ -857,16 +975,53 @@ impl App {
             let child = slot.take().unwrap();
             drop(slot);
             let out = child.wait_with_output().map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))).unwrap_or_default();
-            if !status.success() { said.set_label(out.trim().lines().last().unwrap_or("Not paired.")); return glib::ControlFlow::Break }
-            let (d, me) = (d.clone(), Rc::downgrade(&a));
+            if !status.success() { back(out.trim().lines().last().filter(|l| !l.is_empty()).unwrap_or("Not paired.")); return glib::ControlFlow::Break }
+            let (d, me, plane, body, back) = (d.clone(), Rc::downgrade(&a), plane.clone(), body.clone(), back.clone());
+            code.set_visible(false);
+            copy.set_visible(false);
+            left.set_label("Paired. Asking what is left to do…");
             glib::spawn_future_local(async move {
                 // (Served already: that serve takes this workspace on.)
                 let serving = host::folder().status(now_ms()).1;
                 let (ok, why) = if serving { (true, String::new()) } else { gio::spawn_blocking(|| host::serve(&host::settings())).await.unwrap_or((false, String::new())) };
-                if let Some(a) = me.upgrade() { if ok { d.close(); } else { a.say(&why) } a.refresh() }
+                // (What is left there, once its workspace says so: one from before never does.)
+                let since = now_ms();
+                let is = loop {
+                    let (status, fresh) = host::folder().status(now_ms());
+                    let is = JustIn::of(status.as_ref().filter(|_| fresh), &plane);
+                    if !ok || is.said || now_ms().saturating_sub(since) > SAYS_MS { break is }
+                    glib::timeout_future_seconds(1).await;
+                };
+                if let Some(a) = me.upgrade() { if ok { a.paired(&d, &body, &is) } else { back(&why) } a.refresh() }
             });
             glib::ControlFlow::Break
         });
+    }
+
+    /// Paired: the one thing left until its jobs come here, with the page where it is done; or that nothing is.
+    fn paired(self: &Rc<Self>, d: &adw::Dialog, body: &gtk::Box, is: &JustIn) {
+        clear(body);
+        let line = |text: &str, class: &str| { let l = label(text, &[class]); l.set_halign(gtk::Align::Center); l.set_justify(gtk::Justification::Center); l.set_wrap(true); body.append(&l) };
+        line(&match &is.title { Some(t) => format!("This {COMPUTER} is in {t}"), None => format!("This {COMPUTER} is paired") }, "title-2");
+        match &is.left {
+            Some(l) => {
+                line("One thing is left to set up.", "dim-label");
+                line(&l.title, "heading");
+                line(&l.detail, "body");
+                if let Some(b) = self.page_button(l, &["pill", "suggested-action"]) {
+                    b.set_halign(gtk::Align::Center);
+                    // (A page of this window's, behind the dialog.)
+                    if l.here().is_some() { let d = d.clone(); b.connect_clicked(move |_| { d.close(); }); }
+                    body.append(&b)
+                }
+            }
+            None => line(if is.making { "Its jobs can run here once the image they start from is made. That happens once, by itself, and takes a while." } else { "Its jobs can run here now." }, "body"),
+        }
+        let close = button(if is.left.is_some() { "Later" } else { "Done" }, &["pill"]);
+        close.set_halign(gtk::Align::Center);
+        let d = d.clone();
+        close.connect_clicked(move |_| { d.close(); });
+        body.append(&close);
     }
 }
 
@@ -876,14 +1031,6 @@ fn name(p: Page) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn join_links_give_their_control_plane() {
-        assert_eq!(super::join_link("superci://join?plane=https%3A%2F%2Fp.example.com").as_deref(), Some("https://p.example.com"));
-        assert_eq!(super::join_link("superci://join?x=1&plane=https://q").as_deref(), Some("https://q"));
-        assert_eq!(super::join_link("superci://other?plane=https://q"), None);
-        assert_eq!(super::join_link("superci://join?x=1"), None);
-    }
-
     /// The icons and font the app draws with are beside its source, where the packages take them from.
     #[test]
     fn its_icons_and_font_are_there() {

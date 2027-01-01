@@ -101,8 +101,13 @@ pub fn facts(got: &Value) -> Vec<String> {
 
 /// What the job would take on each row of its queue (the control plane's `estimate`), a line each: the row and its
 /// CPUs, and in a few words its time, cost and why ("1m 40s, $0.013 · 6 runs here"). Shown only: the order decides.
-/// One that its runner service's free amount still covers costs nothing: its price is in the words alone.
+/// One that its runner service's free amount still covers costs nothing: its price is in the words alone. Last, one's own
+/// computers that it goes past, as they are of another architecture (`skips`): why, and no figures.
 pub fn estimates(got: &Value) -> Vec<Value> {
+    let skipped = got["skipped"].as_array().into_iter().flatten().map(|s| {
+        let row = s["row"].as_str().unwrap_or_default();
+        json!({ "row": row, "name": if row == "computers" { "Your computers" } else { row }, "text": s["why"], "skips": true })
+    });
     got["estimates"].as_array().into_iter().flatten().map(|e| {
         let mut said = vec![];
         let free = e["free"] == true;
@@ -128,7 +133,7 @@ pub fn estimates(got: &Value) -> Vec<Value> {
         json!({ "row": e["row"], "cpu": e["cpu"], "name": format!("{} · {} CPU", e["name"].as_str().unwrap_or_default(), e["cpu"]), "text": said.join(" · "), "sure": e["sure"],
             "finish_ms": finish, "start_ms": e["start_ms"], "run_ms": e["run_ms"], "usd": charged("usd"), "usd_per_minute": charged("usd_per_minute"), "fits": e["fits"],
             "counts_usd": e["usd"].as_f64().map(|x| x * e["worth"].as_f64().unwrap_or(1.0)) })
-    }).collect()
+    }).chain(skipped).collect()
 }
 
 /// A time in words: tenths of seconds under a minute, else minutes and seconds.

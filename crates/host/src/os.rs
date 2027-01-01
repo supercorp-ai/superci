@@ -21,6 +21,28 @@ pub fn executable(p: &Path) -> std::io::Result<()> {
     { let _ = p; Ok(()) }
 }
 
+/// `new` put in the place of a program that may run now. (On Windows the file of a running program cannot be replaced,
+/// only renamed: it is, and goes once nothing runs on it, see `replaced_programs_gone`.)
+pub fn put_program(new: &Path, at: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    if at.exists() {
+        let was = at.with_extension(format!("{REPLACED}{}", std::process::id()));
+        std::fs::rename(at, &was)?;
+        return std::fs::rename(new, at).inspect_err(|_| { let _ = std::fs::rename(&was, at); })
+    }
+    std::fs::rename(new, at)
+}
+#[cfg(windows)]
+const REPLACED: &str = "replaced-";
+
+/// What `put_program` renamed to make room for the program at `at`, taken away where nothing runs on it any more.
+#[cfg(windows)]
+pub fn replaced_programs_gone(at: &Path) {
+    for e in at.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
+        if e.path().extension().is_some_and(|x| x.to_string_lossy().starts_with(REPLACED)) { let _ = std::fs::remove_file(e.path()); }
+    }
+}
+
 /// The columns and rows of this process's terminal, where it has one.
 pub fn screen() -> Option<(u16, u16)> {
     #[cfg(unix)]

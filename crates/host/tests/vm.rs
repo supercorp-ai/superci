@@ -166,9 +166,11 @@ fn a_job_runs_its_machines_script_as_root_in_the_runner_image_and_ends_with_its_
     assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(120)), "The job image's disk is made.");
     line_with(&rx, "Making the job image's disk", Duration::from_secs(30));
     assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(120)), "The job image's disk is made.");
-    // (The next is being made already and may put a file there as they go: again, then.)
-    let blobs = folder.join("blobs");
-    until(Duration::from_secs(60), "its downloads' folder stays", || { let _ = std::fs::remove_dir_all(&blobs); std::fs::write(&blobs, "").is_ok() }, String::new);
+    // (Nothing of what it was made of is kept, so nothing is fetched again. What cannot be made: its kernel, kept with less
+    // than this version boots, and its packages with nowhere to go.)
+    let kernel = std::fs::read_dir(folder.join("disks")).unwrap().flatten().map(|e| e.path()).find(|p| p.is_dir()).unwrap();
+    std::fs::write(folder.join("blobs"), "").unwrap();
+    std::fs::remove_file(kernel.join("modules/optional")).unwrap();
     // (One looked for just before is made still: the next is not.)
     while line_with(&rx, "The job image's disk", Duration::from_secs(120)) == "The job image's disk is made." {}
     // (Looked for again: the one that could not be made was let go of, and the one in use kept.)
@@ -211,6 +213,8 @@ fn offering(work: serde_json::Value) -> (String, std::sync::Arc<std::sync::atomi
                 let mut noted = noted.lock().unwrap();
                 if !noted.iter().any(|m| m == n) { noted.push(n.to_string()) }
             }
+            // (That x64 jobs are to come, said until they can.)
+            if asked["room"]["x64_soon"] == true { assert!(asked["room"].get("x64").is_none()); noted.lock().unwrap().push("x64 jobs soon".into()) }
             let said = if told.load(Ordering::SeqCst) { serde_json::json!({ "stop": [work["name"]] }) }
                 else if !offered && asked["room"]["jobs"].as_u64().unwrap_or(0) >= 1 && (work["work"]["arch"] != "x64" || asked["room"]["x64"] == true) { offered = true; serde_json::json!({ "work": [work.clone()] }) }
                 else if !early && work["work"]["arch"] == "x64" && asked["room"]["jobs"].as_u64().unwrap_or(0) >= 1 { early = true; serde_json::json!({ "work": [work.clone()] }) }
@@ -458,11 +462,14 @@ fn a_disk_gets_githubs_codeql_from_github_itself_into_its_tool_cache() {
         r.insert("/broken".into(), (500, vec![]));
     }
     let folder = temp("codeql");
-    let disk = |github: &str| {
-        let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["disk", &format!("--folder={}", folder.display()), "--image=ghcr.io/actions/actions-runner:latest", &format!("--kit={}", kit.display()), "--job-disk-gb=1"])
-            .env("SUPERCI_HOST_REGISTRY", &url).env("SUPERCI_HOST_GITHUB", github).env("SUPERCI_HOST_UBUNTU", ubuntu()).output().unwrap();
-        (o.status.success(), String::from_utf8_lossy(&o.stdout).trim().to_string(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    let making = |github: &str, ubuntu: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host"));
+        c.args(["disk", &format!("--folder={}", folder.display()), "--image=ghcr.io/actions/actions-runner:latest", &format!("--kit={}", kit.display()), "--job-disk-gb=1"])
+            .env("SUPERCI_HOST_REGISTRY", &url).env("SUPERCI_HOST_GITHUB", github).env("SUPERCI_HOST_UBUNTU", ubuntu).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c
     };
+    let ended = |o: std::process::Output| (o.status.success(), String::from_utf8_lossy(&o.stdout).trim().to_string(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)));
+    let disk = |github: &str| ended(making(github, &ubuntu()).output().unwrap());
     let set = |m: &str, rel: Option<(u16, Vec<u8>)>| {
         let mut r = routes.lock().unwrap();
         r.insert(man.clone(), (200, manifest(m)));
@@ -487,18 +494,40 @@ fn a_disk_gets_githubs_codeql_from_github_itself_into_its_tool_cache() {
         assert!(!made && said.contains(says), "{codeql}: {said}");
         assert!(std::fs::read_dir(folder.join("disks")).map_or(true, |d| d.count() == 0), "{said}");
     }
-    // Fetched, checked and put in the tool cache, with the files that say it is whole; made again, fetched no more.
+    // Fetched, checked and put in the tool cache, with the files that say it is whole: by a try whose kernel did not come,
+    // and not again by the one that makes the disk.
     set("2.27.6/x64", Some((200, release(Some(&bundle_digest), "/bundle"))));
+    let (made, _, said) = ended(making(&url, "http://127.0.0.1:9").output().unwrap());
+    assert!(!made && said.contains("Getting CodeQL 2.27.6 from GitHub."), "{said}");
+    routes.lock().unwrap().remove("/bundle");
     let (made, path, said) = disk(&url);
-    assert!(made && said.contains("Getting CodeQL 2.27.6 from GitHub."), "{said}");
+    assert!(made && !said.contains("Getting CodeQL") && said.contains("in a VM."), "{said}");
     let ls = |p: &str| String::from_utf8_lossy(&Command::new("debugfs").args(["-R", &format!("ls -p {p}"), &path]).output().unwrap().stdout).to_string();
     assert!(ls("/opt/hostedtoolcache/CodeQL/2.27.6/x64/codeql").contains("/codeql/"), "{}", ls("/opt/hostedtoolcache/CodeQL/2.27.6/x64/codeql"));
     let cached = ls("/opt/hostedtoolcache/CodeQL/2.27.6");
     assert!(cached.contains("/x64.complete/") && ls("/opt/hostedtoolcache/CodeQL/2.27.6/x64").contains("/pinned-version/"), "{cached}");
-    routes.lock().unwrap().remove("/bundle");
+    // Made again: nothing is fetched. By two at once: the second waits for the first, and takes the disk it made.
     let (made, _, said) = disk(&url);
-    assert!(made && !said.contains("Getting CodeQL"), "{said}");
+    assert!(made && !said.contains("Getting CodeQL") && !said.contains("in a VM."), "{said}");
+    routes.lock().unwrap().insert("/bundle".into(), (200, bundle));
+    let (away, blobs) = (folder.join("made.ext4"), folder.join("blobs"));
+    let first = std::fs::OpenOptions::new().create(true).append(true).read(true).open(folder.join("disks.lock")).unwrap();
+    first.lock().unwrap();
+    std::fs::rename(&path, &away).unwrap();
+    let second = making(&url, &ubuntu()).spawn().unwrap();
+    // (All it needs is there, so it is about to make the disk itself.)
+    let kernels = |ends: &str| std::fs::read_dir(&blobs).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(ends)).count();
+    until(Duration::from_secs(60), "all fetched", || kernels(".lock") >= 1 && kernels(".part") == 0 && blobs_whole(&blobs, &[&layer_digest, &bundle_digest]), || format!("{:?}", std::fs::read_dir(&blobs).into_iter().flatten().flatten().map(|e| e.file_name()).collect::<Vec<_>>()));
+    std::thread::sleep(Duration::from_millis(500));
+    let was = std::fs::metadata(&away).unwrap().modified().unwrap();
+    std::fs::rename(&away, &path).unwrap();
+    drop(first);
+    let (made, at, said) = ended(second.wait_with_output().unwrap());
+    assert!(made && at == path && std::fs::metadata(&path).unwrap().modified().unwrap() == was, "{said}");
 }
+
+/// Whether these layers are in the folder of what an image is made of.
+fn blobs_whole(blobs: &Path, digests: &[&str]) -> bool { digests.iter().all(|d| blobs.join(d.replace(':', "-")).exists()) }
 
 /// Ubuntu 26.04 with systemd and Docker, made with Docker (CI's) from Ubuntu's own, as one layer: its bytes and digest. (Docker
 /// without its own network: the Linux VMs' kernel, Cloud Hypervisor's, has no NAT for it.)
@@ -676,6 +705,7 @@ fn a_macs_x64_jobs_get_a_disk_of_their_own_with_its_twins_and_run_by_rosetta() {
     assert!(refused == "Job x not started: its x64 image is still being made." || (refused.starts_with("Job x not started: ") && refused.contains("Free some room")), "{refused}");
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| line_with(&rx, "The x64 jobs' image's disk", Duration::from_secs(420))));
     assert_eq!(made.as_deref().unwrap_or("none"), "The x64 jobs' image's disk is made.", "{}", builders(&folder.join("x64/disks")));
+    assert!(notes.lock().unwrap().iter().any(|n| n == "x64 jobs soon"), "while it was made: {:?}", notes.lock().unwrap());
     // (Its own folder: its disk (booting with systemd), its kernel beside it.)
     let disks: Vec<String> = std::fs::read_dir(folder.join("x64/disks")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.ends_with(".ext4")).collect();
     assert!(disks.len() == 1 && disks[0].ends_with(".systemd.ext4"), "{disks:?}");

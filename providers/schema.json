@@ -73,6 +73,13 @@
       "$ref": "#/$defs/id",
       "description": "Its GitHub App's slug, as in github.com/apps/<slug>. SuperCI checks it is installed and links it. A runner service has one (GitHub's own runners aside)."
     },
+    "other_github_apps": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/id"
+      },
+      "description": "The slugs of its other GitHub Apps that take jobs too, such as an older one many still have. Any of them installed is enough; github_app is the one linked."
+    },
     "runs_from_a_computer": {
       "type": "boolean",
       "description": "A job of a run from a computer can be carried there."

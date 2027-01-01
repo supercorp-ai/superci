@@ -88,7 +88,10 @@ jobs:
       - id: diff
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
+          # (Run by hand: the desktop apps too, whatever changed.)
+          APPS: ${{ github.event_name == 'workflow_dispatch' && !inputs.mac }}
         run: |
+          if [ "$APPS" = true ]; then printf 'app=true\nlinux_app=true\n' >> "$GITHUB_OUTPUT"; fi
           if [ -z "$BASE" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           git cat-file -e "$BASE^{commit}" || git fetch --no-tags --depth=1 origin "$BASE"
           changed=$(git diff --name-only "$BASE" HEAD)
@@ -145,7 +148,7 @@ jobs:
     uses: ./.github/workflows/route.yml
     with:
       jobs: |
-        ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.only == '')) && format('sweeps: {{ runs-on: superci/arch={0}/image=ubuntu26, count: 6 }}', inputs.arch == 'x64' && 'x64' || 'arm64') || '' }}
+        ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.only == '')) && format('sweeps: {{ runs-on: superci/arch={0}/image=ubuntu26, count: 8 }}', inputs.arch == 'x64' && 'x64' || 'arm64') || '' }}
         ${{ github.event_name != 'pull_request' && format('test: {{ runs-on: superci/arch={0}/image=ubuntu26, count: 4 }}', inputs.arch == 'x64' && 'x64' || 'arm64') || '' }}
         ${{ github.event_name != 'pull_request' && format('release-checks: superci/arch={0}/image=ubuntu26', inputs.arch == 'x64' && 'x64' || 'arm64') || '' }}
         ${{ github.event_name != 'pull_request' && inputs.only == '' && format('times: superci/arch={0}/image=ubuntu26', inputs.arch == 'x64' && 'x64' || 'arm64') || '' }}
@@ -154,13 +157,31 @@ jobs:
   mac-app:
     needs: changes
     if: needs.changes.outputs.app == 'true' || needs.changes.outputs.updater == 'true'
-    runs-on: macos-15
-    timeout-minutes: 12
+    # (The oldest macOS it is for, and the newest: the menu bar is another one there.)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, xcode-27]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - run: swift test --package-path apps/mac
+      - name: SuperCI for Mac, used as a person does
+        run: |
+          # (A stand-in for superci-host: it says its version, and does nothing more.)
+          printf '#include <stdio.h>\nint main(void) { puts("superci-host 0.0.0"); return 0; }\n' > "$RUNNER_TEMP/host.c"
+          clang -arch arm64 "$RUNNER_TEMP/host.c" -o "$RUNNER_TEMP/superci-host"
+          apps/mac/build.sh "$RUNNER_TEMP/superci-host"
+          swift apps/mac/smoke.swift apps/mac/build/SuperCI.app snaps
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: mac-app-used-${{ matrix.os }}
+          path: snaps
+          if-no-files-found: ignore
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         if: needs.changes.outputs.updater == 'true'
         with:
@@ -183,7 +204,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libgtk-4-dev libadwaita-1-dev libdbus-1-dev pkg-config desktop-file-utils appstream xvfb dbus-x11 imagemagick adwaita-icon-theme librsvg2-common
+      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libgtk-4-dev libadwaita-1-dev libdbus-1-dev pkg-config desktop-file-utils appstream xvfb dbus-x11 xdotool imagemagick adwaita-icon-theme librsvg2-common
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
@@ -493,7 +514,7 @@ jobs:
           key: test-times-${{ github.run_id }}
 
   # Each sweep again with each of its calls and store operations failing in turn, and the core's control plane tests
-  # likewise (in process): six machines side by side, each making every sweep's n-th fault from its own (a sweep can
+  # likewise (in process): eight machines side by side, each making every sweep's n-th fault from its own (a sweep can
   # take longer than all the others together, so its faults are shared out, not the sweeps).
   sweeps:
     needs: [superci-tests, build]
@@ -503,10 +524,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       SUPERCI_SWEEP_FAULTS: "1"
-      SUPERCI_SWEEP_SLICE: ${{ matrix.part }}/6
+      SUPERCI_SWEEP_SLICE: ${{ matrix.part }}/8
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
@@ -620,4 +641,4 @@ jobs:
         env:
           SUPERCI_NO_SKIPS: "1"
           ONLY: ${{ inputs.only }}
-        run: cargo nextest run -p superci-host -E "${ONLY:-binary(mac)}" --no-fail-fast
+        run: cargo nextest run -p superci-host -E "${ONLY:-binary(mac) | binary(join)}" --no-fail-fast

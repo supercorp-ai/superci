@@ -335,6 +335,22 @@ fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Jobs moved before any provider is connected: the files are rewritten, and it is said that the jobs have nowhere to run
+/// yet.
+#[test]
+fn jobs_moved_before_a_provider_is_connected_are_said_to_have_nowhere_to_run() {
+    let served = serve(|c| c.containers = false);
+    let home = common::signed_in(&served);
+    let dir = home.join("checkout");
+    std::fs::create_dir_all(dir.join(".github/workflows")).unwrap();
+    std::fs::write(dir.join(".github/workflows/ci.yml"), "on: push\njobs:\n  tests:\n    runs-on: ubuntu-latest\n").unwrap();
+    assert!(std::process::Command::new("git").current_dir(&dir).args(["init", "-q"]).status().unwrap().success());
+    let o = common::command(&home).current_dir(&dir).args(["workflows", "update"]).output().unwrap();
+    let said = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(said.contains("Rewrote .github/workflows/ci.yml.") && said.contains("No provider is connected yet: connect one before you push these, or the jobs have nowhere to run."), "{said}{}", String::from_utf8_lossy(&o.stderr));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn a_checkouts_workflows_are_read_and_each_job_routed_through_superci_with_forks_on_githubs_runners() {
     let served = serve(|_| {});
@@ -372,11 +388,16 @@ fn a_checkouts_workflows_are_read_and_each_job_routed_through_superci_with_forks
     let would: serde_json::Value = serde_json::from_slice(&in_dir(&["workflows", "update", "--dry-run", "--json"]).stdout).unwrap();
     assert_eq!(would["would"], "rewrite 1 workflow file so each job runs through SuperCI", "{would}");
     assert_eq!(std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap(), ci);
+    // Providers that take jobs only through a route job planned on, none in the order yet: the route job is written.
+    let routed: serde_json::Value = serde_json::from_slice(&in_dir(&["workflows", "update", "--route-job", "--json"]).stdout).unwrap();
+    let with = std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap();
+    assert!(routed["route_job"] == true && with.contains(superci_core::route::USES) && with.contains("fromJSON(needs.superci.outputs.runs-on)"), "{routed}\n{with}");
+    std::fs::write(dir.join(".github/workflows/ci.yml"), &ci).unwrap();
     let o = in_dir(&["workflows", "update"]);
     assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("Rewrote .github/workflows/ci.yml. Commit and push them: each job then runs where SuperCI places it"), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     let now = std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap();
     let fork = "${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || ";
-    for line in [format!("    runs-on: {fork}'superci/cpu=8' }}}} # fast"), format!("    runs-on: {fork}'superci/gpu=any' }}}}"), format!("    runs-on: {fork}'superci' }}}}"), format!("    runs-on: {fork}'superci/cpu=4' }}}}")] { assert!(now.contains(&line), "{line}\n\n{now}") }
+    for line in [format!("    runs-on: {fork}'superci/cpu=8' }}}} # fast"), "    runs-on: superci/gpu=any\n".to_string(), format!("    runs-on: {fork}'superci' }}}}"), format!("    runs-on: {fork}'superci/cpu=4' }}}}")] { assert!(now.contains(&line), "{line}\n\n{now}") }
     // A job that starts VMs: routed like any other, and said with the label that sends it where its jobs can.
     std::fs::write(dir.join(".github/workflows/android.yml"), "on: push\njobs:\n  emulator:\n    runs-on: superci\n    steps:\n      - uses: reactivecircus/android-emulator-runner@v2\n").unwrap();
     let said = String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stdout).into_owned();
@@ -390,12 +411,24 @@ fn a_checkouts_workflows_are_read_and_each_job_routed_through_superci_with_forks
     // A runner service in the order: its route job said where no workflow has one, and not once one has.
     assert!(common::command(&home).args(["runners", "create", "blacksmith"]).output().unwrap().status.success());
     let route = "Blacksmith takes its jobs only through a route job";
-    for args in [&["workflows", "list"][..], &["workflows", "update"]] { let said = String::from_utf8_lossy(&in_dir(args).stdout).into_owned(); assert!(said.contains(route), "{args:?}: {said}") }
+    let said = String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stdout).into_owned();
+    assert!(said.contains(route), "{said}");
+    // The update then writes it, with each job placed by it; again, nothing is left.
+    let before = std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap();
+    let said = String::from_utf8_lossy(&in_dir(&["workflows", "update"]).stdout).into_owned();
+    assert!(said.contains("Rewrote .github/workflows/ci.yml, each job placed by a route job."), "{said}");
+    let now = std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap();
+    assert!(now.contains("jobs:\n  superci:\n    uses: supercorp-ai/superci/.github/workflows/route.yml@v0\n    with:\n      jobs: |\n        tests: superci/cpu=8\n") && now.contains("    needs: superci\n    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).tests }} # fast"), "{now}");
+    assert!(String::from_utf8_lossy(&in_dir(&["workflows", "update"]).stdout).contains("Every job that can be routed is."));
+    std::fs::write(dir.join(".github/workflows/ci.yml"), before).unwrap();
     std::fs::write(dir.join(".github/workflows/routed.yml"), "on: push\njobs:\n  superci:\n    uses: supercorp-ai/superci/.github/workflows/route.yml@v0\n    with:\n      jobs: |\n        build: superci\n  build:\n    needs: superci\n    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).build }}\n").unwrap();
     assert!(!String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stdout).contains(route));
     std::fs::remove_file(dir.join(".github/workflows/routed.yml")).unwrap();
-    // No workflows: said.
+    // One whose jobs all stay as they are: nothing is asked of the control plane, and nothing written.
     std::fs::remove_file(dir.join(".github/workflows/ci.yml")).unwrap();
+    assert!(String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stdout).contains(".github/workflows/release.yaml  ship  left as it is: runs-on [self-hosted, linux]"));
+    assert!(String::from_utf8_lossy(&in_dir(&["workflows", "update"]).stdout).contains("Every job that can be routed is."));
+    // No workflows: said.
     std::fs::remove_file(dir.join(".github/workflows/release.yaml")).unwrap();
     assert!(String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stderr).contains("No workflows here"));
     let _ = std::fs::remove_dir_all(&home);
@@ -1891,6 +1924,9 @@ fn workspaces_kept_signed_out_or_in_another_account_only_are_listed_as_they_stan
     let empty = common::temp("no-workspaces");
     let o = common::command(&empty).args(["status", "--workspace=default"]).output().unwrap();
     assert!(o.status.code() == Some(3) && String::from_utf8_lossy(&o.stderr).contains("SuperCI is not signed in on this computer."), "{}", String::from_utf8_lossy(&o.stderr));
+    // (Nothing is set there either.)
+    let o = common::command(&empty).args(["runners", "update", "computers", "--without=x64", "--workspace=default"]).output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stdout).is_empty(), "{}", String::from_utf8_lossy(&o.stderr));
     // A sign-in in a workspace not kept here; a command that is no word at all.
     let o = superci(&root, &["login", "--workspace=nowhere"]);
     assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stderr).contains("--workspace names the workspace nowhere, and none is called that on this machine (here: build-farm-2, default, other)."), "{}", String::from_utf8_lossy(&o.stderr));
@@ -3635,7 +3671,7 @@ fn a_layer_larger_than_a_chunk_is_copied_into_cloudflares_registry_a_chunk_at_a_
 fn every_command_with_no_control_plane_yet_says_to_set_one_up() {
     let account = superci_testkit::Aws::serve();
     let home = common::aws_only(&account);
-    let lines: [&[&str]; 43] = [&["runners", "create", "freestyle"], &["runner_images", "create", "own-ci", "--reference=ghcr.io/acme/ci:1"], &["runner_images", "update", "own-ci", "--reference=ghcr.io/acme/ci:2"], &["runner_images", "delete", "own-ci"], &["jobs", "list"], &["jobs", "retrieve", "7"], &["runs", "list"], &["runs", "retrieve", "7"], &["runs", "cancel", "7"], &["runs", "wait", "7"], &["usage", "retrieve"],
+    let lines: [&[&str]; 44] = [&["runners", "update", "computers", "--without=x64"], &["runners", "create", "freestyle"], &["runner_images", "create", "own-ci", "--reference=ghcr.io/acme/ci:1"], &["runner_images", "update", "own-ci", "--reference=ghcr.io/acme/ci:2"], &["runner_images", "delete", "own-ci"], &["jobs", "list"], &["jobs", "retrieve", "7"], &["runs", "list"], &["runs", "retrieve", "7"], &["runs", "cancel", "7"], &["runs", "wait", "7"], &["usage", "retrieve"],
             &["artifacts", "list", "--run=7"], &["caches", "retrieve"], &["caches", "update", "--days=3"], &["caches", "delete", "--repo=acme/app", "--confirm"], &["secrets", "list"],
             &["secrets", "delete", "NPM_TOKEN", "--confirm"], &["keys", "list"], &["keys", "create", "agent"], &["keys", "delete", "agent"], &["accounts", "update", "aws", "--monthly-usd=5"],
             &["deliveries", "list"], &["planes", "allow"], &["planes", "update"], &["runners", "create", "aws"], &["runners", "delete", "aws", "--confirm"], &["runners", "order", "aws"],

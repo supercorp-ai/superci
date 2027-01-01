@@ -20,7 +20,8 @@ struct ThisMacPage: View {
         PageFrame(title: nil) {
             hero
             if model.joined, model.fresh, let s = model.status {
-                if let r = s.room { allocated(r, s.running ?? [], image: s.image).padding(.top, 12) }
+                if let r = s.room { allocated(r, s.running ?? [], image: s.image, takes: s.takes).padding(.top, 12) }
+                lacks(s)
                 notes(s)
                 xcodes(s)
                 firstXcode(s)
@@ -57,8 +58,8 @@ struct ThisMacPage: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.line, lineWidth: 1))
     }
 
-    /// What running jobs take of what this Mac gives them, and the room left.
-    func allocated(_ r: Room, _ running: [Job], image: Making? = nil) -> some View {
+    /// What running jobs take of what this Mac gives them, and the room left; and what SuperCI takes on the disk.
+    func allocated(_ r: Room, _ running: [Job], image: Making? = nil, takes: Takes? = nil) -> some View {
         let saved = Settings.saved, taken = r.taken(of: saved.total)
         let disk = running.reduce(0) { $0 + ($1.os == "macos" ? 100 : saved.linuxDiskGB) }
         let free = r.linuxCount
@@ -73,6 +74,7 @@ struct ThisMacPage: View {
                 Meter(name: "RAM", used: taken.memoryGB, all: saved.total.memoryGB, unit: " GB")
                     .help("What running jobs hold now. They give back memory they don't use.")
                 Meter(name: "Job disks", used: disk, all: saved.totalDiskGB, unit: " GB")
+                    .help(Settings.jobDisks)
             }
             if free == 0 && running.isEmpty && image?.state == "making" {
                 // (Nothing fits until the jobs' image is made: how far that is, not "no free slots".)
@@ -81,9 +83,30 @@ struct ThisMacPage: View {
                 HStack {
                     Text(roomWords(free: free, image: image))
                     Spacer()
-                    if let f = r.free_disk_gb { Text("\(f) GB free") }
+                    // (What it takes, and what is free, on the same disk: each part of it on its own page.)
+                    Button { w.page = .images } label: { Text(onDisk(takes, free: r.free_disk_gb)) }.buttonStyle(.plain).help("What it takes, part by part")
                 }.font(.inter(12)).foregroundStyle(.secondary).padding(.top, 14)
             }
+        }
+    }
+
+    /// What is left until a workspace's jobs come here, each with the one thing that does it (one that only says who is
+    /// asked first: quietly).
+    @ViewBuilder func lacks(_ s: Status) -> some View {
+        ForEach(s.lacks, id: \.self) { l in
+            HStack(spacing: 10) {
+                Image(systemName: l.bad ? "exclamationmark.triangle.fill" : "list.number").foregroundStyle(l.bad ? AnyShapeStyle(Color.warn) : AnyShapeStyle(.secondary)).font(.system(size: 13)).frame(width: 16)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(l.title).font(.inter(12.5, .semibold)).fixedSize(horizontal: false, vertical: true)
+                    Text(l.detail).font(.inter(12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 12)
+                if l.way != nil { Button { l.settle(act) } label: { l.label }.buttonStyle(SoftButton(primary: l.all)) }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(l.bad ? Color.warn.opacity(0.08) : .clear))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(l.bad ? Color.warn.opacity(0.25) : Color.primary.opacity(0.1)))
+            .padding(.top, 12)
         }
     }
 
@@ -176,7 +199,7 @@ struct ThisMacPage: View {
                 jobRow(icon: AnyView(ResultMark(result: last.result)), title: last.name, sub: last.source ?? "Last job", spec: last.allocation.map { $0.components(separatedBy: " · ").prefix(2).joined(separator: " · ") } ?? "",
                        time: last.seconds.map(took) ?? last.result.rawValue) { w.show(.ended(last)) }
             } else {
-                Text(s.blocked ? "No room for a job now" : s.state == "on" ? "Idle · waiting for a compatible job" : "No jobs running").foregroundStyle(.secondary).padding(.vertical, 6)
+                Text(noJobs(s)).foregroundStyle(.secondary).padding(.vertical, 6)
             }
         } else {
             TimelineView(.periodic(from: .now, by: 1)) { t in
@@ -212,11 +235,12 @@ struct ThisMacPage: View {
         Button { w.page = .workspaces } label: {
             HStack(spacing: 10) {
                 ProviderTile(provider: planeProvider(ci.plane))
-                Text(ci.runner).font(.inter(13, .semibold))
-                Text(planeProvider(ci.plane) ?? "").foregroundStyle(.secondary)
+                Text(ci.title).font(.inter(13, .semibold)).lineLimit(1)
+                Text(planeProvider(ci.plane) ?? "").foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
-                Dot(color: ci.state != "off" ? .good : .warn)
-                Text(ci.state != "off" ? "Connected" : "Can't reach it").foregroundStyle(.secondary)
+                // (Paired, not connected: whether its jobs reach this Mac is another matter, said above.)
+                Dot(color: ci.answers ? .good : .warn)
+                Text(ci.answers ? "Paired" : "Can't reach it").foregroundStyle(.secondary)
                 Image(systemName: "arrow.right").font(.system(size: 11)).foregroundStyle(.secondary)
             }.padding(.vertical, 6).contentShape(Rectangle())
         }.buttonStyle(.plain)

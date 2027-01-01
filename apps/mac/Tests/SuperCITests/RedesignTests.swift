@@ -22,6 +22,17 @@ final class RedesignTests: XCTestCase {
         XCTAssertEqual(i.fixes, [.images])
     }
 
+    /// Its image there, a job's own disk alone may not fit: how much is missing then too (issue 339).
+    func testAJobsOwnDiskThatDoesNotFitSaysHowMuchIsMissing() {
+        let job = Issue("No further jobs: a job's disk is 60 GB, with 10 GB kept free; 12 GB is free here. Free some room, or lower --disk-gb.", free: 12)
+        XCTAssertEqual(job.title, "No further jobs")
+        XCTAssertEqual(job.detail, "Needs 58 GB more disk")
+        XCTAssertEqual(job.fixes, [.resources, .images])
+        let grown = Issue("No macOS jobs: the disk of one can grow to 100 GB, with 10 GB kept free; 41 GB is free here.")
+        XCTAssertEqual(grown.detail, "Needs 69 GB more disk")
+        XCTAssertEqual(grown.fixes, [.images])
+    }
+
     func testOtherNotesKeepTheirFirstClauseAndOfferNoPage() {
         let memory = Issue("No further jobs while this Mac is short of memory.")
         XCTAssertEqual(memory.title, "No further jobs")

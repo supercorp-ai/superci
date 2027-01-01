@@ -48,6 +48,8 @@ pub struct Stopped {
 impl Wanted {
     /// The jobs that went elsewhere in the last seven days.
     pub fn went_week(&self, now: u64) -> u32 { self.went.range((now / DAY_MS).saturating_sub(6)..).map(|(_, n)| n).sum() }
+    /// So many more went elsewhere.
+    pub(crate) fn count(&mut self, jobs: u32, now: u64) { *self.went.entry(now / DAY_MS).or_insert(0) += jobs }
 }
 
 /// The page of one: how to get it.
@@ -90,20 +92,24 @@ pub fn lacking(hosts: &[Host], spec: &Spec, now: u64) -> Option<(String, String)
 /// Changes what is kept of one: read, changed and written over what was read, a few times where others do too.
 async fn change(store: &dyn Store, version: &str, now: u64, what: &dyn Fn(&mut Wanted)) -> Result<()> {
     if !valid(version) { return Ok(()) }
-    let key = format!("{KEY}{version}");
+    change_at(store, &format!("{KEY}{version}"), version, now, what).await
+}
+
+/// The same of what is kept there, called `version` (see `archs` too).
+pub(crate) async fn change_at(store: &dyn Store, key: &str, version: &str, now: u64, what: &dyn Fn(&mut Wanted)) -> Result<()> {
     for _ in 0..5 {
-        let was = store.get(&key).await?;
+        let was = store.get(key).await?;
         let mut w: Wanted = was.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_else(|| Wanted { version: version.into(), ..Default::default() });
         what(&mut w);
         w.last_ms = w.last_ms.max(now);
         w.went.retain(|day, _| *day + KEPT_MS / DAY_MS > now / DAY_MS);
-        if store.swap_until(&key, was.as_deref(), written(&w), Some(w.last_ms + KEPT_MS)).await? { return Ok(()) }
+        if store.swap_until(key, was.as_deref(), written(&w), Some(w.last_ms + KEPT_MS)).await? { return Ok(()) }
     }
     Ok(())
 }
 
 /// A job went to another place, as no Mac before that in its order has this Xcode.
-pub async fn went(store: &dyn Store, version: &str, now: u64) -> Result<()> { change(store, version, now, &|w| *w.went.entry(now / DAY_MS).or_insert(0) += 1).await }
+pub async fn went(store: &dyn Store, version: &str, now: u64) -> Result<()> { change(store, version, now, &|w| w.count(1, now)).await }
 
 /// A Mac stopped a job, as the job's image needs this Xcode and the Mac has it not.
 pub async fn stopped(store: &dyn Store, version: &str, job: &str, host: &str, now: u64) -> Result<()> {

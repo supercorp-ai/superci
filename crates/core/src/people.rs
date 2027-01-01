@@ -55,7 +55,7 @@ const NEEDS: &[(&str, &str, Need)] = &[
 
     ("GET", "/me", Need::Viewer), ("GET", "/status", Need::Viewer), ("GET", "/job", Need::Viewer), ("GET", "/job/log", Need::Viewer), ("GET", "/jobs", Need::Viewer),
     ("GET", "/run", Need::Viewer), ("GET", "/runs", Need::Viewer), ("GET", "/runs/*", Need::Viewer), ("GET", "/runs/*/log", Need::Viewer), ("GET", "/runs/*/artifacts", Need::Viewer),
-    ("GET", "/workflows", Need::Viewer), ("GET", "/hosts", Need::Viewer), ("GET", "/caches", Need::Viewer), ("GET", "/images", Need::Viewer),
+    ("GET", "/workflows", Need::Viewer), ("GET", "/labels/check", Need::Viewer), ("GET", "/hosts", Need::Viewer), ("GET", "/caches", Need::Viewer), ("GET", "/images", Need::Viewer),
     ("GET", "/github/deliveries", Need::Viewer), ("GET", "/gitlab/projects", Need::Viewer), ("GET", "/people", Need::Viewer),
     // (Each person's own: see `keys_of`, `make_key` and `end_key`.)
     ("GET", "/keys", Need::Person), ("POST", "/keys", Need::Person), ("DELETE", "/keys/*", Need::Person), ("POST", "/join/approve", Need::Person),
@@ -66,7 +66,7 @@ const NEEDS: &[(&str, &str, Need)] = &[
     ("POST", "/xcodes/again", Need::Operator), ("POST", "/hosts/*/clear", Need::Operator), ("POST", "/sandboxes/stop", Need::Operator),
 
     ("POST", "/settings", Need::Admin), ("GET", "/secrets", Need::Admin), ("POST", "/keys/hello", Need::Admin), ("POST", "/hosts/approve", Need::Admin), ("DELETE", "/hosts/*", Need::Admin),
-    ("POST", "/gitlab/projects", Need::Admin), ("GET", "/github/public-repos", Need::Admin), ("POST", "/github/uninstall", Need::Admin), ("POST", "/leave", Need::Admin),
+    ("POST", "/gitlab/projects", Need::Admin), ("GET", "/github/public-repos", Need::Admin), ("GET", "/workflows/past", Need::Admin), ("POST", "/github/uninstall", Need::Admin), ("POST", "/leave", Need::Admin),
     ("POST", "/move/export", Need::Admin), ("POST", "/move/import", Need::Admin), ("POST", "/move/claim", Need::Admin), ("POST", "/move/away", Need::Admin),
     ("POST", "/aws/accounts", Need::Admin), ("POST", "/aws/forget", Need::Admin), ("POST", "/permissions/given", Need::Admin), ("POST", "/permissions/later", Need::Admin), ("POST", "/bills", Need::Admin), ("POST", "/costs", Need::Admin),
     ("POST", "/people", Need::Admin), ("POST", "/people/seen", Need::Admin), ("POST", "/people/access", Need::Admin), ("DELETE", "/people/*", Need::Admin),

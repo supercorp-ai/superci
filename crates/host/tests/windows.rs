@@ -167,8 +167,85 @@ fn said(args: &[&str], envs: &[(&str, &str)]) -> (bool, String) {
 /// Whether Task Scheduler has SuperCI's task.
 fn task() -> bool { Command::new("schtasks").args(["/Query", "/TN", "SuperCI\\superci-host"]).output().unwrap().status.success() }
 
+/// (A person has one task of SuperCI's: the tests that make it, one after the other.)
+static ONE_TASK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The serves of a folder that run on this computer now, each with its process's id and as it was started: Windows' own
+/// word, not SuperCI's.
+fn serves(folder: &Path) -> Vec<(i32, String)> {
+    let out = Command::new("powershell").args(["-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='superci-host.exe'\" | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"]).output().unwrap();
+    let of = format!("--folder={}", folder.display());
+    String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.contains("serve") && l.contains(&of)).filter_map(|l| { let (pid, how) = l.split_once(' ')?; Some((pid.parse().ok()?, how.to_string())) }).collect()
+}
+
+/// Its service is made again each time its app's settings are saved, and as its app opens: by the copy of the program in
+/// SuperCI's folder, wherever that is (`SUPERCI_HOME`: another disk), or by one from elsewhere, newer than the copy that
+/// runs. One serve runs then, as it was said last; and none once it is deleted.
+#[test]
+fn its_service_made_again_serves_as_said_last_and_none_is_left_once_it_is_deleted() {
+    let _one = ONE_TASK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (plane, _stop) = offering(serde_json::json!({ "name": "never" }));
+    let home = temp("service-again");
+    let folder = home.join("host");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
+    let f = format!("--folder={}", folder.display());
+    let run = |by: &Path, args: &[&str]| {
+        let o = Command::new(by).args(args).arg(&f).env("SUPERCI_HOME", &home).env("SUPERCI_HOST_EVERY_MS", "200").output().unwrap();
+        assert!(o.status.success(), "{args:?} by {}: {}{}", by.display(), String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    };
+    let log = || std::fs::read_to_string(folder.join("serve.log")).unwrap_or_default();
+    let (elsewhere, copy) = (PathBuf::from(env!("CARGO_BIN_EXE_superci-host")), home.join("bin/superci-host.exe"));
+    for (n, (by, jobs)) in [(&elsewhere, "--jobs=1"), (&copy, "--jobs=2"), (&copy, "--jobs=1"), (&elsewhere, "--jobs=2")].into_iter().enumerate() {
+        run(by, &["service", "create", jobs, "--by-app"]);
+        until(Duration::from_secs(30), &format!("made for time {}: not one serve, with {jobs}, that serves", n + 1), || { let s = serves(&folder); s.len() == 1 && s[0].1.contains(jobs) && log().matches("This computer is habc").count() == n + 1 }, || format!("{:#?}\n{}", serves(&folder), log()));
+        assert!(serves(&folder)[0].1.contains("bin\\superci-host.exe") || serves(&folder)[0].1.contains("bin/superci-host.exe"), "not the copy: {:?}", serves(&folder));
+    }
+    run(&copy, &["service", "delete"]);
+    until(Duration::from_secs(10), "a serve is left", || serves(&folder).is_empty(), || format!("{:#?}\n{}", serves(&folder), log()));
+    assert!(!task());
+}
+
+/// Its serve is started again when it ends (a crash; somebody ended it in Task Manager), by its task, within a minute or
+/// so. And after an update, which starts the new version apart from the task (that ends then): the task starts one of its
+/// own, the other gives way to it, and one serves, looked after as before.
+#[test]
+fn its_service_is_started_again_when_its_serve_ends_and_after_an_update() {
+    let _one = ONE_TASK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (plane, _stop) = offering(serde_json::json!({ "name": "never" }));
+    let home = temp("service-ended");
+    let folder = home.join("host");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
+    let f = format!("--folder={}", folder.display());
+    let envs = [("SUPERCI_HOME", home.to_str().unwrap())];
+    let log = || std::fs::read_to_string(folder.join("serve.log")).unwrap_or_default();
+    let served = || log().matches("This computer is habc").count();
+    let seen = || format!("{:#?}\n{}", serves(&folder), log());
+    let end = |pid: i32| { let _ = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output(); };
+    let (ok, out) = said(&["service", "create", &f, "--jobs=1", "--by-app"], &envs);
+    assert!(ok, "{out}");
+    until(Duration::from_secs(30), "it does not serve", || served() == 1 && serves(&folder).len() == 1, seen);
+    let first = serves(&folder)[0].0;
+    end(first);
+    until(Duration::from_secs(100), "it was not started again", || served() == 2 && serves(&folder).iter().any(|s| s.0 != first), seen);
+    // An update: the new version, started apart with the same words, waits until the one in the task has ended.
+    let second = serves(&folder)[0].0;
+    let mut apart = Command::new(home.join("bin/superci-host.exe")).args(["serve", &f, "--jobs=1", &format!("--log={}", folder.join("serve.log").display())]).env("SUPERCI_HOST_EVERY_MS", "200").spawn().unwrap();
+    until(Duration::from_secs(20), "the new version does not wait", || log().contains("this one waits for it to end") || served() > 2, seen);
+    end(second);
+    until(Duration::from_secs(20), "the new version does not serve", || served() >= 3, seen);
+    until(Duration::from_secs(100), "the task's own did not take over", || apart.try_wait().unwrap().is_some() && served() == 4 && serves(&folder).len() == 1, seen);
+    assert_ne!(serves(&folder)[0].0, apart.id() as i32);
+    let (ok, out) = said(&["service", "delete", &f], &envs);
+    assert!(ok, "{out}");
+    until(Duration::from_secs(10), "a serve is left", || serves(&folder).is_empty(), seen);
+    assert!(!task());
+}
+
 #[test]
 fn its_service_is_a_task_run_at_sign_in_with_its_own_log_and_ends_with_its_serve_when_deleted() {
+    let _one = ONE_TASK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let (plane, _stop) = offering(serde_json::json!({ "name": "never" }));
     let home = temp("service-home");
     let folder = home.join("host");
@@ -183,7 +260,7 @@ fn its_service_is_a_task_run_at_sign_in_with_its_own_log_and_ends_with_its_serve
     assert!(home.join("bin/superci-host.exe").is_file());
     // Its serve runs, writing to its log, and says it is the app's.
     until(Duration::from_secs(60), "its serve did not start", || std::fs::read_to_string(folder.join("serve.log")).unwrap_or_default().contains("This computer is habc"), || std::fs::read_to_string(folder.join("serve.log")).unwrap_or_default());
-    let pid: i32 = std::fs::read_to_string(folder.join("serve.pid")).unwrap().trim().parse().unwrap();
+    let pid: i32 = std::fs::read_dir(folder.join("serves")).unwrap().flatten().find_map(|e| e.file_name().to_string_lossy().parse().ok()).unwrap();
     assert!(alive(pid));
     let (_, out) = said(&["service", "retrieve", &f], &envs);
     assert_eq!(serde_json::from_str::<serde_json::Value>(out.trim()).unwrap(), serde_json::json!({ "service": true, "by_app": true }), "{out}");

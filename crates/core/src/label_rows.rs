@@ -332,6 +332,8 @@ impl<'a> ControlPlane<'a> {
         let sent = self.store.list(&format!("{}{}:{}:", super::route_jobs::SENT, ev.run_id, crate::estimate::key_part(label))).await?;
         let named = |k: &String| k.rsplit(':').next().is_some_and(|key| ev.name.split(" (").next() == Some(key));
         let Some((_, asked)) = sent.iter().find(|(k, _)| named(k)).or(sent.first()) else { return Ok(()) };
+        // (With what kept it from your own computers, where something did: see `route_placed`.)
+        let (asked, past) = asked.split_once('\n').map_or((asked.as_str(), None), |(asked, past)| (asked, serde_json::from_str::<crate::archs::Lack>(past).ok()));
         let key = format!("job:{}", ev.job_id);
         let (kept, now) = (get_json::<Job>(self.store, &key).await?, self.clock.now_ms());
         // (GitHub sends its events in no set order: what ended has ended.)
@@ -347,7 +349,7 @@ impl<'a> ControlPlane<'a> {
                 let u = self.vendor_usage(&owner, v).await?;
                 let covered = free || vendors::minutes_left(v, &plan, u.used, now).is_some_and(|left| left > 0.0);
                 Job { job_id: ev.job_id, run_id: ev.run_id, repo: ev.repo.clone(), state: "launched".into(), at_ms: now, installation_id: ev.installation_id, app_id: Some(app.id), there: true,
-                    cloud: v.word.into(), machine_type: Some(m.label.into()), cpu: Some(if ev.public { m.public.map_or(m.cpu, |p| p.0) } else { m.cpu }), label: asked.clone(), queue: queue.map(|q| q.name).unwrap_or_default(),
+                    cloud: v.word.into(), machine_type: Some(m.label.into()), cpu: Some(if ev.public { m.public.map_or(m.cpu, |p| p.0) } else { m.cpu }), label: asked.to_string(), queue: queue.map(|q| q.name).unwrap_or_default(), computer_note: past.as_ref().map(crate::archs::Lack::said), no_arch: past,
                     usd_per_hour: Some(if covered { 0.0 } else { v.usd_min(m, now) * 60.0 }), queued_ms: ev.created_ms, name: ev.name.clone(), workflow: ev.workflow.clone(), attempt: Some(ev.attempt), public: ev.public,
                     repo_id: ev.repo_id, branch: ev.branch.clone(), default_branch: ev.default_branch.clone(), ..Default::default() }
             }
@@ -652,7 +654,7 @@ impl<'a> ControlPlane<'a> {
             Err(e) if e.contains("not accessible by integration") => { self.store.delete(&chosen).await?; return self.store.delete(&kept).await }
             said => said?,
         };
-        let of: Vec<_> = apps.into_iter().filter(|(a, _)| vendors::VENDORS.iter().any(|v| v.app == Some(a.as_str()))).collect();
+        let of: Vec<_> = apps.into_iter().filter(|(a, _)| vendors::VENDORS.iter().any(|v| v.apps().any(|x| x == a))).collect();
         put_json(self.store, &chosen, &of.iter().filter_map(|(a, at)| Some((a, at.as_ref()?))).collect::<std::collections::BTreeMap<_, _>>()).await?;
         put_json(self.store, &kept, &of.iter().map(|(a, _)| a).collect::<Vec<_>>()).await
     }
@@ -661,10 +663,15 @@ impl<'a> ControlPlane<'a> {
     /// there. None: not known (GitHub tells it only to an App that may read the organization's administration). And,
     /// where it is on chosen repositories only, the page they are chosen on: a job of any other one would wait there.
     async fn vendor_there(&self, owner: &str, v: &'static Vendor, used: f64) -> Result<(Option<bool>, Option<String>)> {
-        let Some(slug) = v.app else { return Ok((Some(true), None)) };
+        if v.app.is_none() { return Ok((Some(true), None)) }
         let kept = self.store.get_many(&[format!("{VENDOR_APPS}{owner}"), format!("{VENDOR_CHOSEN}{owner}")]).await?;
         let [apps, chosen] = [0, 1].map(|i| kept.get(i).and_then(|k| k.as_deref()).and_then(|k| serde_json::from_str::<serde_json::Value>(k).ok()));
-        if let Some(apps) = apps { return Ok((Some(apps.as_array().is_some_and(|a| a.iter().any(|a| a == slug))), chosen.and_then(|c| c[slug].as_str().map(str::to_string)))) }
+        if let Some(apps) = apps {
+            // (Any of its Apps will do. One on all repositories reaches them all, whatever another was let on.)
+            let there: Vec<_> = v.apps().filter(|slug| apps.as_array().is_some_and(|a| a.iter().any(|a| a == slug))).collect();
+            let pages: Option<Vec<_>> = there.iter().map(|slug| chosen.as_ref().and_then(|c| c[*slug].as_str().map(str::to_string))).collect();
+            return Ok((Some(!there.is_empty()), pages.and_then(|p| p.into_iter().next())))
+        }
         Ok(((used > 0.0 || self.store.get(&format!("{VENDOR_RAN}{owner}:{}", v.word)).await?.is_some()).then_some(true), None))
     }
 

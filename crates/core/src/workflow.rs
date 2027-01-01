@@ -110,10 +110,26 @@ impl MarkedEventReceiver for Build {
     }
 }
 
+/// Further in than a workflow's keys go.
+const DEEPER: &str = "                                        ";
+
 /// Reads a workflow file.
 pub fn parse(yaml: &str) -> Result<Node> {
-    let mut build = Build { stack: vec![], keys: vec![], done: None, error: None, block: false, anchors: Default::default(), anchored: vec![] };
-    Parser::new_from_str(yaml).load(&mut build, false).map_err(|e| format!("the workflow file is not YAML: {e}"))?;
+    let new = || Build { stack: vec![], keys: vec![], done: None, error: None, block: false, anchors: Default::default(), anchored: vec![] };
+    // (A list's `]` on a line of its own, no further in than its key: GitHub takes it, this parser refuses it. That line
+    // alone is moved in, once it is refused, and what is read stays the same: each line is still where it was.)
+    let mut text = std::borrow::Cow::Borrowed(yaml);
+    let build = loop {
+        let mut build = new();
+        let Err(e) = Parser::new_from_str(&text).load(&mut build, false) else { break build };
+        let refused = || format!("the workflow file is not YAML: {e}");
+        let mut lines: Vec<&str> = text.split('\n').collect();
+        let at = e.marker().line().wrapping_sub(1);
+        let closes = lines.get(at).filter(|l| l.trim_start().starts_with([']', '}']) && !l.starts_with(DEEPER)).ok_or_else(refused)?;
+        let deeper = format!("{DEEPER}{closes}");
+        lines[at] = &deeper;
+        text = lines.join("\n").into();
+    };
     if let Some(e) = build.error { return Err(e) }
     build.done.ok_or_else(|| "the workflow file is empty".to_string())
 }
@@ -530,6 +546,11 @@ mod tests {
         // A merge key is YAML 1.1's: GitHub Actions does not read it, nor does this.
         let merged = parse("defaults: &d\n  shell: bash\njobs:\n  a:\n    <<: *d\n    runs-on: x\n");
         assert!(merged.as_ref().is_err_and(|e| e.contains("line 5: merge keys (<<) are not supported")), "{merged:?}");
+        // A list closed no further in than its key, as GitHub takes it (and a script's own brackets left as they are).
+        let closed = parse("on:\n  push:\n    paths: [\n      'a/**',\n      'b'\n    ]\n  pull_request:\n    paths: [\n      'c'\n    ]\njobs:\n  t:\n    runs-on: x\n    steps:\n      - run: |\n          f() {\n          }\n").unwrap();
+        let paths = |on: &str| match closed.get("on").unwrap().get(on).unwrap().get("paths") { Some(Node::Seq { items, .. }) => items.iter().filter_map(|i| i.text()).collect::<Vec<_>>().join(" "), _ => String::new() };
+        assert_eq!((paths("push"), paths("pull_request")), ("a/** b".to_string(), "c".to_string()));
+        assert!(parse("jobs: [\n  a\n}\n").is_err() && parse("a: b: c\n").is_err());
         // An alias of an anchor not written before it is no workflow.
         assert!(parse("a: *nowhere\nb: &nowhere 1\n").is_err());
     }

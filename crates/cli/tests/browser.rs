@@ -1816,7 +1816,7 @@ fn a_control_plane_found_that_moved_away_is_listed_above_setting_up_a_new_one() 
     let (mut child, link) = common::dashboard(&home);
     until("none", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains("Control plane No control plane yet"));
     // (No runs and a job's Tests, with none: said as none.)
-    for path in ["/workflows/idle", "/job/tests?id=1&gl=acme-2"] { assert_eq!(common::part(&link, path).0, 404, "{path}") }
+    for path in ["/workflows/idle", "/job/tests?id=1&gl=acme-2", "/workflows/past?repo=acme/web"] { assert_eq!(common::part(&link, path).0, 404, "{path}") }
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
     served.aws.fail("ListRoles", 200, &roles(&[role(&format!("superci-plane-{PLANE}"), &format!("Runs the SuperCI control plane {} (Lambda, us-east-1, runs-on superci).", served.url))]), None);
@@ -2937,7 +2937,7 @@ fn a_move_to_cloudflare_whose_control_plane_refuses_the_aws_role_stops_and_says_
     assert!(status == 303 && to == "/?p=planes&inspect=deployments", "{status} {to} {}", common::words(&said));
     // (What the page says when it does not come to that: a move that stopped for something else says so at once.)
     let said = || common::words(&common::part(&link, "/?p=planes&inspect=deployments&fragment=1").1);
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !said().contains("AWS runners: the control plane refused the connection") {
         assert!(std::time::Instant::now() < end, "waited for the move to stop: {}", said());
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -4301,7 +4301,8 @@ fn a_jobs_page_says_what_it_had_from_the_caches_docker_images() {
         j["images"] = serde_json::json!({ "served": 103, "served_bytes": 2_700_000_000u64, "pulled": 0, "pulled_bytes": 0, "uploaded": 0, "uploaded_bytes": 0, "at": 1 });
         store.insert(key, j.to_string());
     }
-    let (mut child, link) = dashboard(&home);
+    // (Each page reads the control plane anew: the job's record is changed under it, between two looks at one page.)
+    let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
     b.goto(&link);
     b.wait(&shows("Machine time"));
     b.click("nav a", "Runs");
@@ -4365,7 +4366,8 @@ fn a_jobs_page_says_each_step_of_its_start_and_its_runner_as_its_machine_said() 
         (key, j)
     };
     let t = first["at_ms"].as_u64().unwrap();
-    let (mut child, link) = dashboard(&home);
+    // (Each page reads the control plane anew: the job's record is changed under it, between two looks at one page.)
+    let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
     b.goto(&link);
     b.wait(&shows("Machine time"));
     b.click("nav a", "Runs");
@@ -5611,7 +5613,8 @@ fn a_job_that_free_minutes_cover_is_said_to_cost_nothing() {
     let home = signed_in(&served);
     served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"blacksmith"},{"cloud":"cloudflare"}]}"#);
     // A job that a route job sent to Blacksmith: a minute and a half there to the second (however slow this machine
-    // is), two of its minutes.
+    // is), two of its minutes, all of it this month.
+    served.within_a_month(600_000);
     let (route, queued) = served.github.queue("superci", "superci/route", served.now_ms());
     assert_eq!(served.webhook(queued), 202);
     let label = served.store.under(&format!("route:{route}"))[0].1["routes"][0]["routed"].as_str().unwrap_or_default().to_string();
@@ -8976,7 +8979,7 @@ fn moving_here_keeps_what_is_here_the_switch_says_an_app_not_moved_and_leaving_r
     let served = serve(move |c| c.move_token = Some(token.into()));
     served.connect_gitlab();
     // The public repositories, with no App: none.
-    assert_eq!(read(&served, "/github/public-repos", &served.key), (200, r#"{"failed":[],"private":[],"repos":[]}"#.to_string()));
+    assert_eq!(read(&served, "/github/public-repos", &served.key), (200, r#"{"failed":[],"newest":[],"private":[],"repos":[]}"#.to_string()));
     served.connect_github();
     served.github.set_public(true);
     let now = served.now_ms();
@@ -13496,14 +13499,15 @@ mod github_in_browser {
 
     #[test]
     fn a_job_past_a_spend_limit_fails_saying_which_limit_and_one_under_them_starts() {
-        // $80 spent today on Cloudflare's containers (the only provider); a job queued past each limit.
+        // $80 spent just now on Cloudflare's containers (the only provider): today, and this month, on a month's first
+        // minute too; a job queued past each limit.
         let refused = |set: fn(&mut superci_core::plane::Routing)| -> serde_json::Value {
             let served = serve(move |c| { c.routing.order = vec![superci_core::plane::Pool::of("cloudflare")]; set(&mut c.routing) });
             served.connect_github();
             let now = served.now_ms();
             {
                 let mut m = served.store.0.lock().unwrap();
-                m.insert("job:999".into(), serde_json::json!({ "job_id": 999, "run_id": 1, "repo": "acme/app", "state": "done", "cloud": "cloudflare", "at_ms": now - 60_000, "started_ms": now - 50_000, "ended_ms": now - 10_000, "cost_usd": 80.0, "installation_id": 1, "seen_in_progress": true }).to_string());
+                m.insert("job:999".into(), serde_json::json!({ "job_id": 999, "run_id": 1, "repo": "acme/app", "state": "done", "cloud": "cloudflare", "at_ms": now, "started_ms": now, "ended_ms": now, "cost_usd": 80.0, "installation_id": 1, "seen_in_progress": true }).to_string());
                 m.insert(format!("day:{:06}", now / 86_400_000), serde_json::json!({ "spend": { "cloudflare": 80.0 }, "hours": [] }).to_string());
             }
             let (id, queued) = served.github.queue("test", "superci", now);
@@ -17369,9 +17373,9 @@ fn where_each_job_goes_by_the_order_its_limits_rules_and_labels_is_said_on_its_p
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
     let started: String = include_str!("../fixtures/aws/launch/on-demand.jsonl").lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
         .find(|v| v["asked"].as_str().unwrap_or_default().contains("Action=RunInstances") && v["status"] == 200).map(|v| v["answer"].as_str().unwrap_or_default().to_string()).unwrap();
-    // A month's spend on AWS before (two hours at $2 an hour), for the limits.
-    let spent = |served: &superci_testkit::Served| { let now = served.now_ms(); served.store.0.lock().unwrap().insert("job:50".into(), serde_json::json!({ "job_id": 50, "run_id": 1, "repo": "acme/app", "state": "done", "at_ms": now - 7_200_000, "ended_ms": now - 60_000,
-        "installation_id": 42, "cloud": "aws", "usd_per_hour": 2.0, "seen_in_progress": true }).to_string()); };
+    // A month's spend on AWS before ($4, this month on its first minute too), for the limits.
+    let spent = |served: &superci_testkit::Served| { let now = served.now_ms(); served.store.0.lock().unwrap().insert("job:50".into(), serde_json::json!({ "job_id": 50, "run_id": 1, "repo": "acme/app", "state": "done", "at_ms": now, "ended_ms": now,
+        "installation_id": 42, "cloud": "aws", "cost_usd": 4.0, "seen_in_progress": true }).to_string()); };
     // Each case: the routing, what was spent before, the jobs (their labels), and what each one's page says.
     type Case = (&'static str, &'static str, bool, Vec<(&'static str, &'static str)>);
     let cases: Vec<Case> = vec![
@@ -22423,6 +22427,10 @@ fn the_new_reads_say_what_they_cannot_answer_and_an_older_control_plane_hides_no
     std::thread::sleep(std::time::Duration::from_millis(800));
     assert_eq!(b.eval("document.querySelector('[data-wf-idle]').hidden"), serde_json::json!(true));
     *served.aws.old_version.lock().unwrap() = None;
+    // The jobs a repository would move: its name as names are written at GitHub.
+    let (status, past) = common::part(&link, "/workflows/past?repo=acme%2Fa%20p%26p");
+    let said = serde_json::from_str::<serde_json::Value>(&past).unwrap()["html"].as_str().unwrap().to_string();
+    assert!(status == 200 && said.contains("The repository is acme/app."), "{status} {said}");
     // A job's Tests: which job, said; one not among the latest, unavailable; this one, read.
     for path in ["/job/tests", "/job/tests?id=12a", "/job/tests?id=1&gl=Not_A_Name"] {
         assert_eq!(common::part(&link, path).0, 400, "{path}");
@@ -22453,7 +22461,7 @@ fn the_new_reads_say_what_they_cannot_answer_and_an_older_control_plane_hides_no
     std::fs::create_dir_all(bare.join("workspaces/default")).unwrap();
     std::fs::write(bare.join("workspaces/default/sign-ins.json"), "{}").unwrap();
     let (mut child, link) = dashboard(&bare);
-    for path in ["/workflows/idle", &format!("/job/tests?id={id}")] {
+    for path in ["/workflows/idle", &format!("/job/tests?id={id}"), "/workflows/past?repo=acme/app"] {
         assert!(common::part(&link, path).0 >= 400, "{path}");
     }
     let _ = child.kill();

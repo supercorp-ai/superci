@@ -1,13 +1,23 @@
 name: Windows
 # SuperCI on a Windows computer, on GitHub's Windows runner: superci-host's job VMs end to end (OpenVMM on the Windows
-# Hypervisor Platform, built from its pinned source; the VM's programs built on Linux), superci-net's and the app
+# Hypervisor Platform, built from its pinned source; the VM's programs built on Linux), superci-net's, superci's and the app
 # model's tests, and the host's lint for Windows; SuperCI for Windows (the app) built as it ships, its pages drawn.
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "superci-host's Windows tests with this in their name, alone (ones that need no VM), in about ten minutes"
+        default: ""
   push:
     branches: [main]
     paths:
       - crates/host/**
+      # (What a computer says to its control plane, and what that takes.)
+      - crates/core/src/hosts.rs
+      - crates/cli/src/**
+      - crates/cli/tests/hosts.rs
+      - crates/cli/tests/common/**
+      - crates/testkit/**
       - crates/net/**
       - crates/vm-init/**
       - crates/app-model/**
@@ -18,16 +28,25 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: windows-${{ github.ref }}
+  group: windows-${{ github.ref }}${{ inputs.only && '-only' }}
   cancel-in-progress: false
 
 env:
   # OpenVMM 0.6.0 (microsoft/openvmm, tag openvmm-v0.6.0), by its commit.
   OPENVMM_COMMIT: f5fbeb5b0eacb8540bdf2a7103d747e756260b65
+  # (The tests' stack, as every other workflow that runs them gives them.)
+  RUST_MIN_STACK: "16777216"
+
+# (Windows' own default, PowerShell, goes on after a program of a step fails, and the step passes when its last one does:
+# the app model's tests did not even compile here for a while, and nothing said so. A step that needs PowerShell names it.)
+defaults:
+  run:
+    shell: bash
 
 jobs:
   # What a job's VM starts with (Linux programs): superci-init, mke2fs, superci-cache and superci-job, as ./build.sh makes them.
   vm-programs:
+    if: ${{ !inputs.only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -61,6 +80,7 @@ jobs:
 
   # OpenVMM from its pinned source (eleven minutes or so), kept between runs.
   openvmm:
+    if: ${{ !inputs.only }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -115,11 +135,25 @@ jobs:
       # (They alone, --no-deps: the host has superci-core among what it is made of, which this does not look at.)
       - name: Lint (the host, its network, the job's program, the app model)
         run: cargo clippy --no-deps -p superci-host -p superci-net -p superci-job -p superci-app-model -- -D warnings
-      - name: superci-net, the app model, and the host's updates of SuperCI for Windows
+      - name: superci-net, the app model, the host's updates of SuperCI for Windows, and the host joining a control plane
         run: |
           cargo test -p superci-net -p superci-app-model
           cargo test -p superci-host --bin superci-host app_update_windows
+          # (A control plane as it runs, no stand-in: issue 335.)
+          cargo test -p superci-host --test join
+      # (The programs it carries are empty stand-ins: none is sent anywhere here.)
+      # (These two run also after one before them failed: each tells something of its own.)
+      - name: superci's own commands, asked of a control plane
+        if: ${{ !cancelled() }}
+        run: |
+          for f in crates/plane-aws/build/bootstrap.zip crates/plane-cloudflare/build/index.js crates/plane-cloudflare/build/index_bg.wasm crates/plane-modal/build/superci-plane \
+            crates/runners-cloudflare/build/index.js crates/runners-cloudflare/build/index_bg.wasm \
+            target/{aarch64,x86_64}-unknown-linux-musl/release/{superci-cache,superci-job,superci-layers} target/x86_64-pc-windows-gnu/release/{superci-cache,superci-job}.exe; do
+            mkdir -p "$(dirname "$f")"; [ -e "$f" ] || echo placeholder > "$f"
+          done
+          cargo test -p superci --test hosts
       - name: A job's VM end to end
+        if: ${{ !cancelled() }}
         shell: pwsh
         env:
           SUPERCI_NO_SKIPS: "1"
@@ -129,9 +163,28 @@ jobs:
           cargo test -p superci-host --test windows -- --nocapture
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
+  # A few of superci-host's tests by name (`only`), while something is worked on.
+  only:
+    if: ${{ inputs.only }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows
+          save-if: false
+      - env:
+          ONLY: ${{ inputs.only }}
+        run: cargo test -p superci-host --test windows -- --nocapture "$ONLY"
+
   # SuperCI for Windows: its native library and its window (WinUI 3, Native AOT), built as they ship; each page drawn
   # for a PC that runs jobs (a stand-in host), kept as pictures.
   windows-app:
+    if: ${{ !inputs.only }}
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
@@ -207,9 +260,35 @@ jobs:
           if ($p.ExitCode) { throw "the installer ended with $($p.ExitCode)" }
           $app = Join-Path $env:LOCALAPPDATA "Programs\SuperCI"
           foreach ($f in "SuperCI.exe", "superci_native.dll", "version", "Assets\SuperCI.ico", "Assets\Fonts\InterVariable.ttf", "Assets\Fonts\Inter-LICENSE.txt") { if (-not (Test-Path (Join-Path $app $f))) { throw "not installed: $f" } }
+          function Offered { $r = Get-Item HKCU:\Software\RegisteredApplications -ErrorAction SilentlyContinue; if ($r) { foreach ($n in $r.Property) { $c = Get-ItemProperty "HKCU:\$($r.GetValue($n))\URLAssociations" -ErrorAction SilentlyContinue; if ($c -and $c.superci) { $n } } } }
+          # (The copy drawn from above is offered for them as well.)
+          $others = @(Offered)
+          # (With SuperCI open, as it mostly is: closed first, or it goes on and its files stay.)
+          $env:SUPERCI_HOST_PROGRAM = (Resolve-Path apps/windows/fixtures/superci-host.cmd).Path
+          Start-Process (Join-Path $app "SuperCI.exe") -ArgumentList "--background"
+          Start-Sleep 12
+          if (-not (Get-Process SuperCI -ErrorAction SilentlyContinue)) { throw "SuperCI did not open" }
+          # (What it registers itself, for its links and, where that is turned on in it, for the sign-in: gone with it.)
+          $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          # (An account nothing was ever opened for at sign-in has no such key.)
+          if (-not (Test-Path $run)) { New-Item -Force $run | Out-Null }
+          Set-ItemProperty $run SuperCI "`"$app\SuperCI.exe`" --background"
+          $its = @(Offered | Where-Object { $others -notcontains $_ })
+          if (-not $its) { throw "its links are not registered where this looks for them" }
           $p = Start-Process (Join-Path $app "unins000.exe") -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -PassThru -Wait
           Start-Sleep 3
+          if (Get-Process SuperCI -ErrorAction SilentlyContinue) { throw "it still runs after uninstalling" }
           if (Test-Path (Join-Path $app "SuperCI.exe")) { throw "still there after uninstalling" }
+          if (Offered | Where-Object { $its -contains $_ }) { throw "its links still go to it after uninstalling" }
+          if ((Get-Item $run).Property -contains "SuperCI") { throw "it is still opened at sign-in after uninstalling" }
+      # (Windows' own PowerShell: UI Automation, which it presses what it finds with, is not in the newer one.)
+      - name: Used as a person does
+        shell: powershell
+        env:
+          SUPERCI_HOME: ${{ runner.temp }}\superci
+        run: |
+          $env:SUPERCI_HOST_PROGRAM = (Resolve-Path apps/windows/fixtures/superci-host.cmd).Path
+          & apps/windows/smoke.ps1 "$pwd\out\SuperCI.exe" "$pwd\snaps"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

@@ -112,6 +112,9 @@ pub struct File {
     /// Its GitHub App's slug (`github.com/apps/<slug>`), as the provider's own page links it: SuperCI checks it is
     /// installed before sending jobs, and links it.
     #[serde(default)] pub github_app: Option<String>,
+    /// The slugs of its other GitHub Apps that take jobs too (an older one many still have): any of them installed is
+    /// enough. `github_app` is the one linked.
+    #[serde(default)] pub other_github_apps: Vec<String>,
     /// Whether a job of a run from a computer can be carried there (a runner service).
     #[serde(default)] pub runs_from_a_computer: bool,
     /// What keeps use past the free amount from costing: the provider stops, a budget set there, or SuperCI counting.
@@ -738,6 +741,9 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
         return Err(at("a runner service says its github_app, spend_cap and offerings".into()))
     }
     if f.github_app.as_deref().is_some_and(|a| !word(a)) { return Err(at("github_app is the App's slug, as in github.com/apps/<slug>".into())) }
+    if !f.other_github_apps.is_empty() && f.github_app.is_none() || f.other_github_apps.iter().any(|a| !word(a) || f.github_app.as_ref() == Some(a)) {
+        return Err(at("other_github_apps are the slugs of its Apps besides github_app".into()))
+    }
     if f.sources.is_empty() && !(coming && f.offerings.is_empty() && f.prices.is_empty() && f.billing.is_empty()) { return Err(at("it names its sources".into())) }
     for (id, s) in &f.sources {
         if !word(id) || !s.url.starts_with("https://") { return Err(at(format!("source {id:?}: an id of lowercase letters, digits and -, and an https address"))) }
@@ -1127,8 +1133,8 @@ pub fn rust(all: &[(File, Option<String>)], currencies: &Currencies) -> String {
             opt(&x.at.plan), x.usd_per_month(), x.per == "year", where_rust(&x.at), day_ms(&x.from).unwrap_or(0), day(&x.until), s(&x.source)));
         let logo = logo_rust(&f.id, logo);
         let cap = match f.spend_cap.as_deref() { Some("provider-budget") => "Cap::Budget", Some("superci-counts") => "Cap::Counted", _ => "Cap::StopsItself" };
-        format!("Provider {{ word: {}, name: {}, kind: Kind::{}, website: {}, notes: {}, app: {}, carrier: {}, cap: {cap}, logo: {logo},\n        regions: &[{regions}],\n        plans: &[{plans}],\n        fees: &[{fees}],\n        sources: &[{sources}],\n        machines: &[{offerings}],\n        prices: &[{prices}],\n        billing: &[{billing}],\n        free: &[{free}],\n        limits: &[{limits}],\n        cpu_units: &[{cpu_units}],\n        families: &[{families}] }}",
-            s(&f.id), s(&f.name), camel(&f.kind), s(&f.website), opt(&f.notes), opt(&f.github_app), f.runs_from_a_computer)
+        format!("Provider {{ word: {}, name: {}, kind: Kind::{}, website: {}, notes: {}, app: {}, other_apps: &[{}], carrier: {}, cap: {cap}, logo: {logo},\n        regions: &[{regions}],\n        plans: &[{plans}],\n        fees: &[{fees}],\n        sources: &[{sources}],\n        machines: &[{offerings}],\n        prices: &[{prices}],\n        billing: &[{billing}],\n        free: &[{free}],\n        limits: &[{limits}],\n        cpu_units: &[{cpu_units}],\n        families: &[{families}] }}",
+            s(&f.id), s(&f.name), camel(&f.kind), s(&f.website), opt(&f.notes), opt(&f.github_app), list(&f.other_github_apps, |a| s(a)), f.runs_from_a_computer)
     };
     let (coming, live): (Vec<_>, Vec<_>) = all.iter().partition(|p| p.0.is_coming());
     let (services, others): (Vec<_>, Vec<_>) = live.into_iter().partition(|p| p.0.kind == "runner-service");
@@ -1614,6 +1620,9 @@ mod tests {
             (Box::new(|f| f["offerings"] = json!([])), "says its github_app"),
             (Box::new(|f| { f.as_object_mut().unwrap().remove("github_app"); }), "says its github_app"),
             (Box::new(|f| f["github_app"] = json!("Acme CI")), "the App's slug"),
+            (Box::new(|f| f["other_github_apps"] = json!(["Acme CI"])), "besides github_app"),
+            (Box::new(|f| f["other_github_apps"] = json!(["acme-ci"])), "besides github_app"),
+            (Box::new(|f| { f["type"] = json!("cloud"); f["other_github_apps"] = json!(["acme-ci-two"]); f.as_object_mut().unwrap().remove("github_app"); }), "besides github_app"),
             (Box::new(|f| f["sources"] = json!({})), "names its sources"),
             (Box::new(|f| f["sources"]["pricing"]["url"] = json!("http://x")), "an https address"),
             (Box::new(|f| f["sources"]["Pricing"] = json!({ "url": "https://x", "read_on": "2026-12-01" })), "an https address"),

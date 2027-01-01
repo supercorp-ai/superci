@@ -210,6 +210,8 @@ pub struct Provider {
     pub notes: Option<&'static str>,
     /// Its GitHub App's slug (`github.com/apps/<slug>`), as the provider's own page links it. None: GitHub's own.
     pub app: Option<&'static str>,
+    /// Its other Apps that take jobs too: any one of them installed is enough.
+    pub other_apps: &'static [&'static str],
     /// Whether a job of a run from a computer can be carried there.
     pub carrier: bool,
     pub cap: Cap,
@@ -355,6 +357,9 @@ impl Machine {
 }
 
 impl Provider {
+    /// The slugs of its GitHub Apps, the one linked first.
+    pub fn apps(&self) -> impl Iterator<Item = &'static str> { self.app.into_iter().chain(self.other_apps.iter().copied()) }
+
     /// Its offerings with a label of their own and one size: those a job asks for by name.
     pub fn labeled(&'static self) -> impl Iterator<Item = &'static Machine> { self.machines.iter().filter(|m| !m.label.is_empty() && m.sizes == Sizes::One) }
     /// Its machines SuperCI picks for a size asked (those named by a label, less those reached only by naming it).
@@ -608,7 +613,7 @@ mod tests {
         assert_eq!([None, Some("starter"), Some("team")].map(|plan| named("modal").monthly_credit(plan, now)), [Some(30.0), Some(30.0), Some(100.0)]);
         assert_eq!(["avrea", "luxor", "blacksmith", "aws"].map(|w| named(w).monthly_credit(None, now)), [Some(12.0), None, None, None]);
         // A machine priced by none of its rows (none such is built: the build refuses it) costs nothing.
-        static BARE: Provider = Provider { plans: &[], fees: &[], word: "bare", name: "Bare", kind: Kind::Cloud, website: "https://x", notes: None, app: None, carrier: false, cap: Cap::StopsItself, logo: None, regions: &[], sources: &[],
+        static BARE: Provider = Provider { plans: &[], fees: &[], word: "bare", name: "Bare", kind: Kind::Cloud, website: "https://x", notes: None, app: None, other_apps: &[], carrier: false, cap: Cap::StopsItself, logo: None, regions: &[], sources: &[],
             machines: &[M], prices: &[], billing: &[], free: &[], limits: &[], cpu_units: &[], families: &[] };
         assert_eq!((BARE.machine_usd(&M, 2, 0), BARE.billing(Meter::Machine, &Ctx::default(), 0).basis, BARE.sized_usd("linux", "x64", 2, 0)), (0, Basis::Assumed, 0));
         static ODD: Provider = Provider { word: "odd", machines: &[Machine { sizes: Sizes::Choose { cpu: &[], ram_gb_per_cpu: (1.0, 1.0) }, ..M }],

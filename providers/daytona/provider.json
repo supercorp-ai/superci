@@ -7,8 +7,8 @@
   "sources": {
     "pricing": {
       "url": "https://www.daytona.com/pricing.md",
-      "read_on": "2026-12-29",
-      "quote": "| AMD Zen 3 · Intel Ice Lake · AWS Graviton 4 · Arm Cortex · Apple M4 | $0.0706 | $0.101 | … | AMD Zen 4 · Intel Rapids · AWS Graviton 5 · Apple M4 Pro | $0.118 | $0.168 | … | AMD Zen 5 · Apple M5 Pro | $0.164 | $0.235 | … | RAM | $0.0113 | $0.0162 | … One core is equivalent to 2 vCPUs where SMT is available and enabled."
+      "read_on": "2026-12-31",
+      "quote": "| AMD Zen 3 · Intel Ice Lake · AWS Graviton 4 · Arm Cortex · Apple M4 | $0.0706 | $0.101 | … | AMD Zen 4 · Intel Rapids · AWS Graviton 5 · Apple M4 Pro · Apple M6 | $0.118 | $0.168 | … | AMD Zen 5 · Apple M5 Pro | $0.164 | $0.235 | … | RAM | $0.0113 | $0.0162 | … One core is equivalent to 2 vCPUs where SMT is available and enabled."
     },
     "limits": {
       "url": "https://www.daytona.io/docs/en/limits",

@@ -24,6 +24,11 @@ pub fn said(status: u16, heading: &str, text: &str, on: Option<(&str, &str)>) ->
     middle(status, heading, &esc(heading), text, &on.map(|(to, says)| format!(r#"<a class="button secondary" href="{}">{}</a>"#, esc(to), esc(says))).unwrap_or_default())
 }
 
+/// Somebody waits for what lets nobody in for a moment: the page asks again by itself, with the address it is at.
+pub fn waits(why: &str) -> Response {
+    middle(503, "One moment", "One moment", &format!("{} Leave this page open: it goes on by itself.", esc(why)), r#"<p class="faint"><span class="mini-spin"></span>Trying again</p>"#).with_header("refresh", "3").with_header("retry-after", "3")
+}
+
 /// What people sign in with, to choose from. `next`: where they go then. `tailscale`: whom Tailscale says asks.
 pub fn picks(setup: &Setup, next: &str, tailscale: Option<&Came>) -> String {
     let next = if next == "/" { String::new() } else { format!("?next={}", part(next)) };

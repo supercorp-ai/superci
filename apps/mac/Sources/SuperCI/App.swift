@@ -22,11 +22,13 @@ enum Main {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, NSPopoverDelegate {
     /// Pictures of its pages written to this folder, then it quits (`SUPERCI_APP_SNAP`, for looking at the design).
     let snap = ProcessInfo.processInfo.environment["SUPERCI_APP_SNAP"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
     lazy var item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let popover = NSPopover()
+    /// What the menu hangs from while its icon has no place on a screen (see `MenuPlace`).
+    lazy var peg = MenuPlace.window()
     let model = MenuModel()
     let window = WindowModel()
     var act: MenuActions!
@@ -44,18 +46,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let close = { [weak self] (f: @escaping () -> Void) in { self?.popover.performClose(nil); f() } }
         act = MenuActions(pause: { [weak self] in self?.pause() }, start: { [weak self] in self?.start() }, copyCode: { [weak self] in self?.copyCode() },
                           showLog: close { [weak self] in self?.showLog() }, quit: { NSApp.terminate(nil) },
-                          history: close { [weak self] in self?.open(.recent) }, settings: close { [weak self] in self?.open(.general) }, join: close { [weak self] in self?.pair() },
+                          history: close { [weak self] in self?.open(.recent) }, settings: close { [weak self] in self?.open(.general) }, join: close { [weak self] in self?.pair() }, images: close { [weak self] in self?.open(.images) }, resources: close { [weak self] in self?.open(.resources) },
                           thisMac: close { [weak self] in self?.open(.thisMac) }, memory: close { [weak self] in self?.open(.thisMac); self?.window.showMemory() }, keepRunning: { [weak self] in self?.keepRunning() },
                           getXcode: { [weak self] v in self?.getXcode(v) })
         if let snap { pictures(to: snap); return }
         popover.contentViewController = NSHostingController(rootView: MenuPopover(model: model, act: act).font(.inter(13)))
         popover.behavior = .transient
+        popover.delegate = self
         if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().delegate = self }
         item.button?.target = self
         item.button?.action = #selector(toggle)
         item.button?.imagePosition = .imageLeading
         let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.refresh(); self?.quitWhenFinished() }
         RunLoop.main.add(timer, forMode: .common)
+        // (Before the host is asked anything, which can take a few seconds: a person sees at once that it opened.)
+        refresh()
+        if opensWindow() { open(.thisMac) }
         opened()
         refresh()
         // (A preview: the popover opened at once, to be seen.)
@@ -83,19 +89,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         NSApp.windowsMenu = more("Window", [("Close", #selector(NSWindow.performClose(_:)), "w"), ("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")])
         NSApp.mainMenu = menu
     }
-    /// Its Dock icon clicked: its window forward (out of the Dock, when it is there).
+    /// Whether a person opened it, who is to see that: not macOS at sign-in, nor a link with a window of its own.
+    func opensWindow() -> Bool {
+        guard windows.isEmpty, ProcessInfo.processInfo.environment["SUPERCI_APP_OPEN"] == nil else { return false }
+        let first = NSAppleEventManager.shared().currentAppleEvent
+        let signIn = first?.eventID == AEEventID(kAEOpenApplication) && first?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
+        // (The desktop's own Dock starts as the person signs in.)
+        let session = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.launchDate.map { Date().timeIntervalSince($0) }
+        return Lifecycle.opensWindow(signIn: signIn, atLogin: SMAppService.mainApp.status == .enabled, session: session)
+    }
+    /// Opened again (from the Finder, Spotlight, its Dock icon): the window it has comes forward, or its first one opens.
+    /// Its icon may be where nobody sees it, so this always shows something.
     func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        guard let w = windows["main"] ?? windows["join"] else { return true }
-        w.makeKeyAndOrderFront(nil)
+        if let w = windows["main"] ?? windows["join"] ?? windows.values.first { forward(w) } else { open(.thisMac) }
         return false
+    }
+    /// A window in front: out of the Dock, and on a screen that is there.
+    func forward(_ w: NSWindow) {
+        if w.isMiniaturized { w.deminiaturize(nil) }
+        if !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(w.frame) }) { w.center() }
+        w.makeKeyAndOrderFront(nil)
+        NSApp.activate()
     }
     @objc func settings() { open(.general) }
 
     /// superci://join?plane=https://… (the dashboard's "Add a computer"): the join window, its control plane given.
     /// superci://xcode?version=26.3 (that Xcode's page on superci.dev): the window that helps to get it.
+    /// superci://x64 (the dashboard's, where jobs ask for x64 and this Mac runs none): where x64 jobs are turned on.
+    /// superci://resources (the same, where jobs ask for more than one gets here): where that is set.
     @objc func url(_ event: NSAppleEventDescriptor, with reply: NSAppleEventDescriptor) {
         guard let s = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue, let u = URLComponents(string: s) else { return }
         if u.host == "xcode", let v = u.queryItems?.first(where: { $0.name == "version" })?.value, XcodeList.valid(v) { getXcode(v); return }
+        if u.host == "x64" { open(.images); return }
+        if u.host == "resources" { open(.resources); return }
         guard u.host == "join" else { return }
         linked = u.queryItems?.first { $0.name == "plane" }?.value
         // (A pairing window already open takes the link's control plane too: made before, it had none or another.)
@@ -103,12 +129,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         pair()
     }
 
-    /// The popover, opened under the icon (reading the last finished job as it opens) or closed.
+    /// The popover, opened under the icon, or where it can be used while the icon has no place on a screen (reading the
+    /// last finished job as it opens), or closed.
     @objc func toggle() {
-        guard let button = item.button else { return }
         if popover.isShown { popover.performClose(nil); return }
         refresh()
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        let screens = MenuPlace.screens()
+        if let button = item.button, MenuPlace.seen(button.window?.frame, screens) {
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        } else if let at = MenuPlace.peg(NSEvent.mouseLocation, screens), let from = peg.contentView {
+            peg.setFrame(at, display: false)
+            peg.orderFrontRegardless()
+            popover.show(relativeTo: from.bounds, of: from, preferredEdge: .minY)
+        } else { open(.thisMac); return }
         popover.contentViewController?.view.window?.makeKey()
         let folder = hostFolder.appendingPathComponent("logs")
         // Reading up to 20 VM logs must never delay opening it.
@@ -116,6 +149,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             model.lastFinished = await Task.detached { RecentJob.lastFinished(RecentJob.read(from: folder)) }.value
         }
     }
+
+    func popoverDidClose(_ note: Notification) { if peg.isVisible { peg.orderOut(nil) } }
 
     func refresh() {
         model.refresh()
@@ -127,6 +162,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         case (false, _, _): look = .out
         case (true, "paused", true): look = .paused
         case (true, "on", true) where !(s?.room?.notes ?? []).isEmpty: look = .attention
+        // (With jobs running, what some others lack here is no alarm.)
+        case (true, "on", true) where (s?.running ?? []).isEmpty && s?.lacks.contains(where: \.bad) == true: look = .attention
         case (true, "on", true): look = (s?.running ?? []).isEmpty ? .idle : .running
         default: look = .attention
         }
@@ -238,11 +275,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// The window, at a page (brought forward when open).
     func open(_ page: Page) {
         window.page = page
-        if let w = windows["main"] { w.makeKeyAndOrderFront(nil); NSApp.activate(); return }
+        if let w = windows["main"] { forward(w); return }
         let w = NSWindow(contentViewController: NSHostingController(rootView: MainView(model: model, w: window, act: act).font(.inter(13))))
         w.title = "SuperCI"
         w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        w.setContentSize(NSSize(width: 734, height: 538))
+        // (As tall as its longest page of settings, where the screen has it.)
+        w.setContentSize(NSSize(width: 734, height: 620))
         w.contentMinSize = NSSize(width: 734, height: 538)
         w.titlebarAppearsTransparent = true
         w.titleVisibility = .hidden
@@ -254,8 +292,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     /// Pairing, in a panel of its own (joining another workspace leaves the ones it is in serving).
     func pair() {
-        if let w = windows["join"] { w.makeKeyAndOrderFront(nil); NSApp.activate(); return }
-        let w = NSWindow(contentViewController: NSHostingController(rootView: PairView(plane: linked ?? "", close: { [weak self] in self?.windows["join"]?.close() }).font(.inter(13))))
+        if let w = windows["join"] { forward(w); return }
+        let w = NSWindow(contentViewController: NSHostingController(rootView: PairView(plane: linked ?? "", settle: { [weak self] l in if let act = self?.act { l.settle(act) } }, close: { [weak self] in self?.windows["join"]?.close() }).font(.inter(13))))
         w.title = HostProgram.joined ? "Add a Workspace" : "Pair this Mac"
         w.styleMask = [.titled, .closable, .fullSizeContentView]
         w.titlebarAppearsTransparent = true
@@ -268,7 +306,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     /// Getting an Xcode this Mac lacks, in a window of its own (one per version).
     func getXcode(_ version: String) {
-        if let w = windows["xcode-\(version)"] { w.makeKeyAndOrderFront(nil); NSApp.activate(); return }
+        if let w = windows["xcode-\(version)"] { forward(w); return }
         let w = NSWindow(contentViewController: NSHostingController(rootView: XcodeGuide(g: GuideModel(version), model: model, close: { [weak self] in self?.windows["xcode-\(version)"]?.close() }).font(.inter(13))))
         w.title = "Get Xcode \(version)"
         w.styleMask = [.titled, .closable, .fullSizeContentView]
@@ -318,10 +356,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             w.orderFront(nil)
             return w
         }
-        let main = host(MainView(model: model, w: window, act: act), NSSize(width: 734, height: 538))
+        let main = host(MainView(model: model, w: window, act: act), NSSize(width: 734, height: 620))
         let menu = host(MenuPopover(model: model, act: act).background(Color.page), NSSize(width: 334, height: 560))
         let guide = host(XcodeGuide(g: GuideModel((model.status?.xcodes?.missing.first?.version) ?? "26.3"), model: model, close: {}), NSSize(width: 440, height: 420))
         let join = host(PairView(plane: linked ?? "https://2al4f2hwekqga77ypv6keqrvui0ahhjw.lambda-url.us-east-1.on.aws", close: {}), NSSize(width: 380, height: 420))
+        let at = model.status?.joins?.first?.plane ?? ""
+        let paired = host(PairView(plane: at, just: JustIn(model.status, plane: at), close: {}), NSSize(width: 380, height: 420))
         let cost = host(GitHubCost(jobs: RecentJob.read(from: hostFolder.appendingPathComponent("logs"))).background(Color.page), NSSize(width: 300, height: 300))
         var pages = Page.allCases
         // (Then a job's log: one running, when its host keeps its steps, and the latest that failed, else the latest.)
@@ -345,6 +385,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 }
                 if let v = menu.contentView { v.setFrameSize(v.fittingSize); picture(v, "menu") }
                 if let v = join.contentView { v.setFrameSize(v.fittingSize); picture(v, "pair") }
+                if let v = paired.contentView { v.setFrameSize(v.fittingSize); picture(v, "paired") }
                 if let v = cost.contentView { v.setFrameSize(v.fittingSize); picture(v, "github-cost") }
                 if let v = guide.contentView { v.setFrameSize(v.fittingSize); picture(v, "xcode") }
                 NSApp.terminate(nil)

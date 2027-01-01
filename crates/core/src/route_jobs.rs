@@ -433,6 +433,8 @@ impl<'a> ControlPlane<'a> {
         let (mut routes, mut out, mut fails, mut notices) = (vec![], serde_json::Map::new(), vec![], vec![]);
         // (What each label it sends here was passed over for: said by its jobs, see `PASSED`.)
         let mut here = std::collections::BTreeMap::<String, String>::new();
+        // (Those that went past your computers for their architecture, by what those lack; and those that wait for it.)
+        let (mut past, mut waiting) = (std::collections::BTreeMap::<String, (crate::archs::Lack, u32)>::new(), std::collections::BTreeMap::<String, Vec<String>>::new());
         // (A list is never empty, a job's legs never none, nor a label's rows: each loop ends through its own path.)
         let mut each = list.iter();
         loop {
@@ -456,9 +458,12 @@ impl<'a> ControlPlane<'a> {
             let mut legs_left = 0..l.count.unwrap_or(1);
             loop {
                 let Some(leg) = legs_left.next() else { break };
+                let mut lack = None;
                 let to = match base {
                     Base::Fails(w) => { why.get_or_insert_with(|| w.clone()); (l.label.clone(), None, None, String::new()) }
                     Base::Given(label, place, note, over) => (label.clone(), place.clone(), Some(note.clone()), over.clone()),
+                    // (GitHub says nothing of a job that waits: the run's page does, once.)
+                    Base::Waits(_, note, over) => { if leg == 0 { waiting.entry(note.clone()).or_default().push(l.job.clone()) } (l.label.clone(), None, Some(note.clone()), over.clone()) }
                     Base::Places(spec, places, passed) => match self.route_pick(&l.label, spec, &auto, run, &mut room).await {
                         Ok((label, place, full, services)) => {
                             // (Gone to a runner service's machine: a job SuperCI starts a machine for says so itself.)
@@ -466,7 +471,9 @@ impl<'a> ControlPlane<'a> {
                             let lacks = passed.xcode.as_ref().filter(|_| there.is_some());
                             if let Some((version, _)) = lacks { let _ = crate::xcodes::went(self.store, version, self.clock.now_ms()).await; }
                             if let Some((v, m)) = there { notice = notice.or_else(|| said_there(&l.job, spec, v, m, lacks)) }
-                            let note = [said.clone(), lacks.map(|(_, said)| said.clone()), passed.route.clone(), full].into_iter().flatten().collect::<Vec<_>>().join("; ");
+                            lack = passed.arch.clone().filter(|_| there.is_some());
+                            if let Some(a) = &lack { past.entry(a.key()).or_insert_with(|| (a.clone(), 0)).1 += 1 }
+                            let note = [said.clone(), lacks.map(|(_, said)| said.clone()), lack.as_ref().map(|a| a.said()), passed.route.clone(), full].into_iter().flatten().collect::<Vec<_>>().join("; ");
                             (label, Some(place), Some(note).filter(|n| !n.is_empty()), passed.route.clone().into_iter().chain(services).collect::<Vec<_>>().join("; "))
                         }
                         Err(w) => { why.get_or_insert(w); (l.label.clone(), None, None, String::new()) }
@@ -478,7 +485,9 @@ impl<'a> ControlPlane<'a> {
                 let _ = self.store.put_until(&format!("{ROUTED}{}:{}:{}", run.run_id, crate::estimate::key_part(&to.0), crate::estimate::key_part(&l.job)), l.job.clone(), self.clock.now_ms() + crate::estimate::KEPT_MS).await;
                 // (And which label it asked for, when it goes to a runner service: what its job is kept by, see `keep_there`.)
                 if crate::vendors::of_label(&to.0).is_some() {
-                    let _ = self.store.put_until(&format!("{SENT}{}:{}:{}", run.run_id, crate::estimate::key_part(&to.0), crate::estimate::key_part(&l.job)), l.label.clone(), self.clock.now_ms() + crate::estimate::KEPT_MS).await;
+                    // (With your computers it went past, on a line after it.)
+                    let asked = match &lack { Some(a) => format!("{}\n{}", l.label, crate::io::json(a)), None => l.label.clone() };
+                    let _ = self.store.put_until(&format!("{SENT}{}:{}:{}", run.run_id, crate::estimate::key_part(&to.0), crate::estimate::key_part(&l.job)), asked, self.clock.now_ms() + crate::estimate::KEPT_MS).await;
                 } else { here.insert(to.0.clone(), to.3); }
                 routes.push(Routed { job: l.job.clone(), leg: l.count.map(|_| leg), asked: l.label.clone(), routed: to.0, place: to.1, note: to.2 });
             }
@@ -487,8 +496,35 @@ impl<'a> ControlPlane<'a> {
             notices.extend(notice);
             out.insert(l.job.clone(), if l.count.is_some() { Value::Array(legs) } else { legs.pop().unwrap_or_default() });
         }
+        for (lack, jobs) in past.values() { let _ = crate::archs::went(self.store, lack, *jobs, self.clock.now_ms()).await; }
+        for (why, jobs) in waiting { notices.push(format!("{}: {}", if jobs.len() == 1 { format!("{} waits", jobs[0]) } else { format!("{} and {} more wait", jobs[0], jobs.len() - 1) }, why.strip_prefix("waiting: ").unwrap_or(&why))) }
         for (label, over) in here { let _ = self.store.put_until(&passed_key(run.run_id, &label), over, self.clock.now_ms() + crate::estimate::KEPT_MS).await; }
         (routes, Value::Object(out), (!fails.is_empty()).then(|| fails.join("; ")), notices)
+    }
+
+    /// Why a job with this label can never run here, asked before any has been queued; None when it can. (`repo` and
+    /// `public`: whose job it would be, when that is known. With no provider connected yet nothing can be said to never
+    /// run, but a Mac's job, which few can.)
+    pub(super) async fn never_runs(&self, asked: &str, repo: &str, public: bool) -> Option<String> {
+        let run = Job { repo: repo.to_string(), public, ..Default::default() };
+        // (A public repository not allowed on your own machines: only the providers a route job sends jobs to take its jobs.)
+        let refused = public && !self.config.routing.allows_public(repo);
+        let own = || Some("a public repository runs on your own runners only once Settings allows it".to_string());
+        match self.route_base(asked, None, &run, None).await {
+            Base::Fails(why) if why.starts_with(NOTHING_CONNECTED) => self.config.parse(asked).and_then(|s| s.ok()).filter(|s| s.os() == "macos").map(|_| "no provider with a Mac is connected yet".to_string()),
+            Base::Fails(why) => Some(why),
+            Base::Places(_, places, _) if refused && !places.iter().any(|(_, r)| matches!(r, Runner::Carrier(..))) => own(),
+            // (As it is, for SuperCI's own path: there too it runs on no machine of yours.)
+            Base::Given(..) if refused => own(),
+            // (It would wait until somebody changes what a computer takes: not a label to offer.)
+            Base::Waits(lack, ..) if !lack.soon => Some(lack.said()),
+            _ => None,
+        }
+    }
+
+    /// Whether any provider is connected, so that a job with this CI's plain label has somewhere to go.
+    pub(super) async fn connected(&self) -> bool {
+        !matches!(self.route_base(&self.config.label, None, &Job::default(), None).await, Base::Fails(why) if why.starts_with(NOTHING_CONNECTED))
     }
 
     /// What a label of a route's list comes to before its jobs are placed one by one: the rows that may run it, or a
@@ -522,6 +558,7 @@ impl<'a> ControlPlane<'a> {
         match self.place(Some(repo), &queue, &spec, false, false, &SpotOut::default(), false, &run.failed_at, Some((repo, public)), Some(public), Comes::Route).await {
             Ok(Placement::Run(p, passed)) => Base::Places(Box::new(spec), p.into_iter().map(|(row, runner, _)| (row, runner)).collect(), passed),
             // (It waits here: said with why not at a runner service.)
+            Ok(Placement::Wait(w, Passed { arch: Some(lack), route, .. })) if !public || self.config.routing.allows_public(repo) => Base::Waits(lack, route.iter().chain([&w]).cloned().collect::<Vec<_>>().join("; "), route.unwrap_or_default()),
             Ok(Placement::Wait(w, passed)) => Base::Given(asked.to_string(), None, passed.route.iter().chain([&w]).cloned().collect::<Vec<_>>().join("; "), passed.route.unwrap_or_default()),
             Ok(Placement::Fail(f) | Placement::Refused(f)) => Base::Fails(f),
             Err(e) => same(e),
@@ -588,7 +625,9 @@ pub const ROUTE_NAME: &str = "routename:";
 
 /// What a label of a route's list comes to (see `route_base`).
 /// (`Places`: with what was passed over before them. `Given`: with a note, and what it was passed over for.)
-enum Base { Places(Box<Spec>, Vec<(String, Runner)>, Passed), Given(String, Option<String>, String, String), Fails(String) }
+/// (`Waits`: here, until somebody changes what a computer takes; that, a note and the services passed over.)
+enum Base { Places(Box<Spec>, Vec<(String, Runner)>, Passed), Given(String, Option<String>, String, String), Waits(crate::archs::Lack, String, String), Fails(String) }
+
 
 /// What a route gave the jobs before the one it routes: room on your computers, by row, and jobs at runner services.
 #[derive(Default)]

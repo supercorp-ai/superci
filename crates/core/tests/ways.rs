@@ -12,7 +12,10 @@ use superci_core::plane::{Cache, Config, ControlPlane, Pool};
 use superci_core::ways::{self, To, Ways};
 
 struct Pages;
-impl Ways for Pages { fn way(&self, to: To) -> String { format!("the page of {to:?}") } }
+impl Ways for Pages {
+    fn way(&self, to: To) -> String { format!("the page of {to:?}") }
+    fn page(&self, to: To, plane: &str) -> Option<String> { Some(format!("{plane}/{}", match to { To::Computers => "computers".to_string(), To::CodeHost => "connect/github".into(), To::Order(q) => format!("routing/{q}"), _ => return None })) }
+}
 
 #[derive(Default)]
 struct Memory(RefCell<BTreeMap<String, String>>);
@@ -70,6 +73,44 @@ fn a_message_says_where_a_thing_is_done_as_whoever_runs_the_control_plane_does()
     over(job("superci", |c| c.routing.daily_usd = Some(0.01)), "a shorter longest job (the page of Minutes(\"standard\")) or a higher limit (the page of Spend(Ci, Day)) makes room");
     over(job("superci/provider=gcp", |_| {}), "by its word, as the page of Runners has it");
     over(job("superci/image=ghcr.io/acme/ci:1", |_| {}), "or give it a name (the page of NameImage { name: None, reference: Some(\"ghcr.io/acme/ci:1\") })");
+}
+
+/// What is left until jobs come to a computer, said to its app: each with the page where it is done, where its people have one.
+#[test]
+fn a_computers_app_is_told_the_page_where_each_thing_left_is_done() {
+    ways::are(&Pages);
+    let (store, cache) = (Memory::default(), Cache::default());
+    let key = "superci_host_key-of-h1";
+    let host = json!({ "id": "h1", "runner": "computers", "machine": { "name": "Office PC", "os": "windows", "arch": "x64", "cpus": 4, "memory_mb": 15360, "version": "0.34.0" }, "key_hash": superci_core::crypto::sha256_hex(key.as_bytes()), "by": "octocat", "joined_ms": 1_789_000_000_000u64, "last_ms": 1_790_000_000_000u64,
+        "room": { "jobs": 1, "cpus": 4, "memory_mb": 7168, "job_cpus": 4, "job_memory_mb": 7168, "job_disk_gb": 60, "github_sizing": true } });
+    store.0.borrow_mut().extend([("host:h1".to_string(), host.to_string()), (format!("hkey:{}", superci_core::crypto::sha256_hex(key.as_bytes())), "h1".into())]);
+    let mut config = Config::new("abc123def456".into());
+    config.records = serde_json::from_value(json!({ "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }] })).unwrap();
+    config.routing.order = vec![Pool::of("computers")];
+    let lacks = |config: &Config| {
+        let r = Request::new("POST", "https://plane.acme.example/hosts/hello").with_header("authorization", &format!("Bearer {key}")).with_body(json!({ "room": host["room"], "running": [], "lacks": true }).to_string());
+        let a = block_on(ControlPlane { store: &store, http: &Nowhere, clock: &Nowhere, timer: &Nowhere, config, cache: &cache, containers: None }.handle(r));
+        let said: Value = serde_json::from_str(&a.body_text()).unwrap();
+        said["lacks"].as_array().unwrap().iter().map(|l| format!("{} {} {}", l["what"].as_str().unwrap(), l["button"].as_str().unwrap_or("-"), l["page"].as_str().unwrap_or("-"))).collect::<Vec<_>>()
+    };
+    let at = "https://plane.acme.example";
+    // Not connected to GitHub; and what the app does itself has no page.
+    assert_eq!(lacks(&config), [format!("github Connect GitHub {at}/connect/github"), "size Give jobs more -".into()]);
+    // In no order; and jobs of another architecture, which only their label can change.
+    let off = Config { routing: superci_core::plane::Routing { order: vec![Pool { off: true, ..Pool::of("computers") }], ..config.routing.clone() }, ..config.clone() };
+    assert_eq!(lacks(&off)[1], format!("off Change the order {at}/routing/standard"));
+    config.machine.arch = Some("arm64".into());
+    assert_eq!(lacks(&config)[1], format!("arch Fix this {at}/computers"));
+}
+
+/// SuperCI's own way of each: a command, of the queue it is for where that is not the default one.
+#[test]
+fn what_a_job_waits_for_is_done_by_a_command_too() {
+    let of = |to: To| ways::Commands.way(to);
+    assert_eq!([of(To::Computers), of(To::CodeHost), of(To::Order("web"))], ["`superci hosts list`", "`superci connections create github OWNER`", "`superci runners order CLOUD... --queue=web`"]);
+    let machine = |queue, arch, size| of(To::Machine { queue, arch, size });
+    assert_eq!([machine("standard", Some("arm64"), None), machine("web", None, Some((2, 7))), machine("web", Some("arm64"), Some((2, 7)))],
+        ["`superci machine update --arch=arm64`", "`superci machine update --cpu=2 --ram=7 --queue=web`", "`superci machine update --arch=arm64 --cpu=2 --ram=7 --queue=web`"]);
 }
 
 /// No message names a command by itself, or whoever has none would read it: each is said by `ways`. (But those read

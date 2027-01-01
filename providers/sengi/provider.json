@@ -6,6 +6,9 @@
   "website": "https://sengi.run",
   "notes": "Sengi, Inc. (Delaware). Basic is built to match GitHub's runners; Premium runs on its bare-metal servers with local NVMe, and on AWS at peak. No region to pick. Its GitHub Actions cache is served by Sengi itself.",
   "github_app": "sengi-runners-for-organizations",
+  "other_github_apps": [
+    "sengi-runners"
+  ],
   "runs_from_a_computer": false,
   "spend_cap": "provider-stops",
   "sources": {

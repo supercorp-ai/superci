@@ -29,6 +29,15 @@ pub enum To<'a> {
     Update,
     /// Put this version's programs in a region's bucket: "… puts it there".
     Programs,
+    /// Have the jobs of a queue whose label does not say it ask for this architecture, for this size (CPUs, GB of memory), or
+    /// for both: "or let runs-on: superci ask for arm64 instead (…)".
+    Machine { queue: &'a str, arch: Option<&'a str>, size: Option<(u32, u32)> },
+    /// Say which jobs a computer takes: the page that says why some go past it.
+    Computers,
+    /// Connect the repositories jobs come from.
+    CodeHost,
+    /// Change the order of a queue's runners.
+    Order(&'a str),
     /// Bring a runner's launcher up to date, by what `superci runners create` calls it; or whichever is behind: "update it (…)".
     Launcher(Option<&'a str>),
 }
@@ -42,6 +51,9 @@ pub enum Within { Month, Day }
 
 pub trait Ways: Sync {
     fn way(&self, to: To) -> String;
+    /// The page where it is done, for a computer's own app to open: none where nobody can say its address (a dashboard on
+    /// somebody's computer). `plane`: the control plane's address, as its computers have it.
+    fn page(&self, _to: To, _plane: &str) -> Option<String> { None }
 }
 
 /// SuperCI's own: its CLI's commands.
@@ -65,6 +77,13 @@ impl Ways for Commands {
             To::Runners => "runners list".into(),
             To::Update | To::Programs | To::Launcher(None) => "planes update".into(),
             To::Launcher(Some(runner)) => format!("runners create {runner}"),
+            To::Machine { queue, arch, size } => {
+                let flags = [arch.map(|a| format!(" --arch={a}")), size.map(|(cpu, gb)| format!(" --cpu={cpu} --ram={gb}")), Some(format!(" --queue={queue}")).filter(|_| queue != crate::plane::STANDARD)];
+                format!("machine update{}", flags.into_iter().flatten().collect::<String>())
+            }
+            To::Computers => "hosts list".into(),
+            To::CodeHost => "connections create github OWNER".into(),
+            To::Order(queue) => format!("runners order CLOUD... --queue={queue}"),
         };
         format!("`superci {said}`")
     }
@@ -76,3 +95,4 @@ static WAYS: OnceLock<&'static dyn Ways> = OnceLock::new();
 pub fn are(ways: &'static dyn Ways) { let _ = WAYS.set(ways); }
 
 pub(crate) fn way(to: To) -> String { WAYS.get().copied().unwrap_or(&Commands).way(to) }
+pub(crate) fn page(to: To, plane: &str) -> Option<String> { WAYS.get().copied().unwrap_or(&Commands).page(to, plane) }

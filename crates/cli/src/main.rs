@@ -23,7 +23,14 @@ fn exit_with_its_test() {
     });
 }
 
-fn main() {
+/// Windows gives a program's first thread 1 MB of stack, where macOS and Linux give 8: what runs there needs more, so
+/// it runs on a thread given as much as elsewhere.
+#[cfg(windows)]
+fn main() { if std::thread::Builder::new().stack_size(8 << 20).spawn(start).expect("a thread").join().is_err() { std::process::exit(101) } }
+#[cfg(not(windows))]
+fn main() { start() }
+
+fn start() {
     #[cfg(all(debug_assertions, unix))]
     exit_with_its_test();
     let raw: Vec<String> = std::env::args().skip(1).collect();
