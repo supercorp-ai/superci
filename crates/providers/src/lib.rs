@@ -1552,9 +1552,10 @@ mod tests {
         priced["billing"] = json!([]);
         assert!(said(&priced).contains("a billing row for all its meters"), "{}", said(&priced));
         // (One SuperCI uses, too, where it has machines or a price: a code host with neither has nothing to bill.)
-        let host = |rows: Value| { let mut f = json!({ "id": "acme", "name": "Acme", "type": "code-host", "website": "https://acme.example", "sources": service()["sources"] }); f.as_object_mut().unwrap().extend(rows.as_object().unwrap().clone()); said(&f) };
+        let host = |rows: Value| { let mut f = json!({ "id": "acme", "name": "Acme", "type": "code-host", "website": "https://acme.example", "sources": service()["sources"], "plans": service()["plans"] }); f.as_object_mut().unwrap().extend(rows.as_object().unwrap().clone()); said(&f) };
         assert_eq!(host(json!({})), "");
-        assert!(host(json!({ "prices": service()["prices"] })).contains("a billing row for all its meters"), "{}", host(json!({ "prices": service()["prices"] })));
+        let priced = host(json!({ "prices": [service()["prices"][1]] }));
+        assert!(priced.contains("a billing row for all its meters"), "{priced}");
         // Built apart from the providers SuperCI uses: in COMING alone, with its logo.
         let all = vec![(serde_json::from_value::<File>(soon(json!({ "control_plane": "A function." }))).unwrap(), Some("logo.svg".to_string()))];
         let rust = rust(&all, &Currencies { schema: None, currencies: BTreeMap::new() });
