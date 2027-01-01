@@ -127,7 +127,7 @@ fn an_address_goes_to_the_stand_in_by_its_service() {
         "https://ec2.eu-central-1.amazonaws.com/", "https://eu-central-1.signin.aws.amazon.com/v1/token", "https://results.blob.core.windows.net/log", "https://api.github.com/user", "https://api.acme.ghe.com/user",
         "https://github.com/login/oauth/access_token", "https://gitlab.com/oauth/token", "https://api.cloudflare.com/client/v4/accounts", "https://dash.cloudflare.com/oauth2/token", "https://registry.cloudflare.com/v2/",
         "https://ghcr.io/v2/", "https://superci.acme.workers.dev/health", "https://acme--superci.modal.run/", "https://app.daytona.io/api", "https://proxy.app.daytona.io/toolbox", "https://49983-a.e2b.app/files",
-        "https://api.freestyle.sh/v1/vms", "https://api.blaxel.ai/v0/sandboxes", "https://sbx-a.bl.run/process", "https://avatars.githubusercontent.com/u/1", "https://secure.gravatar.com/avatar/1",
+        "https://api.freestyle.sh/v1/vms", "https://api.blaxel.ai/v0/sandboxes", "https://sbx-a.bl.run/process", "https://api.microsandbox.dev/v1/sandboxes", "https://avatars.githubusercontent.com/u/1", "https://secure.gravatar.com/avatar/1",
     ] { assert_eq!(at(url), url.replace("https://", "http://127.0.0.1:4000/"), "{url}") }
     for url in ["https://github.com/acme/app", "https://amazonaws.com.example/", "https://example.com/api.github.com/", "http://api.github.com/user", "https://"] { assert_eq!(at(url), url) }
 }
@@ -265,7 +265,7 @@ fn secrets_named_tokens_timed_and_artifacts_numbered_hold() {
 #[test]
 fn a_clouds_address_is_its_stand_ins_and_any_other_is_left() {
     let at = |url: &str| superci_core::io::stand_in_at(url, "http://127.0.0.1:9/");
-    for host in ["app.daytona.io/api/sandbox", "proxy.app.daytona.io/toolbox/sb-1/process/execute", "api.e2b.app/v2/sandboxes", "49983-i1.e2b.app/process.Process/Start", "api.freestyle.sh/v5/vms", "api.blaxel.ai/v0/sandboxes", "sbx-a-1.us-pdx-1.bl.run/process"] {
+    for host in ["app.daytona.io/api/sandbox", "proxy.app.daytona.io/toolbox/sb-1/process/execute", "api.e2b.app/v2/sandboxes", "49983-i1.e2b.app/process.Process/Start", "api.freestyle.sh/v5/vms", "api.blaxel.ai/v0/sandboxes", "sbx-a-1.us-pdx-1.bl.run/process", "api.microsandbox.dev/v1/sandboxes"] {
         assert_eq!(at(&format!("https://{host}")), format!("http://127.0.0.1:9/{host}"));
     }
     for url in ["https://daytona.io/", "https://notapp.daytona.io/", "http://app.daytona.io/"] { assert_eq!(at(url), url) }

@@ -1,0 +1,191 @@
+{
+  "$schema": "../schema.json",
+  "id": "microsandbox",
+  "name": "Microsandbox",
+  "type": "cloud",
+  "website": "https://microsandbox.dev",
+  "sources": {
+    "pricing": {
+      "url": "https://microsandbox.dev/pricing",
+      "read_on": "2027-01-01",
+      "quote": "$10 one-time credit … 3 running sandboxes … up to 2 vcpu / 1 gib RAM … up to 32 gib root disk … ephemeral · 1-hour sessions … 1,000 running sandboxes … up to 16 vcpu / 16 gib RAM … up to 64 gib root disk … 10,000 running sandboxes … up to 32 vcpu / 32 gib RAM"
+    },
+    "docs-pricing": {
+      "url": "https://docs.microsandbox.dev/cloud/pricing.md",
+      "read_on": "2027-01-01",
+      "quote": "Builds, tests, and other sustained CPU work … one-time **\\$10 usage credit** that expires after 14 days … Builder costs **\\$20/month**, including **\\$20 of usage credit**. Teams costs **\\$200/month**, including **\\$200 of usage credit**"
+    }
+  },
+  "plans": [
+    {
+      "id": "free",
+      "name": "Free trial",
+      "from": "2027-01-01",
+      "source": "pricing",
+      "notes": "A machine of 1 GiB of memory at most: too small for a job of the usual size (4 GiB). Outbound internet may ask for a payment method first."
+    },
+    {
+      "id": "builder",
+      "name": "Builder",
+      "default": true,
+      "from": "2027-01-01",
+      "source": "pricing"
+    },
+    {
+      "id": "teams",
+      "name": "Teams",
+      "from": "2027-01-01",
+      "source": "pricing"
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "20",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "builder"
+      },
+      "from": "2027-01-01",
+      "source": "pricing"
+    },
+    {
+      "fee": "plan",
+      "amount": "200",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "teams"
+      },
+      "from": "2027-01-01",
+      "source": "pricing"
+    }
+  ],
+  "prices": [
+    {
+      "meter": "cpu",
+      "per": "hour",
+      "amount": "0.007",
+      "from": "2027-01-01",
+      "source": "docs-pricing",
+      "notes": "Shared, what SuperCI asks for: CPU shared with other sandboxes."
+    },
+    {
+      "meter": "memory_gib",
+      "per": "hour",
+      "amount": "0.000375",
+      "from": "2027-01-01",
+      "source": "docs-pricing"
+    },
+    {
+      "meter": "disk_gb",
+      "per": "hour",
+      "amount": "0.0000625",
+      "from": "2027-01-01",
+      "source": "docs-pricing",
+      "notes": "Per GiB, while the machine is there."
+    },
+    {
+      "where": {
+        "class": "performance"
+      },
+      "meter": "cpu",
+      "per": "hour",
+      "amount": "0.048",
+      "from": "2027-01-01",
+      "source": "docs-pricing",
+      "notes": "Performance: CPU of its own."
+    },
+    {
+      "where": {
+        "class": "performance"
+      },
+      "meter": "memory_gib",
+      "per": "hour",
+      "amount": "0.003",
+      "from": "2027-01-01",
+      "source": "docs-pricing"
+    },
+    {
+      "where": {
+        "class": "performance"
+      },
+      "meter": "disk_gb",
+      "per": "hour",
+      "amount": "0.0000625",
+      "from": "2027-01-01",
+      "source": "docs-pricing",
+      "notes": "Per GiB."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "basis": "stated",
+      "from": "2027-01-01",
+      "source": "pricing",
+      "notes": "Billed per second."
+    }
+  ],
+  "free": [
+    {
+      "kind": "plan_credit",
+      "credit_usd_by_plan": {
+        "builder": "20",
+        "teams": "200"
+      },
+      "resets": "billing-cycle",
+      "per": "organization",
+      "from": "2027-01-01",
+      "source": "docs-pricing",
+      "notes": "Each paid plan's fee comes back as usage credit; what is left of it does not roll over."
+    },
+    {
+      "kind": "credit",
+      "credit_usd": "10",
+      "resets": "never",
+      "per": "organization",
+      "valid_days": 14,
+      "where": {
+        "plan": "free"
+      },
+      "from": "2027-01-01",
+      "source": "docs-pricing",
+      "notes": "Once."
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 60,
+      "concurrent_jobs": 3,
+      "largest_cpus": 2,
+      "largest_memory_gib": 1,
+      "where": {
+        "plan": "free"
+      },
+      "from": "2027-01-01",
+      "source": "pricing"
+    },
+    {
+      "concurrent_jobs": 1000,
+      "largest_cpus": 16,
+      "largest_memory_gib": 16,
+      "where": {
+        "plan": "builder"
+      },
+      "from": "2027-01-01",
+      "source": "pricing"
+    },
+    {
+      "concurrent_jobs": 10000,
+      "largest_cpus": 32,
+      "largest_memory_gib": 32,
+      "where": {
+        "plan": "teams"
+      },
+      "from": "2027-01-01",
+      "source": "pricing"
+    }
+  ]
+}

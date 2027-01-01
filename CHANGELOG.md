@@ -2,6 +2,10 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## Unreleased
+
+- **Jobs can run on [Microsandbox](https://microsandbox.dev)**, a microVM for each, with an API key of yours as at Daytona, E2B, Freestyle and Blaxel: on its page under Providers, or `superci runners create microsandbox`. The usual machine (2 CPUs, 4 GB of memory) costs less than two cents an hour there, paid by the second. It needs Microsandbox's Builder plan ($20 a month, all of it usage credit): a free trial's sandboxes have 1 GB of memory, too little for a job. Asked for by [@toksdotdev](https://github.com/toksdotdev) in [#334](https://github.com/supercorp-ai/superci/issues/334).
+
 ## 0.36.0 — 2027-01-01
 
 Dead AWS machines are replaced in two minutes, and jobs missed in an outage start

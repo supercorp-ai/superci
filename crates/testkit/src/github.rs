@@ -78,7 +78,7 @@ struct Hub {
 }
 
 #[derive(Clone, Default)]
-pub struct GitHub { hub: Arc<Mutex<Hub>>, /** Whoever has an account there. */ pub people: Arc<Mutex<crate::people::People>>, pub asked: Arc<Mutex<Vec<String>>>, pub unanswered: Arc<Mutex<Vec<String>>>, /** gitlab.com, beside it. */ pub gitlab: crate::GitLab, /** Daytona, E2B, Freestyle and Blaxel, too. */ pub sandboxes: crate::sandboxes::Sandboxes,
+pub struct GitHub { hub: Arc<Mutex<Hub>>, /** Whoever has an account there. */ pub people: Arc<Mutex<crate::people::People>>, pub asked: Arc<Mutex<Vec<String>>>, pub unanswered: Arc<Mutex<Vec<String>>>, /** gitlab.com, beside it. */ pub gitlab: crate::GitLab, /** Daytona, E2B, Freestyle, Blaxel and Microsandbox, too. */ pub sandboxes: crate::sandboxes::Sandboxes,
     /** AWS's stand-in, for what a control plane asks of AWS (but S3, kept here). */ pub aws: Arc<Mutex<Option<crate::Aws>>>,
     /** What happens as a call is made (`during`): another request's doing meanwhile. */ pub during: Arc<Mutex<Vec<(String, String, Arc<dyn Fn() + Send + Sync>)>>> }
 

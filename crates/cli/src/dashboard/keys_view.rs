@@ -1,8 +1,8 @@
-//! Providers reached with an API key of theirs (Daytona, E2B, Freestyle, Blaxel): connecting one, a new key for one, and what
+//! Providers reached with an API key of theirs (Daytona, E2B, Freestyle, Blaxel, Microsandbox): connecting one, a new key for one, and what
 //! its page says. The key goes from the form to the control plane's secrets, once the provider has taken it, and is
 //! never shown again.
 use super::*;
-use superci_core::sandboxes::{e2b_template_ready, e2b_templates, DAYTONA_API};
+use superci_core::sandboxes::{e2b_template_ready, e2b_templates, microsandbox_too_small, DAYTONA_API};
 
 /// Where a provider makes its keys, and what to pick there.
 fn makes_keys(s: Sandboxes) -> (&'static str, &'static str) {
@@ -10,6 +10,7 @@ fn makes_keys(s: Sandboxes) -> (&'static str, &'static str) {
         Sandboxes::Daytona => ("https://app.daytona.io/dashboard/keys", " It needs two permissions: write:sandboxes and delete:sandboxes."),
         Sandboxes::E2b => ("https://console.e2b.dev/?tab=keys", ""),
         Sandboxes::Blaxel => ("https://app.blaxel.ai/profile/security", " Make a personal API key: a workspace's may be refused inside its sandboxes."),
+        Sandboxes::Microsandbox => ("https://dashboard.microsandbox.dev/api-keys", " Its organization needs the Builder plan: a free trial's sandboxes have 1 GB of memory, and a job takes 4."),
         _ => ("https://dash.freestyle.sh", ""),
     }
 }
@@ -17,9 +18,9 @@ fn makes_keys(s: Sandboxes) -> (&'static str, &'static str) {
 /// It in a line, as its rows say it.
 pub(super) fn machines_said(s: Sandboxes) -> String { format!("With your API key · up to {} CPU · Linux", s.capacity_on(None).max_cpu) }
 
-/// Why this control plane takes no provider's key, with its one step; None: it does.
-pub(super) fn keys_refused(v: &PlaneView) -> Option<(&'static str, &'static str, &'static str)> {
-    (!v.takes_keys()).then_some(("Update the control plane first", "Keeping a provider's API key needs a newer control plane.", r#"<a class="button primary sm" href="/?p=planes">Control plane</a>"#))
+/// Why this control plane does not take this provider's key, with its one step; None: it does.
+pub(super) fn key_refused(v: &PlaneView, s: Sandboxes) -> Option<(&'static str, &'static str, &'static str)> {
+    (!v.takes_key_of(s)).then_some(("Update the control plane first", "Keeping this provider's API key needs a newer control plane.", r#"<a class="button primary sm" href="/?p=planes">Control plane</a>"#))
 }
 
 /// Who else can read a key kept in this control plane, where its cloud has no place for secrets alone: a Modal one's
@@ -42,12 +43,12 @@ fn key_form(plane: &Plane, s: Sandboxes, again: bool, at_api: Option<&str>) -> S
 
 /// The page of a provider not connected yet: what it is, and its key.
 pub(super) fn connect_page(v: &PlaneView, s: Sandboxes, back: &str) -> String {
-    let body = match keys_refused(v) {
+    let body = match key_refused(v, s) {
         Some((title, why, step)) => format!(r#"<div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("lock"), title, why, step)),
         None => format!(r#"<section class="prov-acct"><div class="set-rows">{}</div></section>"#, key_form(&v.plane, s, false, None)),
     };
     format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar prov-bar">{}<h1 class="page-title">{}</h1></div><p class="note" style="margin-bottom:22px">A fresh sandbox for every job, up to {} CPU and {} GB{}. Ubuntu 24.04, with fewer tools on it than GitHub's runners have.{}</p>{body}"#,
-        logo(s.word(), 28), esc(s.name()), s.capacity_on(None).max_cpu, s.capacity_on(None).max_ram_gb, match s { Sandboxes::Freestyle => " (32 and 64 on its Pro plan)", Sandboxes::Blaxel => " (4 and 8 from its Tier 1)", _ => "" },
+        logo(s.word(), 28), esc(s.name()), s.capacity_on(None).max_cpu, s.capacity_on(None).max_ram_gb, match s { Sandboxes::Freestyle => " (32 and 64 on its Pro plan)", Sandboxes::Blaxel => " (4 and 8 from its Tier 1)", Sandboxes::Microsandbox => " (32 and 32 on its Teams plan)", _ => "" },
         // (Its docs, 2026-12-24, and tried: package registries, GitHub and the like, and little else.)
         if s == Sandboxes::Daytona { r#" Below its Tier 3, a job there reaches only <a href="https://www.daytona.io/docs/en/network-limits" target="_blank" rel="noopener">the sites Daytona allows</a>."# } else { "" })
 }
@@ -76,12 +77,19 @@ impl Dashboard {
         let key = key.trim();
         let v = view::plane_view(&plane, Some(&self.status_key));
         if v.status.is_none() { return Ok(message(503, "The control plane did not answer yet", "It is starting with a new setting. Try again in a few seconds.")) }
-        if let Some((title, why, _)) = keys_refused(&v) { return Ok(message(409, title, why)) }
+        if let Some((title, why, _)) = key_refused(&v, s) { return Ok(message(409, title, why)) }
         if key.is_empty() || key.len() > 500 || !key.bytes().all(|b| b.is_ascii_graphic()) { return Ok(message(400, "That is not an API key", &format!("Copy it again from {}.", s.name()))) }
         let Some(kept) = s.kept(key, address) else { return Ok(message(400, "That is not an API address", &format!("Copy it again from {}: it starts with https://.", s.name()))) };
         let key = kept.as_str();
         // (Its machines listed with it: whether it takes the key.)
         if let Err(e) = futures::executor::block_on(s.machines(&aws::Blocking::new(), key)) { return Ok(message(400, &format!("{} did not accept the key", s.name()), &esc(&e))) }
+        if s == Sandboxes::Microsandbox {
+            match futures::executor::block_on(microsandbox_too_small(&aws::Blocking::new(), key)) {
+                Ok(None) => {}
+                Ok(Some(why)) => return Ok(message(400, "This account's sandboxes are too small for jobs", &format!("{why}. The key is not kept."))),
+                Err(e) => return Ok(message(400, "Microsandbox did not say what this account may run", &format!("{}. The key is not kept.", esc(e.trim_end_matches('.'))))),
+            }
+        }
         if s == Sandboxes::E2b { if let Err(e) = e2b_templates_made(key) { return Ok(message(400, "E2B took the key, but did not make SuperCI's templates", &format!("{}. The key is not kept.", esc(e.trim_end_matches('.'))))) } }
         self.put_secret(&plane, &s.secret(), key)?;
         let w = word.to_string();

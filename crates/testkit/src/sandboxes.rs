@@ -1,6 +1,6 @@
-//! Daytona, E2B, Freestyle and Blaxel as the control plane and the dashboard find them: machines made, listed and deleted with
+//! Daytona, E2B, Freestyle, Blaxel and Microsandbox as the control plane and the dashboard find them: machines made, listed and deleted with
 //! a key, a command run in one, and E2B's template. The answers' shapes are each provider's own API description's (read
-//! 2026-12-22; Blaxel's from a real account, 2026-12-23).
+//! 2026-12-22, Microsandbox's 2027-01-01; Blaxel's from a real account, 2026-12-23).
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -20,6 +20,8 @@ struct Kept {
     broken: bool,
     /// The machines Freestyle keeps to start others from, by name.
     snapshots: Vec<String>,
+    /// Microsandbox says its account is a free trial's: 1 GiB of memory a sandbox.
+    trial: bool,
     failing: Vec<(String, String, u16)>,
 }
 
@@ -39,6 +41,9 @@ impl Sandboxes {
     /// E2B says it could not make its template.
     pub fn template_fails(&self) { self.kept.lock().unwrap().broken = true }
 
+    /// Microsandbox's account is a free trial's from now on, or is not.
+    pub fn on_trial(&self, trial: bool) { self.kept.lock().unwrap().trial = trial }
+
     /// A call (its method, and a part of its address) answered with this status from now on; `fail_none` clears them.
     pub fn fail(&self, method: &str, part: &str, status: u16) { self.kept.lock().unwrap().failing.push((method.into(), part.into(), status)) }
 
@@ -51,6 +56,7 @@ impl Sandboxes {
             "app.daytona.io" | "proxy.app.daytona.io" => "daytona",
             "api.freestyle.sh" => "freestyle",
             "api.blaxel.ai" => "blaxel",
+            "api.microsandbox.dev" => "microsandbox",
             h if h.ends_with(".bl.run") => "blaxel",
             h if h.ends_with(".e2b.app") => "e2b",
             _ => return None,
@@ -71,6 +77,7 @@ impl Sandboxes {
         let id = path.rsplit('/').next().unwrap_or_default().to_string();
         let asks: Value = serde_json::from_slice(&r.body).unwrap_or_default();
         match r.method.as_str() {
+            "GET" if path == "/v1/quotas" => ok(200, json!({ "max_vcpus_per_sandbox": if kept.trial { 2 } else { 16 }, "max_memory_mib_per_sandbox": if kept.trial { 1024 } else { 16384 }, "max_concurrent_running": if kept.trial { 3 } else { 1000 } })),
             "GET" if path.ends_with("/status") => {
                 if kept.broken { return ok(200, json!({ "status": "error", "reason": { "message": "no room" } })) }
                 let ready = kept.building == 0;
@@ -85,6 +92,10 @@ impl Sandboxes {
             "POST" if path.starts_with("/v2/templates/") => ok(202, json!({})),
             "POST" if path.ends_with("/process/execute") => ok(200, json!({ "exitCode": 0, "result": "" })),
             "POST" if host.ends_with(".bl.run") => ok(200, json!({ "status": "completed", "exitCode": 0, "stdout": "", "stderr": "" })),
+            "POST" if word == "microsandbox" && path.ends_with("/exec") => ok(200, json!({ "exit_code": 0, "stdout": "", "stderr": "", "timed_out": false })),
+            // (Made and started in one call, from an image, with a name no other has.)
+            "POST" if word == "microsandbox" && (url.query() != Some("start=true") || !asks["spec"]["reference"].is_string()) => ok(400, json!({ "error": { "code": "invalid_request", "message": "not a sandbox to start" } })),
+            "POST" if word == "microsandbox" && kept.machines.values().any(|(w, n)| *w == word && asks["spec"]["name"] == n.as_str()) => ok(409, json!({ "error": { "code": "sandbox_name_taken", "message": "a sandbox of this name exists" } })),
             "POST" if path.ends_with("/exec-await") => ok(200, json!({ "statusCode": 0, "stdout": "", "stderr": "" })),
             // (Started from its own images or one kept there; a name is one's alone.)
             "POST" if path == "/v5/vms" && !asks["snapshotId"].as_str().is_some_and(|s| s.starts_with("freestyle/") || kept.snapshots.iter().any(|k| k == s)) => ok(400, json!({ "message": "snapshot does not exist" })),
@@ -95,12 +106,12 @@ impl Sandboxes {
                 ok(200, json!({ "snapshotId": "sh-1", "snapshot": {} }))
             }
             "POST" => {
-                let name = asks["labels"]["superci"].as_str().or(asks["metadata"]["superci"].as_str()).or(asks["metadata"]["labels"]["superci"].as_str()).unwrap_or_default().to_string();
+                let name = asks["labels"]["superci"].as_str().or(asks["metadata"]["superci"].as_str()).or(asks["metadata"]["labels"]["superci"].as_str()).or(asks["spec"]["labels"]["superci"].as_str()).unwrap_or_default().to_string();
                 kept.next += 1;
                 // (Blaxel's id is the name it is given.)
                 let id = if word == "blaxel" { name.clone() } else { format!("{word}{}", kept.next) };
                 kept.machines.insert(id.clone(), (word, name));
-                ok(200, match word { "e2b" => json!({ "sandboxID": id, "domain": "e2b.app", "envdAccessToken": "in-it" }), "daytona" => json!({ "id": id, "state": "started", "toolboxProxyUrl": "https://proxy.app.daytona.io/toolbox" }), "blaxel" => json!({ "metadata": { "name": id, "url": format!("https://sbx-{id}.us-pdx-1.bl.run") }, "status": "DEPLOYED", "state": "STANDBY" }), _ => json!({ "id": id, "state": "running" }) })
+                ok(200, match word { "e2b" => json!({ "sandboxID": id, "domain": "e2b.app", "envdAccessToken": "in-it" }), "daytona" => json!({ "id": id, "state": "started", "toolboxProxyUrl": "https://proxy.app.daytona.io/toolbox" }), "blaxel" => json!({ "metadata": { "name": id, "url": format!("https://sbx-{id}.us-pdx-1.bl.run") }, "status": "DEPLOYED", "state": "STANDBY" }), "microsandbox" => json!({ "id": id, "name": asks["spec"]["name"], "status": "running", "spec": null }), _ => json!({ "id": id, "state": "running" }) })
             }
             "DELETE" => { kept.machines.remove(&id); ok(200, json!({})) }
             _ => {
@@ -108,9 +119,10 @@ impl Sandboxes {
                     "daytona" => json!({ "id": id, "state": "started", "labels": { "superci": name } }),
                     "e2b" => json!({ "sandboxID": id, "metadata": { "superci": name } }),
                     "blaxel" => json!({ "metadata": { "name": id, "labels": { "superci": name } }, "status": "DEPLOYED" }),
+                    "microsandbox" => json!({ "id": id, "name": name, "status": "running", "spec": { "labels": { "superci": name } } }),
                     _ => json!({ "id": id, "metadata": { "superci": name } }),
                 }).collect();
-                ok(200, match word { "daytona" => json!({ "items": rows }), "e2b" | "blaxel" => json!(rows), _ => json!({ "vms": rows }) })
+                ok(200, match word { "daytona" => json!({ "items": rows }), "e2b" | "blaxel" => json!(rows), "microsandbox" => json!({ "data": rows, "has_more": false, "next_cursor": null }), _ => json!({ "vms": rows }) })
             }
         }
     }
@@ -144,6 +156,21 @@ mod tests {
         assert_eq!([ask("", json!({})), ask("", kept.clone()), ask("", own)], [400, 400, 200]);
         assert_eq!([ask("/freestyle1/snapshot", json!({ "slug": "superci-ubuntu" })), ask("/freestyle1/snapshot", json!({ "slug": "superci-ubuntu" })), ask("", kept)], [200, 409, 200]);
         assert_eq!(boxes.machines("freestyle").len(), 2);
+    }
+
+    /// A sandbox of Microsandbox's is made and started in one call, from an image, and its name is its own; what its account
+    /// may run is said by its plan.
+    #[test]
+    fn microsandbox_starts_from_an_image_under_a_name_of_its_own() {
+        let boxes = Sandboxes::default();
+        let ask = |method: &str, path: &str, asks: Value| { let a = boxes.answer(&Request::new(method, &format!("https://api.microsandbox.dev/v1{path}")).with_header("authorization", &format!("Bearer {KEY}")).with_body(asks.to_string().into_bytes())).unwrap(); (a.status, serde_json::from_slice::<Value>(&a.body).unwrap()) };
+        let spec = json!({ "spec": { "reference": "ghcr.io/acme/ci", "name": "n1", "labels": { "superci": "n1" } } });
+        assert_eq!([ask("POST", "/sandboxes", spec.clone()).0, ask("POST", "/sandboxes?start=true", json!({ "spec": {} })).0, ask("POST", "/sandboxes?start=true", spec.clone()).0, ask("POST", "/sandboxes?start=true", spec).0], [400, 400, 200, 409]);
+        assert_eq!((boxes.machines("microsandbox").len(), ask("GET", "/sandboxes", json!({})).1["data"][0]["spec"]["labels"]["superci"].as_str()), (1, Some("n1")));
+        let most = || ask("GET", "/quotas", json!({})).1["max_memory_mib_per_sandbox"].as_u64();
+        assert_eq!(most(), Some(16384));
+        boxes.on_trial(true);
+        assert_eq!(most(), Some(1024));
     }
 
     /// A template built is no machine; a machine's id is the provider's own, or, at Blaxel alone, the name it is given.
