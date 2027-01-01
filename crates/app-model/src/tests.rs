@@ -1007,7 +1007,6 @@ fn quitting_with_jobs_running_asks_then_waits_for_them_or_stops_them() {
     assert!(asked(&dir).ends_with("service delete\n"));
 }
 
-#[cfg(unix)]
 /// What a person pastes for a control plane's address, however it was copied (issue 344); and which CI a join ended in,
 /// by what this computer is called there, when its own address is another than what was pasted.
 #[test]
@@ -1020,6 +1019,7 @@ fn an_address_is_taken_as_it_was_copied_and_the_ci_joined_is_known_by_this_compu
     assert_eq!([title("https://ci.acme.dev/b/?p=planes", "h1"), title("https://ci.acme.dev/ci/a/", ""), title("https://ci.acme.dev/b", "")], [Some("B".into()), Some("A".into()), None]);
 }
 
+#[cfg(unix)]
 #[test]
 fn pairing_says_its_code_until_approved_then_serves_or_says_why_not() {
     use serde_json::json;
