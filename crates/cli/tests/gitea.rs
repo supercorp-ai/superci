@@ -86,7 +86,7 @@ fn a_gitea_job_gets_a_computer_and_a_runner_of_its_own_and_ends_as_gitea_says() 
     // Its log, and its page at Gitea, whose number for a run is not the run's id.
     let home = common::home(&served);
     let (code, said) = common::json(&home, &["jobs", "retrieve", &id.to_string()]);
-    assert!(code == 0 && said.to_string().contains("all good") && said.to_string().contains(&format!("https://gitea.com/acme/app/actions/runs/1/jobs/{id}")), "{said}");
+    assert!(code == 0 && said.to_string().contains("all good") && said.to_string().contains(&format!("{}/jobs/{id}", j["web"].as_str().unwrap())), "{said}");
     let (_child, link) = common::dashboard(&home);
     let page = common::part(&link, &format!("/?p=job&id={id}&gl=gt--0&fragment=1")).1;
     assert!(page.contains("Gitea job") && page.contains(&format!("/job/view?id={id}&amp;gl=gt--0")), "{page}");
@@ -227,7 +227,7 @@ fn two_jobs_that_swap_runners_each_end_as_their_own() {
 /// runs by its API, left waiting, with that said too.
 #[test]
 fn a_job_nothing_can_run_has_its_run_cancelled_once_the_others_of_it_are_over() {
-    let (served, _) = with_computer(|_| {});
+    let (served, key) = with_computer(|_| {});
     let run = served.gitea.run("push", "ci.yml@refs/heads/main");
     let (good, event) = served.gitea.queue_in(run, "tests", &["superci"], served.now_ms());
     assert_eq!(served.gitea_webhook(event), 200);
@@ -235,7 +235,10 @@ fn a_job_nothing_can_run_has_its_run_cancelled_once_the_others_of_it_are_over() 
     assert_eq!(served.gitea_webhook(event), 200);
     let j = record(&served, &mac.to_string());
     assert!(j["state"] == "failed" && j["error"].as_str().unwrap().contains("Gitea jobs run in Docker on Linux machines for now, not on macos machines") && j["fail_pending"].is_string() && served.gitea.job(good)["status"] == "queued", "{j}");
+    hello(&served, &key, &[]);
+    let name = record(&served, &good.to_string())["runner"].as_str().unwrap().to_string();
     served.later(61_000);
+    hello(&served, &key, &[&name]);
     served.upkeep();
     assert_eq!(served.gitea.job(mac)["status"], "queued", "its other job has not ended");
     let runner = record(&served, &good.to_string())["runner_id"].as_u64().unwrap();
@@ -281,6 +284,7 @@ fn what_gitea_did_not_tell_is_asked_for() {
     let (served, key) = with_computer(|_| {});
     let (id, _) = served.gitea.queue("tests", &["superci"], served.now_ms());
     served.later(200_000);
+    hello(&served, &key, &[]);
     served.upkeep();
     let j = record(&served, &id.to_string());
     assert_eq!(j["state"], "launched", "{j}");
