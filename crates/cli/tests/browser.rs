@@ -12842,6 +12842,19 @@ mod github_in_browser {
         let (done, said) = run("labels ignore superci");
         assert!(!done && said.contains("Update the control plane first"), "{said}");
         served.answer_as("", &[]);
+        // (One whose store is down while it is asked: said, and the label is as it was.)
+        let down = superci_testkit::front_refusing(&served.url, |_, target| target.starts_with("/labels/ignore").then(|| (500, br#"{"error":"the store is down"}"#.to_vec())));
+        let file = home.join("workspaces/default/sign-ins.json");
+        let reached_at = |url: &str| {
+            *served.aws.plane_url.lock().unwrap() = url.to_string();
+            let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            kept["plane"]["Aws"]["url"] = url.into();
+            std::fs::write(&file, kept.to_string()).unwrap();
+        };
+        reached_at(&down);
+        let (done, said) = run("labels ignore superci");
+        assert!(!done && said.contains("the control plane answered 500") && said.contains("the store is down"), "{said}");
+        reached_at(&served.url);
         if let Some(mut b) = Browser::open(1300, 900) {
             let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
             b.goto(&link);
