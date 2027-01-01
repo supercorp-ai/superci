@@ -882,17 +882,41 @@ fn a_machine_at_aws_that_is_gone_before_its_job_began_is_replaced_once_aws_says_
         let j = job(&store, 7);
         assert_eq!((asked("RunInstances").len(), j["retries"].as_u64().unwrap_or(0), j["state"].as_str()), if replaced { (2, 1, Some("launched")) } else { (1, 0, Some("launched")) }, "{says:?}: {j}");
         assert_eq!(asked("DescribeInstances").len(), 1, "{says:?}");
-        // (Its runner is taken back from GitHub, and why it was replaced stays in the job's record.)
-        if replaced {
-            assert!(clouds.0.calls.borrow().iter().any(|c| c.0 == "DELETE" && c.1.contains("/actions/runners/")), "{says:?}");
-            assert!(j.to_string().contains(why), "{says:?}: {j}");
-        }
+        // (Its runner is taken back from GitHub.)
+        assert_eq!(clouds.0.calls.borrow().iter().any(|c| c.0 == "DELETE" && c.1.contains("/actions/runners/")), replaced, "{says:?}");
+        // What became of it stays in the job's record, for its page: from when to when it was the job's, and why not longer.
+        assert_eq!(j["earlier"], if replaced { serde_json::json!([{ "from_ms": 1_790_000_000_000u64, "to_ms": 1_790_000_120_000u64, "why": format!("its machine at AWS was gone before it began the job (AWS says: {why})") }]) } else { serde_json::Value::Null }, "{says:?}");
         // One that is not gone has its 8 minutes, as ever.
         clock.0.set(clock.0.get() + 7 * 60_000);
         if !replaced {
             block_on(plane.alarm()).unwrap();
             assert_eq!((asked("RunInstances").len(), job(&store, 7)["retries"].as_u64()), (2, Some(1)), "{says:?}: {}", job(&store, 7));
         }
+    }
+}
+
+/// (#347) Machines that are gone each time: the job is tried for some ten minutes, on six of them, then fails with what AWS
+/// says of the last. However many jobs wait so, AWS is asked once a minute for all of them.
+#[test]
+fn a_job_whose_machines_at_aws_are_gone_each_time_fails_with_what_aws_says() {
+    const GONE: &str = include_str!("fixtures/aws/machine-gone.xml");
+    let clouds = With(FakeClouds::default(), |_: &Request, body: &str| body.contains("Action=DescribeInstances").then(|| Response::new(200, "text/xml", GONE)));
+    let (store, wakes, cache, clock) = (Mem::default(), Wakes::default(), Cache::default(), MovingClock(std::cell::Cell::new(1_790_000_000_000)));
+    let mut config = Config::new(PLANE_ID.into());
+    odd_plane(&mut config);
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    for id in [7, 8] { block_on(plane.handle(job_event("queued", id, "acme/app", None))); }
+    let asked = |action: &str| clouds.0.calls.borrow().iter().filter(|c| c.2.contains(&format!("Action={action}"))).count();
+    for n in 1..=6 {
+        assert_eq!((asked("RunInstances"), asked("DescribeInstances"), job(&store, 7)["state"].as_str()), (2 * n, n - 1, Some("launched")), "{}", job(&store, 7));
+        clock.0.set(clock.0.get() + 100_000);
+        block_on(plane.alarm()).unwrap();
+    }
+    for id in [7, 8] {
+        let j = job(&store, id);
+        assert_eq!((j["state"].as_str(), j["error"].as_str(), j["earlier"].as_array().map(Vec::len)),
+            (Some("failed"), Some("its machines at AWS were gone before they began it, six times (AWS says: Client.InstanceInitiatedShutdown: Instance initiated shutdown)"), Some(5)), "{j}");
     }
 }
 
@@ -17397,6 +17421,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_job_on_e2b_has_the_time_its_accounts_plan_gives,
         a_machine_that_never_begins_its_job_is_tried_again_then_the_job_fails,
         a_machine_at_aws_that_is_gone_before_its_job_began_is_replaced_once_aws_says_so,
+        a_job_whose_machines_at_aws_are_gone_each_time_fails_with_what_aws_says,
         a_queued_carrier_keeps_its_registration_until_github_finishes_or_its_configuration_expires,
         a_machine_whose_runner_waits_while_github_keeps_its_job_queued_is_ended_and_the_job_held_then_given_one_again,
         a_job_github_holds_for_approval_waits_with_no_machine_and_gets_one_once_github_queues_it,

@@ -1112,6 +1112,13 @@ pub fn job_start(j: &serde_json::Value) -> serde_json::Value {
     let asked = asks_said(j);
     // (A wait for room under the account's spot limit first: said apart, as SuperCI's, not AWS's.)
     let asked_at = match n(&j["spot_waited_ms"]) { Some(w) if heard + w <= launched => { step("waited for room under your AWS spot limit", heard, heard + w, String::new()); heard + w } _ => heard };
+    // (Each machine it had before this one: how long it was its, and what became of it.)
+    let mut asked_at = asked_at;
+    for e in j["earlier"].as_array().into_iter().flatten() {
+        let (from, to) = (e["from_ms"].as_u64().unwrap_or_default(), e["to_ms"].as_u64().unwrap_or_default());
+        step("a machine before this one came to nothing", from, to, e["why"].as_str().unwrap_or_default().to_string());
+        asked_at = asked_at.max(to);
+    }
     step(if j["cloud"] == "aws" || j["region"].is_string() { "AWS gave a machine" } else { "its machine was asked for" }, asked_at, launched, asked.clone());
     let m = &j["machine"];
     match (n(&m["script_ms"]), m["boot_s"].as_f64()) {
@@ -15221,6 +15228,14 @@ mod rest_tests {
             let page = plain(&page);
             assert!(page.contains(&span(20_000)) && !page.contains(&span(3_620_000)), "{page}");
         }
+        // Each machine it had before the one it ran on is a step of its own, with why it came to nothing, and is no part of
+        // what AWS took to give the one it ran on.
+        let (gone, slow) = ("its machine at AWS was gone before it began the job (AWS says: Client.InstanceInitiatedShutdown: Instance initiated shutdown)", "AWS did not start its machine");
+        let again = serde_json::json!({ "cloud": "aws", "machine_id": "i-3", "at_ms": q, "launched_ms": q + 603_000, "started_ms": q + 615_000,
+            "earlier": [{ "from_ms": q + 2_000, "to_ms": q + 120_000, "why": gone }, { "from_ms": q + 121_000, "to_ms": q + 601_000, "why": slow }] });
+        let steps: Vec<(String, u64, String)> = job_start(&again)["steps"].as_array().unwrap().iter().map(|s| (s["what"].as_str().unwrap().into(), s["ms"].as_u64().unwrap(), s["more"].as_str().unwrap().into())).collect();
+        let earlier = "a machine before this one came to nothing".to_string();
+        assert_eq!(steps[..3], [(earlier.clone(), 118_000, gone.to_string()), (earlier, 480_000, slow.to_string()), ("AWS gave a machine".to_string(), 2_000, String::new())]);
         // The first choice as dear as what was got is not said as a cheaper one; a price of nothing not said at all.
         let machine = |first: f64, got: f64| { let (a, b, c) = aws_machine(&serde_json::json!({ "cloud": "aws", "machine_type": "m8a.large", "cpu": 2, "asks": [
             { "kind": "m7a.large", "zone": "us-east-1a", "spot": true, "said": "InsufficientInstanceCapacity", "usd": first },

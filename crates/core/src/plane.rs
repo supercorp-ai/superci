@@ -614,6 +614,8 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub spot_waited_ms: Option<u64>,
     /// What machines it had before this one cost (each one that never took it, stopped for a new one: `again`).
     #[serde(default, skip_serializing_if = "is_zero_f64")] pub earlier_usd: f64,
+    /// Those machines, in order: what became of each (see `unplace`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub earlier: Vec<Earlier>,
     /// Kept off spot machines, and the account's on-demand limit did not let its machine start: asked on a spot
     /// machine again, whatever kept it off them (and kept there: it waits for one rather than for that limit).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub spot_again: bool,
@@ -681,6 +683,10 @@ pub struct Ask { pub at: u64, pub kind: String, #[serde(default, skip_serializin
     #[serde(default, skip_serializing_if = "is_zero_f64")] pub usd: f64 }
 
 fn is_zero_f64(v: &f64) -> bool { *v == 0.0 }
+
+/// A machine a job had before the one it has: from when to when (ms), and why it was taken off it.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Earlier { pub from_ms: u64, pub to_ms: u64, pub why: String }
 
 /// What a machine said of its own start (see `aws::with_hello`), by its own clock: how long after its kernel started
 /// its start-up script began (seconds), when the script began, when it began reading the runner's files, when it was
@@ -3970,6 +3976,9 @@ impl<'a> ControlPlane<'a> {
             until_now.ended_ms = Some(now);
             until_now.earlier_usd = 0.0;
             j.earlier_usd += job_usd(&until_now, now);
+            // (The last twenty: a job GitHub holds for a day has a machine every quarter of an hour.)
+            j.earlier.drain(..j.earlier.len().saturating_sub(19));
+            j.earlier.push(Earlier { from_ms: j.launched_ms.unwrap_or(j.at_ms), to_ms: now, why: why.trim_end_matches("; trying again").to_string() });
             // Its rate and start go with it (the next machine sets its own): a job with none is charged what its
             // machines cost, `earlier_usd`, and nothing for its wait.
             (j.usd_per_hour, j.waiting_usd_per_hour, j.launched_ms) = (None, None, None);
