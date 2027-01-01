@@ -21,7 +21,7 @@ pub const RENEWED_DAYS: u64 = 80;
 
 /// Why one does not take this computer's key, and the way back in.
 pub fn key_over(url: &str) -> String {
-    format!("The control plane at {url} does not take this computer's key (it ended, or was taken away). On its server, `{CODE}` prints a code; then `superci join {url} --code=CODE` lets this computer in again.")
+    format!("The control plane at {url} does not take this computer's key (it ended, or was taken away). On its server, `{CODE}` prints a code, which lets this computer in again: `superci join {url} --code=CODE`.")
 }
 
 /// What it answered, as an error: its own words, where it said why.

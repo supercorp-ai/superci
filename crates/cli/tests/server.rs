@@ -121,7 +121,7 @@ fn a_server_is_looked_after_from_the_terminal() {
     let words = did(&home, &["logout"]);
     assert!(words.contains("no longer takes this machine's key") && words.contains("superci-control-plane code` on its server prints a code"), "{words}");
     assert_eq!(server.asks(&was, "GET", "/config", json!({})).0, 401);
-    assert!(refused(&home, &["secrets", "list"]).contains("not signed in"));
+    assert!(refused(&home, &["status"]).contains("not signed in"));
 }
 
 /// A CI moves between two servers with its GitHub, its providers and their keys: let go of by the one it leaves.
@@ -217,8 +217,10 @@ fn a_computers_key_there_is_renewed_before_it_ends() {
 
     // One taken away there: how this computer comes back is said, and a code does it.
     assert_eq!(one.asks(&folder(&home, "acme"), "POST", "/config", Value::Object(keys(&one).into_iter().map(|n| (n, Value::Null)).collect())).0, 200);
-    let words = refused(&home, &["secrets", "list"]);
-    assert!(words.contains("does not take this computer's key") && words.contains(&format!("superci join {} --code=CODE", one.at)), "{words}");
+    for args in [&["secrets", "list"][..], &["public_repos", "create", "acme/site"]] {
+        let words = refused(&home, args);
+        assert!(words.contains("does not take this computer's key") && words.contains(&format!("superci join {} --code=CODE", one.at)), "{args:?}: {words}");
+    }
     did(&home, &["join", &one.at, &format!("--code={}", one.code()), "--workspace=acme", "--no-browser"]);
     did(&home, &["secrets", "list"]);
 
