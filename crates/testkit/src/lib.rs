@@ -233,6 +233,14 @@ impl Served {
     /// The control plane's time now.
     pub fn now_ms(&self) -> u64 { self.clock.now_ms() }
 
+    /// At least `ms` of this month to go: where it ends sooner, the control plane's time is moved into the next one (what
+    /// a test counts over a month stays in one).
+    pub fn within_a_month(&self, ms: u64) {
+        let now = self.now_ms();
+        let next = superci_core::plane::month_start_ms(now + ms);
+        if next > now { self.later(next - now) }
+    }
+
     /// SuperCI's App for the organization `acme`, as the dashboard leaves it once made and installed (`GitHub`).
     /// Each round trip to its store takes `ms` from now on, as a store in the cloud does (a Modal control plane's some
     /// 120 ms; DynamoDB's a few).

@@ -5613,7 +5613,8 @@ fn a_job_that_free_minutes_cover_is_said_to_cost_nothing() {
     let home = signed_in(&served);
     served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"blacksmith"},{"cloud":"cloudflare"}]}"#);
     // A job that a route job sent to Blacksmith: a minute and a half there to the second (however slow this machine
-    // is), two of its minutes.
+    // is), two of its minutes, all of it this month.
+    served.within_a_month(600_000);
     let (route, queued) = served.github.queue("superci", "superci/route", served.now_ms());
     assert_eq!(served.webhook(queued), 202);
     let label = served.store.under(&format!("route:{route}"))[0].1["routes"][0]["routed"].as_str().unwrap_or_default().to_string();
@@ -13498,14 +13499,15 @@ mod github_in_browser {
 
     #[test]
     fn a_job_past_a_spend_limit_fails_saying_which_limit_and_one_under_them_starts() {
-        // $80 spent today on Cloudflare's containers (the only provider); a job queued past each limit.
+        // $80 spent just now on Cloudflare's containers (the only provider): today, and this month, on a month's first
+        // minute too; a job queued past each limit.
         let refused = |set: fn(&mut superci_core::plane::Routing)| -> serde_json::Value {
             let served = serve(move |c| { c.routing.order = vec![superci_core::plane::Pool::of("cloudflare")]; set(&mut c.routing) });
             served.connect_github();
             let now = served.now_ms();
             {
                 let mut m = served.store.0.lock().unwrap();
-                m.insert("job:999".into(), serde_json::json!({ "job_id": 999, "run_id": 1, "repo": "acme/app", "state": "done", "cloud": "cloudflare", "at_ms": now - 60_000, "started_ms": now - 50_000, "ended_ms": now - 10_000, "cost_usd": 80.0, "installation_id": 1, "seen_in_progress": true }).to_string());
+                m.insert("job:999".into(), serde_json::json!({ "job_id": 999, "run_id": 1, "repo": "acme/app", "state": "done", "cloud": "cloudflare", "at_ms": now, "started_ms": now, "ended_ms": now, "cost_usd": 80.0, "installation_id": 1, "seen_in_progress": true }).to_string());
                 m.insert(format!("day:{:06}", now / 86_400_000), serde_json::json!({ "spend": { "cloudflare": 80.0 }, "hours": [] }).to_string());
             }
             let (id, queued) = served.github.queue("test", "superci", now);
@@ -17371,9 +17373,9 @@ fn where_each_job_goes_by_the_order_its_limits_rules_and_labels_is_said_on_its_p
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
     let started: String = include_str!("../fixtures/aws/launch/on-demand.jsonl").lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
         .find(|v| v["asked"].as_str().unwrap_or_default().contains("Action=RunInstances") && v["status"] == 200).map(|v| v["answer"].as_str().unwrap_or_default().to_string()).unwrap();
-    // A month's spend on AWS before (two hours at $2 an hour), for the limits.
-    let spent = |served: &superci_testkit::Served| { let now = served.now_ms(); served.store.0.lock().unwrap().insert("job:50".into(), serde_json::json!({ "job_id": 50, "run_id": 1, "repo": "acme/app", "state": "done", "at_ms": now - 7_200_000, "ended_ms": now - 60_000,
-        "installation_id": 42, "cloud": "aws", "usd_per_hour": 2.0, "seen_in_progress": true }).to_string()); };
+    // A month's spend on AWS before ($4, this month on its first minute too), for the limits.
+    let spent = |served: &superci_testkit::Served| { let now = served.now_ms(); served.store.0.lock().unwrap().insert("job:50".into(), serde_json::json!({ "job_id": 50, "run_id": 1, "repo": "acme/app", "state": "done", "at_ms": now, "ended_ms": now,
+        "installation_id": 42, "cloud": "aws", "cost_usd": 4.0, "seen_in_progress": true }).to_string()); };
     // Each case: the routing, what was spent before, the jobs (their labels), and what each one's page says.
     type Case = (&'static str, &'static str, bool, Vec<(&'static str, &'static str)>);
     let cases: Vec<Case> = vec![

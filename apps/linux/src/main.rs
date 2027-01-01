@@ -800,7 +800,6 @@ impl App {
         each.add(&job_cores);
         each.add(&job_memory);
         each.add(&spin("Disk", "GB", s.disk_gb, 14, 1000, |s, v| s.disk_gb = v));
-        b.append(&each);
         let fit = group("How many fit at once");
         fit.set_description(Some(superci_app_model::GITHUB_SIZES));
         for (n, (title, sub)) in counts.iter().zip([("Private repositories", "2 cores · 8 GB of memory"), ("Public repositories", "4 cores · 16 GB of memory")]) {
@@ -809,7 +808,6 @@ impl App {
             fit.add(&r);
         }
         b.append(&fit);
-        b.append(&counts[2]);
         let d = draft.clone();
         make.connect_clicked(move |_| {
             let mut s = d.borrow().clone();
@@ -818,7 +816,10 @@ impl App {
             // (Each row sets its own number, and what fits is said again.)
             for (row, v) in [(&cores, s.total.cpus), (&memory, s.total.memory_gb), (&job_cores, s.cpus), (&job_memory, s.memory_gb)] { row.set_value(v as f64) }
         });
+        // (What makes room is right under what does not fit, in sight as the page opens.)
         b.append(&make);
+        b.append(&counts[2]);
+        b.append(&each);
         fits();
         b.append(&self.save_button(draft.clone()));
         let b = self.page_box(Page::Images);

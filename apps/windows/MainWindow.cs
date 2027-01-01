@@ -145,6 +145,8 @@ public sealed partial class MainWindow : Window
     void Show(string tag)
     {
         shown = tag;
+        // (What went well on the page before is not this one's.)
+        if (said.Severity == InfoBarSeverity.Success) Say("");
         // (Its item selected too, when it was not the one clicked: the page is drawn either way.)
         foreach (var i in nav.MenuItems.OfType<NavigationViewItem>())
         {
@@ -190,7 +192,7 @@ public sealed partial class MainWindow : Window
         // (A page that cannot be drawn says why in its place, and in the app's log: the app goes on.)
         try
         {
-            page.Content = Wide(shown switch
+            var drew = shown switch
             {
                 "this" => DrawThis(),
                 "recent" => DrawRecent(),
@@ -198,12 +200,14 @@ public sealed partial class MainWindow : Window
                 "images" => await DrawImages(),
                 "workspaces" => DrawWorkspaces(),
                 _ => await DrawGeneral(),
-            });
+            };
+            // (Another page was opened while this one asked for what it shows: that one stays.)
+            if (drawn == key) page.Content = Wide(drew);
         }
         catch (Exception e)
         {
-            Program.Said($"page {shown} not drawn: {e}");
-            page.Content = new TextBlock { Text = $"This page could not be drawn: {e.Message}", TextWrapping = TextWrapping.Wrap };
+            Program.Said($"page {key.Split('{')[0]} not drawn: {e}");
+            if (drawn == key) page.Content = new TextBlock { Text = $"This page could not be drawn: {e.Message}", TextWrapping = TextWrapping.Wrap };
         }
     }
 
@@ -378,7 +382,7 @@ public sealed partial class MainWindow : Window
     async Task<UIElement> DrawResources()
     {
         var a = await Native.CallAsync("settings");
-        var s = draft ?? a["settings"]!.AsObject();
+        var (s, taken) = (draft ?? a["settings"]!.AsObject(), draft is not null);
         draft = null;
         var m = a["machine"]!;
         Action changed = () => { };
@@ -396,16 +400,10 @@ public sealed partial class MainWindow : Window
             Row("Job disks", $"GB. {a.Text("job_disks")}", Box(s.Number("total_disk_gb"), 14, 16000, v => s["total_disk_gb"] = v)),
             Row("Jobs at once", "", Box(s.Number("jobs"), 1, 16, v => s["jobs"] = v)),
         ], $"This PC has {m.Number("cpus")} cores and {m.Number("memory_gb")} GB of memory."));
-        c.Children.Add(Group("Each job, at most", [
-            Row("Cores", "", Box(s.Number("cpus"), 1, m.Number("cpus"), v => s["cpus"] = v)),
-            Row("Memory", "GB", Box(s.Number("memory_gb"), 2, m.Number("memory_gb"), v => s["memory_gb"] = v)),
-            Row("Disk", "GB", Box(s.Number("disk_gb"), 14, 1000, v => s["disk_gb"] = v)),
-        ]));
         // (As the numbers above change, before they are saved.)
         TextBlock Count() => new() { FontSize = 13, FontWeight = StrongWeight };
         var (its, others, held) = (Count(), Count(), Dim(""));
         var fits = Group("How many fit at once", [Row("Private repositories", "2 cores · 8 GB of memory", its), Row("Public repositories", "4 cores · 16 GB of memory", others)], a.Text("github_sizes"));
-        fits.Children.Add(held);
         // (Whose jobs get no room by the numbers above, on a PC that has it.)
         JsonNode? room = null;
         var words = new TextBlock { TextWrapping = TextWrapping.Wrap };
@@ -418,7 +416,16 @@ public sealed partial class MainWindow : Window
             await Draw();
         };
         fits.Children.Add(make);
+        fits.Children.Add(held);
         c.Children.Add(fits);
+        c.Children.Add(Group("Each job, at most", [
+            Row("Cores", "", Box(s.Number("cpus"), 1, m.Number("cpus"), v => s["cpus"] = v)),
+            Row("Memory", "GB", Box(s.Number("memory_gb"), 2, m.Number("memory_gb"), v => s["memory_gb"] = v)),
+            Row("Disk", "GB", Box(s.Number("disk_gb"), 14, 1000, v => s["disk_gb"] = v)),
+        ]));
+        // (What makes room is in sight as the page opens, and Save once it was taken.)
+        var save = SaveButton(s);
+        void See(UIElement e) => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => { page.UpdateLayout(); e.StartBringIntoView(); });
         var asked = 0;
         async void Fits()
         {
@@ -431,10 +438,12 @@ public sealed partial class MainWindow : Window
             (room, words.Text) = (f["make"], f["make"].Text("label"));
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(make, words.Text);
             make.Visibility = room is null ? Visibility.Collapsed : Visibility.Visible;
+            if (mine == 1 && taken) See(save);
+            else if (mine == 1 && room is not null) See(make);
         }
         changed = Fits;
         Fits();
-        c.Children.Add(SaveButton(s));
+        c.Children.Add(save);
         return c;
     }
 
@@ -463,6 +472,8 @@ public sealed partial class MainWindow : Window
     {
         var b = Action("Save", async () =>
         {
+            // (What an earlier one said is not this one's.)
+            Say("");
             var a = await Native.CallAsync("save", new JsonObject { ["settings"] = s.DeepClone() });
             if (a.Text("error") is { Length: > 0 } e) Say(e);
             else if (!a.Flag("ok")) Say(a.Text("said"));
