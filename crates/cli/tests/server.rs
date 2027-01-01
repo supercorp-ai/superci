@@ -301,3 +301,30 @@ fn an_older_server_says_how_it_is_updated() {
     let it = words(&get(&link, "/?p=update&fragment=1").2);
     assert!(it.contains(&format!("It runs {older}")) && it.contains("docker compose pull && docker compose up -d"), "{it}");
 }
+
+/// A team's dashboard is another program, which may be anywhere: put up with nothing, its Admin lets it in at the server,
+/// and it has a key of its own there.
+#[test]
+fn a_teams_dashboard_is_let_in_at_a_server() {
+    let served = serve(|_| {});
+    for (id, login, name, role) in [(11, "ann", "Ann Smith", "admin"), (12, "ben", "Ben Okafor", "member")] { served.github.somebody(id, login, name, Some(role)) }
+    let (server, home) = (Server::started(&served), computer(&served));
+    let mut team = common::team(&home, "https://team.acme.dev", &[("SUPERCI_VIEWS_S", "0")]);
+    let ann = common::Visitor::of(&team);
+    let link = team.link();
+    assert_eq!(ann.post("/setup/open", &[("k", link.split("k=").nth(1).unwrap())]).to(), "/setup");
+    let form = ann.post("/setup/github", &[("org", "acme")]);
+    let install = ann.get(&served.github.makes(&form.body)).to().to_string();
+    ann.get(&served.github.installs(&install, "ann"));
+    let it = ann.get("/?p=server&fragment=1");
+    assert!(it.status == 200 && it.words().contains("superci-control-plane code"), "{} {}", it.status, it.words());
+    let r = ann.post("/plane/server", &[("at", &server.at), ("code", &server.code())]);
+    assert_eq!(r.status, 303, "{}", r.words());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let its = || server.asks(&folder(&home, "default"), "GET", "/keys", json!({})).1["people"].as_array().is_some_and(|k| k.iter().any(|k| k["kind"] == "server"));
+    while !its() { assert!(std::time::Instant::now() < until, "it made no key of its own: {:?}", team.heard()); std::thread::sleep(std::time::Duration::from_millis(100)) }
+    let it = ann.get("/?p=planes&fragment=1");
+    assert!(it.words().contains("Your server · 127.0.0.1:"), "{}", it.words());
+    let r = ann.post("/secrets/add", &[("name", "NPM_TOKEN"), ("value", "theirs")]);
+    assert!(r.status == 303 && server.names(&home, "default").iter().any(|n| n.starts_with("SECRET_NPM_TOKEN")), "{} {}", r.status, r.words());
+}
