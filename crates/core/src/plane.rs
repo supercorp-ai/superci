@@ -2199,6 +2199,8 @@ fn at_place<'a>(jobs: impl Iterator<Item = &'a Job>, place: &str) -> u32 { jobs.
 /// job to that runner, let it be deleted all the same, and gave the job out again only a minute later (about one time in
 /// ten, whichever the provider). Left there, the runner takes the job at once; with none, it is taken back after this.
 const IDLE_KEPT_MS: u64 = 20_000;
+/// How long a machine at AWS has to come up before it is asked after.
+const AWS_UP_MS: u64 = 90_000;
 
 /// How long a job has run before GitHub is asked whether it still does, and how often; and of how many at a time (see
 /// `over_untold`).
@@ -8864,6 +8866,26 @@ impl<'a> ControlPlane<'a> {
         done
     }
 
+    /// The machines at AWS that had time to come up and began no job, and have ended, as AWS says now: by their ids, each
+    /// with why. One request for all of an account's in a region. Where AWS does not answer, none of them: a machine that
+    /// never began its job is replaced after its 8 minutes either way.
+    async fn gone_at_aws(&self, plane_url: &str, kept: &[(String, Job)], now: u64) -> BTreeMap<String, String> {
+        let mut quiet: BTreeMap<(&str, Option<&str>), Vec<&str>> = BTreeMap::new();
+        for (_, j) in kept {
+            let waited = now.saturating_sub(j.launched_ms.unwrap_or(j.at_ms));
+            let asks = j.state == "launched" && !j.seen_in_progress && waited > AWS_UP_MS && self.config.records.provider_of(&j.cloud) == "aws";
+            if let Some(id) = j.machine_id.as_deref().filter(|_| asks) { quiet.entry((&j.cloud, j.region.as_deref())).or_default().push(id) }
+        }
+        let mut gone = BTreeMap::new();
+        for ((cloud, region), ids) in quiet {
+            let Ok(Some(a)) = self.aws_connection_of(cloud).await else { continue };
+            let Ok(c) = self.aws_creds(plane_url, &a).await else { continue };
+            // (As many as one filter may name.)
+            for ids in ids.chunks(200) { gone.extend(aws::ended_machines(self.http, region.unwrap_or(&a.region), &c, ids, now).await.unwrap_or_default()) }
+        }
+        gone
+    }
+
     /// The sweep: each job still cared for, looked at once (see `alarm`). What it reads of the live jobs and the spend
     /// it reads once (see `Cache::sweeping`); what another request writes meanwhile, the next sweep sees.
     async fn sweep(&self) -> Result<()> {
@@ -8914,6 +8936,8 @@ impl<'a> ControlPlane<'a> {
         // Jobs GitHub holds are asked after a few at a time, in turn (see `HELD_ASKED`).
         let (held, mut nth) = (kept.iter().filter(|(_, j)| j.state == "waiting" && j.held_by_github).count(), 0);
         let first = (now / 60_000) as usize * HELD_ASKED % held.max(1);
+        // The machines at AWS that had time to come up and began nothing, and are gone already.
+        let ended = self.gone_at_aws(&plane_url, &kept, now).await;
         // (One that cannot be looked at ends the look at the rest, but not the starts of the jobs that wait.)
         let looked: Result<()> = async {
         for (key, mut j) in kept {
@@ -9031,8 +9055,10 @@ impl<'a> ControlPlane<'a> {
             // placed again, twice at most, then the job fails with why (GitHub would otherwise keep it queued for a day).
             if j.state == "launched" && !j.seen_in_progress {
                 let age = now.saturating_sub(j.launched_ms.unwrap_or(j.at_ms));
-                let (wait, up_by) = if self.config.records.provider_of(&j.cloud) == "aws" { (8 * 60_000, 90_000) } else { (3 * 60_000, 60_000) };
-                let late = before(wait, age);
+                let (wait, up_by) = if self.config.records.provider_of(&j.cloud) == "aws" { (8 * 60_000, AWS_UP_MS) } else { (3 * 60_000, 60_000) };
+                // (One AWS says is gone is waited for no longer.)
+                let dead = j.machine_id.as_ref().and_then(|id| ended.get(id));
+                let late = before(wait, age) || dead.is_some();
                 // (Its own job took the machine kept of a cancelled one, see `IDLE_KEPT_MS`: this one is for nobody, and
                 // is asked about as soon as that long has gone by.)
                 let spare = match j.for_job { Some(t) => get_json::<Job>(self.store, &format!("job:{t}")).await?.is_some_and(|t| t.idle_since.is_some()), None => false };
@@ -9196,7 +9222,8 @@ impl<'a> ControlPlane<'a> {
                         // one whose beginning was not told yet. Its machine is left to that job, and the job it is for
                         // waits for its events, as for any runner another job took.)
                         let given = |taken: Result<bool>| match taken { Ok(false) => true, Err(_) => age < 2 * wait, Ok(true) => false };
-                        if waits_there && j.provider.is_empty() && j.for_job.is_none() && self.runner_waits(&j, &github).await {
+                        // (Nor is a runner whose machine is gone waiting, whatever GitHub still says of it.)
+                        if dead.is_none() && waits_there && j.provider.is_empty() && j.for_job.is_none() && self.runner_waits(&j, &github).await {
                             if given(self.let_go(&mut j).await) { active += 1; continue }
                             self.stop_machine(&plane_url, &j).await;
                             j.held_until_ms = Some(now + HELD_MS);
@@ -9207,10 +9234,15 @@ impl<'a> ControlPlane<'a> {
                         }
                         if given(self.let_go(&mut j).await) { active += 1; continue }
                         self.stop_machine(&plane_url, &j).await;
-                        if j.retries >= 2 {
+                        // (Three machines that did not come up took 24 minutes. Those that are gone are known in two each:
+                        // six of them, so that trouble at AWS that passes in some minutes fails no job it did not before.)
+                        if j.retries >= if dead.is_some() { 5 } else { 2 } {
                             self.withdraw_runner(&j).await;
                             j.state = "failed".into();
-                            let why = format!("{place} did not start a machine for it, three times");
+                            let why = match dead {
+                                Some(said) => format!("its machines at {place} were gone before they began it, six times ({place} says: {said})"),
+                                None => format!("{place} did not start a machine for it, three times"),
+                            };
                             j.error = Some(why.clone());
                             j.ended_ms.get_or_insert(now);
                             self.keep(&key, &j).await?;
@@ -9219,7 +9251,11 @@ impl<'a> ControlPlane<'a> {
                             if waits_there && j.for_job.is_none() { self.fail_fast(&plane_url, &mut j, &why).await }
                         } else {
                             j.retries += 1;
-                            self.again(&plane_url, &key, &mut j, &format!("{place} did not start its machine; trying again")).await?;
+                            let why = match dead {
+                                Some(said) => format!("its machine at {place} was gone before it began the job ({place} says: {said}); trying again"),
+                                None => format!("{place} did not start its machine; trying again"),
+                            };
+                            self.again(&plane_url, &key, &mut j, &why).await?;
                             if j.state == "waiting" { waiting += 1 } else { active += 1 }
                         }
                         continue;
