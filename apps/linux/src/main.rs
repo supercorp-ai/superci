@@ -757,7 +757,7 @@ impl App {
         // (How many fit, as the numbers change, before they are saved.)
         let counts: [gtk::Label; 3] = [label("", &["heading"]), label("", &["heading"]), label("", &["dim-label"])];
         // (And what makes room for the jobs that get none by the cores and memory given, on a computer that has them.)
-        let (make, words) = (button("", &["flat"]), label("", &[]));
+        let (make, words) = (button("", &[]), label("", &[]));
         words.set_wrap(true);
         make.set_child(Some(&words));
         make.set_halign(gtk::Align::Start);

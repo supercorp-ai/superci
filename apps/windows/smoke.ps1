@@ -218,7 +218,7 @@ if ($env:SUPERCI_HOST_PROGRAM) {
 Say "The dashboard's link for what a job gets here, on a PC that gives it too little"
 function Link-To($words) {
   $w = Window; if (-not $w) { return }
-  $all = [System.Windows.Automation.AutomationElement]::FromHandle($w.H).FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Hyperlink)))
+  $all = [System.Windows.Automation.AutomationElement]::FromHandle($w.H).FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)))
   foreach ($x in $all) { try { if ($x.Current.Name -like "$words*" -and -not $x.Current.IsOffscreen) { return $x } } catch { } }
 }
 $set = Join-Path $env:APPDATA "SuperCI\app.json"
@@ -232,8 +232,8 @@ Must "at how much a job gets" (Wait 15 { Shows "How many fit at once" })
 $room = "Make room for private repositories' jobs: 2 cores and 8 GB of memory"
 if ((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory -ge 8GB) {
   Must "with the way to give it enough" (Wait 6 { [bool](Link-To $room) })
-  Picture "too-little"
   Start-Sleep 1
+  Picture "too-little"
   $b = Link-To $room; if ($b) { $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
   # (Its stand-in host has no disk left for a job: that is what is said now.)
   Must "taken, only the disk is short" (Wait 6 { -not (Link-To $room) -and (Shows "12 GB is free on this disk") })

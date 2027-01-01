@@ -407,14 +407,14 @@ public sealed partial class MainWindow : Window
         // (Whose jobs get no room by the numbers above, on a PC that has it.)
         JsonNode? room = null;
         var words = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        var make = new HyperlinkButton { Content = words, Padding = new Thickness(0, 4, 0, 4), Visibility = Visibility.Collapsed };
-        make.Click += async (_, _) =>
+        var make = Action("", async () =>
         {
             var more = await Native.CallAsync("make_room", new JsonObject { ["settings"] = s.DeepClone(), ["public"] = room.Flag("public") });
             if (more["settings"] is not JsonObject with) return;
             (draft, drawn) = (with, "");
             await Draw();
-        };
+        });
+        (make.Content, make.Visibility) = (words, Visibility.Collapsed);
         fits.Children.Add(make);
         fits.Children.Add(held);
         c.Children.Add(fits);
