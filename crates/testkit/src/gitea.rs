@@ -81,7 +81,9 @@ impl Gitea {
         let action = job["status"].clone();
         let body = json!({ "action": action, "workflow_job": job, "repository": { "id": REPO_ID, "name": "app", "full_name": PATH, "private": true, "html_url": format!("{URL}/{PATH}") },
             "sender": { "id": 1, "login": "mona", "username": "mona" } }).to_string().into_bytes();
-        let signature = superci_core::crypto::hex(&superci_core::crypto::hmac_sha256(HOOK_SECRET.as_bytes(), &body));
+        // (By the secret its webhook was made with, which one connected on a page has of its own.)
+        let secret = self.hooks().into_iter().next().map_or(HOOK_SECRET.to_string(), |(_, s)| s);
+        let signature = superci_core::crypto::hex(&superci_core::crypto::hmac_sha256(secret.as_bytes(), &body));
         (body, signature)
     }
 
