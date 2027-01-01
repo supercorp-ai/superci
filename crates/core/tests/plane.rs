@@ -15352,7 +15352,8 @@ fn a_job_that_names_a_label_taken_out_of_this_ci_is_said_to_wait_and_starts_once
     let on = |config: &Config, r: Request| block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config, cache: &cache, containers: None }.handle(r));
     let sweep = |config: &Config| { let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config, cache: &cache, containers: None }.alarm()); };
     let run = |config: &Config, r: Request| assert_eq!(on(config, r).status, 202);
-    let waiting = |config: &Config| json(&on(config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")))["labels_gone"].clone();
+    // (As the pages read it: a control plane that does not say it says of none.)
+    let waiting = |config: &Config| serde_json::json!(json(&on(config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")))["labels_gone"].as_array().cloned().unwrap_or_default());
     let is = |repo: &str, jobs: u64| serde_json::json!({ "label": "superci", "repo": repo, "jobs": jobs, "link": format!("https://github.com/{repo}/actions/runs/3") });
     let later = |ms: u64| clock.0.set(clock.0.get() + ms);
     let started = |id: u64| store.0.borrow().contains_key(&format!("job:{id}"));
@@ -15373,6 +15374,9 @@ fn a_job_that_names_a_label_taken_out_of_this_ci_is_said_to_wait_and_starts_once
     // Taken by another's runner, and cancelled: neither waits.
     run(&dropped, labelled("in_progress", 9, "acme/web", Some("tryci-gm8muzk538gi-9"), "superci"));
     run(&dropped, labelled("completed", 12, "acme/app", None, "superci/route"));
+    // (That another's runner takes the label's jobs is known now: it has ten minutes to come for one.)
+    assert_eq!(waiting(&dropped), none);
+    later(540_000);
     assert_eq!(waiting(&dropped), serde_json::json!([is("acme/app", 1)]));
     // One that ended at GitHub with nothing told of it.
     run(&dropped, labelled("queued", 13, "acme/app", None, "superci"));
