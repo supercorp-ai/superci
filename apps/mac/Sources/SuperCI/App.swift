@@ -50,7 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                           thisMac: close { [weak self] in self?.open(.thisMac) }, memory: close { [weak self] in self?.open(.thisMac); self?.window.showMemory() }, keepRunning: { [weak self] in self?.keepRunning() },
                           getXcode: { [weak self] v in self?.getXcode(v) })
         if let snap { pictures(to: snap); return }
-        popover.contentViewController = NSHostingController(rootView: MenuPopover(model: model, act: act).font(.inter(13)))
+        popover.contentViewController = MenuHost(rootView: AnyView(MenuPopover(model: model, act: act).font(.inter(13))))
         popover.behavior = .transient
         popover.delegate = self
         if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().delegate = self }
@@ -108,8 +108,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func forward(_ w: NSWindow) {
         if w.isMiniaturized { w.deminiaturize(nil) }
         if !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(w.frame) }) { w.center() }
+        comesForward(w)
+    }
+    /// Above every other app's windows, and what is typed goes to it: a person just asked for it. macOS may leave an app
+    /// behind the one in front all the same: asked as it becomes an app with a Dock icon, or from its menu while it is not
+    /// in front itself, it only notes that it would like to be. So the window is put above the others whoever is in front,
+    /// and macOS is asked again until SuperCI is in front, for a second at most (after that, the person may have moved on).
+    func comesForward(_ w: NSWindow, _ left: Int = 10) {
+        if left == 10 { w.orderFrontRegardless() }
+        NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)
-        NSApp.activate()
+        guard left > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            if w.isVisible, !NSApp.isActive || NSApp.keyWindow == nil { self?.comesForward(w, left - 1) }
+        }
     }
     @objc func settings() { open(.general) }
 
@@ -135,17 +147,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if popover.isShown { popover.performClose(nil); return }
         refresh()
         let screens = MenuPlace.screens()
-        if let button = item.button, MenuPlace.seen(button.window?.frame, screens) {
+        // (As large as what is in it now, before its place is reckoned from that: see `staysHung`.)
+        if let host = popover.contentViewController as? MenuHost { popover.contentSize = host.sizeThatFits(in: NSSize(width: 1_000, height: 2_000)) }
+        let hangs: CGFloat
+        if let button = item.button, let w = button.window, MenuPlace.underIcon(w.frame, pressed(w), NSEvent.mouseLocation, screens) {
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            hangs = w.frame.minY
         } else if let at = MenuPlace.peg(NSEvent.mouseLocation, screens), let from = peg.contentView {
             peg.setFrame(at, display: false)
             peg.orderFrontRegardless()
             popover.show(relativeTo: from.bounds, of: from, preferredEdge: .minY)
+            hangs = at.minY
         } else { open(.thisMac); return }
         // (A click on the wallpaper has macOS move every window past the edges of the screen: macOS 26 and 27 this one too,
         // where it is still there as that begins, and from then on it opened there, where nobody sees it. It stands still.)
         popover.contentViewController?.view.window?.collectionBehavior.insert(.stationary)
         popover.contentViewController?.view.window?.makeKey()
+        if let w = popover.contentViewController?.view.window { staysHung(w, hangs) }
         let folder = hostFolder.appendingPathComponent("logs")
         // Reading up to 20 VM logs must never delay opening it.
         Task { @MainActor in
@@ -153,7 +171,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
-    func popoverDidClose(_ note: Notification) { if peg.isVisible { peg.orderOut(nil) } }
+    func popoverDidClose(_ note: Notification) {
+        if peg.isVisible { peg.orderOut(nil) }
+        if let hung { NotificationCenter.default.removeObserver(hung); self.hung = nil }
+    }
+
+    /// How its icon was pressed, and what macOS says of it (see `MenuPlace.underIcon`).
+    func pressed(_ icon: NSWindow) -> MenuPlace.Pressed {
+        let e = NSApp.currentEvent
+        return MenuPlace.Pressed(
+            clicked: e.map { [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp].contains($0.type) && $0.windowNumber == icon.windowNumber } ?? false,
+            drawn: icon.occlusionState.contains(.visible),
+            // (macOS 27 says of an icon it does not draw that it is there. Whoever works by VoiceOver has no eye on the pointer.)
+            sure: !ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0)) || NSWorkspace.shared.isVoiceOverEnabled)
+    }
+
+    /// What is in the menu gets shorter and longer while it is open, and at once as it opens (what was read since it was
+    /// last drawn). macOS 26 then keeps its lower edge where it was, and the menu hung in the air, far below the menu bar.
+    /// Its upper edge stays where it hangs.
+    func staysHung(_ w: NSWindow, _ from: CGFloat) {
+        let top = max(w.frame.maxY, from)
+        let hang = { [weak w] in if let w, w.frame.maxY != top { w.setFrameOrigin(NSPoint(x: w.frame.minX, y: top - w.frame.height)) } }
+        hang()
+        hung = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: w, queue: nil) { _ in hang() }
+    }
+    var hung: NSObjectProtocol?
 
     func refresh() {
         model.refresh()
@@ -223,8 +265,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             a.messageText = q.title
             a.informativeText = q.detail
             q.buttons.forEach { a.addButton(withTitle: $0) }
-            NSApp.activate(ignoringOtherApps: true)
-            switch a.runModal() {
+            switch asks(a) {
             case .alertFirstButtonReturn:
                 // (No new jobs; quit once the running ones end, checked as the menu is read again.)
                 if !HostProgram.paused { HostProgram.paused = true; defaults.set(true, forKey: "pausedToQuit") }
@@ -271,8 +312,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let a = NSAlert()
         a.messageText = title
         a.informativeText = text
-        NSApp.activate()
-        a.runModal()
+        _ = asks(a)
+    }
+    /// A question, in front of every other app, and what was answered.
+    func asks(_ a: NSAlert) -> NSApplication.ModalResponse {
+        DispatchQueue.main.async { self.comesForward(a.window) }
+        return a.runModal()
     }
 
     /// The window, at a page (brought forward when open).
@@ -335,8 +380,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         windows[which] = w
         // (In the Dock and the app switcher while a window is open, as other apps are; in the menu bar alone after.)
         NSApp.setActivationPolicy(.regular)
-        w.makeKeyAndOrderFront(nil)
-        NSApp.activate()
+        comesForward(w)
     }
 
     /// Each page, the popover and pairing as pictures (in the appearance SUPERCI_APP_LOOK names, light or dark), then
@@ -404,6 +448,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { next() }
     }
 }
+
+/// What is in the popover.
+typealias MenuHost = NSHostingController<AnyView>
 
 extension NSFont {
     var bold: NSFont { NSFontManager.shared.convert(self, toHaveTrait: .boldFontMask) }

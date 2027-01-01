@@ -29,6 +29,25 @@ final class MenuPlaceTests: XCTestCase {
         XCTAssertFalse(MenuPlace.seen(icon(900, 951), []))
     }
 
+    func testTheMenuOpensUnderAnIconThatIsDrawnAndElseWhereItWasPressed() {
+        typealias How = MenuPlace.Pressed
+        let there = icon(1100, 951), far = NSPoint(x: 300, y: 400), under = NSPoint(x: 300, y: 800)
+        func opens(_ how: How, _ pointer: NSPoint, _ at: NSRect? = nil) -> Bool { MenuPlace.underIcon(at ?? there, how, pointer, [notebook, display]) }
+        // A click is on what is seen, whatever macOS says of it.
+        for (drawn, sure) in [(true, true), (true, false), (false, true), (false, false)] { XCTAssertTrue(opens(How(clicked: true, drawn: drawn, sure: sure), under)) }
+        // No click (a menu bar manager's press, a screen reader's): under it while it is drawn.
+        XCTAssertTrue(opens(How(clicked: false, drawn: true, sure: true), under))
+        XCTAssertFalse(opens(How(clicked: false, drawn: false, sure: true), far))
+        XCTAssertFalse(opens(How(clicked: false, drawn: false, sure: false), far))
+        // Where macOS says every icon is drawn, the pointer tells: just under a menu bar, on any screen, that is where it was pressed.
+        XCTAssertTrue(opens(How(clicked: false, drawn: true, sure: false), far))
+        XCTAssertFalse(opens(How(clicked: false, drawn: true, sure: false), under))
+        XCTAssertFalse(opens(How(clicked: false, drawn: true, sure: false), NSPoint(x: 2000, y: 1100)))
+        XCTAssertTrue(opens(How(clicked: false, drawn: true, sure: false), NSPoint(x: 2000, y: 900)))
+        // One with no place on any screen has none to open under.
+        XCTAssertFalse(opens(How(clicked: true, drawn: true, sure: true), far, icon(-2900, 951)))
+    }
+
     func testWithNoIconSeenTheMenuHangsUnderTheMenuBarNearThePointer() {
         let both = [notebook, display]
         // (Where whoever pressed it looks: the manager's own window, right under the menu bar.)

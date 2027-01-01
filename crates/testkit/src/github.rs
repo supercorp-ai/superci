@@ -545,8 +545,7 @@ impl GitHub {
                 page.truncate(per);
                 let next = page.last().filter(|_| more).map(|d| format!("<https://api.github.com/app/hook/deliveries?per_page={per}{}&cursor=v1_{}>; rel=\"next\"", status.as_deref().map(|s| format!("&status={s}")).unwrap_or_default(), d["id"]));
                 page.iter_mut().for_each(|d| { let o = d.as_object_mut().unwrap(); o.remove("request"); o.remove("response"); });
-                let said = ok(200, Value::Array(page))?;
-                Some(match next { Some(link) => said.with_header("link", &link), None => said })
+                ok(200, Value::Array(page)).map(|said| match next { Some(link) => said.with_header("link", &link), None => said })
             }
             ("GET", ["app", "hook", "deliveries", id]) => match h.deliveries.iter().find(|d| d["id"].to_string() == *id) { Some(d) => ok(200, d.clone()), None => ok(404, json!({ "message": "Not Found", "status": "404" })) },
             ("POST", ["app", "hook", "deliveries", id, "attempts"]) => { let id: u64 = id.parse().ok()?; h.attempts.push(id); ok(202, json!({})) }

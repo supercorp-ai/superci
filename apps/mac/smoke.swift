@@ -153,6 +153,52 @@ func usable(_ name: String) {
     picture(name + "-clicked")
 }
 
+/// A row of its menu, by its words: where it is. (Its window says the same words elsewhere.)
+func inMenu(_ words: String) -> CGRect? {
+    guard let m = menu(), let p = running() else { return nil }
+    func look(_ e: AXUIElement, _ depth: Int) -> CGRect? {
+        if value(e, kAXRoleAttribute) as? String == kAXMenuBarRole { return nil }
+        if let f = frame(e), m.frame.contains(CGPoint(x: f.midX, y: f.midY)), f.height < 60, [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].contains(where: { (value(e, $0) as? String)?.hasPrefix(words) ?? false }) { return f }
+        guard depth < 14 else { return nil }
+        for k in value(e, kAXChildrenAttribute) as? [AXUIElement] ?? [] { if let f = look(k, depth + 1) { return f } }
+        return nil
+    }
+    return extra().flatMap { look($0, 0) } ?? look(AXUIElementCreateApplication(p), 0)
+}
+/// Ends a program of this test's own, and whatever it started.
+func ends(_ p: Process, _ file: String) {
+    p.terminate()
+    let k = Process(); k.executableURL = URL(fileURLWithPath: "/usr/bin/pkill"); k.arguments = ["-f", file]
+    try? k.run(); k.waitUntilExit()
+}
+/// Another app, its window over the whole screen, as somebody at work has one: clicked, it is the one in front.
+let other = Process()
+func atWork() {
+    if !other.isRunning {
+        other.executableURL = URL(fileURLWithPath: "/usr/bin/swift")
+        let code = home.appendingPathComponent("other.swift")
+        try? "import AppKit\nlet a = NSApplication.shared; a.setActivationPolicy(.regular)\nlet w = NSWindow(contentRect: NSScreen.main!.visibleFrame, styleMask: [.titled, .resizable], backing: .buffered, defer: false); w.title = \"Work\"; w.makeKeyAndOrderFront(nil)\na.activate()\na.run()\n".write(to: code, atomically: true, encoding: .utf8)
+        other.arguments = [code.path]
+        try? other.run()
+        _ = wait(40) { front() != nil && front() != running() }
+        rest(1)
+    }
+    if let s = screens().first { click(CGPoint(x: s.minX + 12, y: s.midY)) }
+    must("another app is in front", wait(6) { front() != nil && front() != running() && NSWorkspace.shared.frontmostApplication?.processIdentifier != running() })
+    rest(0.5)
+}
+/// Whose ordinary window is above all others.
+func front() -> pid_t? {
+    (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]])?
+        .first { $0[kCGWindowLayer as String] as? Int == 0 && (($0[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }?.width ?? 0) > 300 }?[kCGWindowOwnerPID as String] as? pid_t
+}
+/// Its window is where it is seen: above every other app's, and what is typed goes to it.
+func inFront(_ name: String) {
+    must("its window is in front of the other app's", wait(6) { running() != nil && front() == running() })
+    must("and is what is typed in", wait(3) { NSWorkspace.shared.frontmostApplication?.processIdentifier == running() })
+    picture(name)
+}
+
 // MARK: Used
 
 guard running() == nil else { print("SuperCI runs on this Mac already: not on a computer of somebody's."); exit(2) }
@@ -287,6 +333,8 @@ open(signIn: true)
 _ = wait { icon() != nil }
 rest(1)
 let shown = icon()
+// (No hand near it: as somebody works by the keyboard. Just under the menu bar the pointer says where it was pressed.)
+if let s = screens().first { move(CGPoint(x: s.midX, y: s.midY)) }
 must("it takes the press", press())
 must("its menu hangs under it", wait { if let m = menu(), let i = shown ?? icon() { return m.frame.minX < i.midX && i.midX < m.frame.maxX && whole(m) && hangs(m) }; return false })
 if let s = screens().first { click(CGPoint(x: s.midX, y: s.midY)) }
@@ -319,6 +367,95 @@ for n in 1...4 {
 _ = press()
 usable("wallpaper-clicked")
 quit()
+
+// (Issue 337: its window was there, behind the app in front, until somebody went to it with Command-Tab.)
+say("Opened while another app is in front")
+atWork()
+open()
+inFront("opened-over")
+say("Opened again, its window behind another app's")
+atWork()
+open()
+inFront("again-over")
+say("A link of the dashboard's followed, its window behind another app's")
+atWork()
+follow("superci://resources")
+inFront("link-over")
+quit()
+say("Its Settings from its menu, another app in front")
+open(signIn: true)
+_ = wait { icon() != nil }
+rest(1)
+for n in 1...3 {
+    atWork()
+    _ = press()
+    must("its menu shows (\(n))", wait { menu() != nil })
+    rest(0.8)
+    must("the menu is over the other app (\(n))", wait(2) { menu().map { whole($0) && hangs($0) } ?? false })
+    if let row = inMenu("Settings") { click(CGPoint(x: row.midX, y: row.midY)) } else { must("its Settings are found", false) }
+    inFront("settings-over-\(n)")
+}
+quit()
+
+// (As menu bar managers of macOS 27 do it: an icon switched off is pressed where it is, or switched on for the press and
+// off again, with its menu open.)
+say("Its icon clicked, another app in front")
+open(signIn: true)
+_ = wait { icon() != nil }
+rest(2)
+for n in 1...2 {
+    atWork()
+    if let i = icon() { click(CGPoint(x: i.midX, y: i.midY)) }
+    must("its menu hangs under it (\(n))", wait { if let m = menu(), let i = icon() { return m.frame.minX < i.midX && i.midX < m.frame.maxX && whole(m) && hangs(m) }; return false })
+    rest(0.5)
+    must("and stays there (\(n))", menu().map { whole($0) && hangs($0) } ?? false)
+    picture("clicked-\(n)")
+    atWork()
+    must("a click elsewhere closes it (\(n))", wait(4) { menu() == nil })
+}
+say("Its icon switched off, pressed from elsewhere")
+if let was = icon(), allow(false) {
+    print("       (its icon was at \(was))")
+    rest(3)
+    for (n, x) in [(1, 0.2), (2, 0.5), (3, 0.97)] {
+        atWork()
+        guard let s = screens().first else { break }
+        let p = CGPoint(x: s.minX + s.width * x, y: 120)
+        move(p)
+        _ = press()
+        must("its menu shows (\(n))", wait { menu() != nil })
+        rest(0.8)
+        picture("off-\(n)")
+        must("where the pointer is (\(n): \(p))", menu().map { $0.frame.minX <= p.x && p.x <= $0.frame.maxX && whole($0) && hangs($0) } ?? false)
+        if let m = menu() { print("       (the menu at \(m.frame))") }
+        if let row = inMenu("Settings") { click(CGPoint(x: row.midX, y: row.midY)) } else { must("its Settings are found", false) }
+        inFront("off-settings-\(n)")
+    }
+    say("Its icon switched on for a press, and off with its menu open")
+    for n in 1...3 {
+        atWork()
+        must("switched on, it shows (\(n))", allow(true) && wait(8) { icon() != nil })
+        var last: CGRect?, same = 0
+        _ = wait(4) { let i = icon(); same = i == last ? same + 1 : 0; last = i; return same >= 2 && i != nil }
+        _ = press()
+        must("its menu shows (\(n))", wait { menu() != nil })
+        rest(0.5)
+        let i = icon()
+        must("under its icon (\(n): \(i.map { "\($0)" } ?? "none"))", menu().map { m in i.map { m.frame.minX < $0.midX && $0.midX < m.frame.maxX } ?? false } ?? false)
+        if let m = menu() { print("       (the menu at \(m.frame))") }
+        picture("lent-\(n)")
+        _ = allow(false)
+        rest(2.5)
+        must("and stays, usable (\(n))", menu().map { whole($0) && hangs($0) } ?? false)
+        if let m = menu() { print("       (the menu at \(m.frame))") }
+        picture("lent-off-\(n)")
+        if let row = inMenu("Settings") { click(CGPoint(x: row.midX, y: row.midY)); inFront("lent-settings-\(n)") }
+    }
+    _ = allow(true)
+} else { print("  (This macOS keeps no such list.)") }
+quit()
+ends(other, "other.swift")
+rest(2)
 
 // (Issue 337: macOS 27's switch, and the menu bar managers that turn it. The icon can still be pressed.)
 say("Its icon switched off in macOS's own list")
@@ -368,8 +505,11 @@ _ = wait(6) { running() != nil }
 rest(3)
 must("it is on no screen", icon() == nil)
 if press() { usable("pushed-off") } else { print("  (This macOS gives an icon with no room no place at all: nothing to press.)") }
-wide.terminate()
+// (`swift` runs it as a program of its own: ended by name, else it goes on and the menu bar stays full.)
+ends(wide, "wide.swift")
 quit()
+rest(3)
+
 
 try? FileManager.default.removeItem(at: home)
 print("\n\(failed.isEmpty ? "SuperCI for Mac opened every time, and its menu could be used every time." : "\(failed.count) not as it must be:\n  " + failed.joined(separator: "\n  "))")
