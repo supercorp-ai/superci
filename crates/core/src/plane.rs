@@ -8887,9 +8887,10 @@ impl<'a> ControlPlane<'a> {
         // The places connected that the order never had, written into it (on an update, each CI's order as it was
         // shown: see `save_connected`).
         if let Ok(connected) = self.connected_places().await { let _ = self.save_connected(&connected).await; }
-        // The labels answered to, kept; and the jobs that waited for one that is back (see `gone_labels`).
+        // The labels answered to, kept; and the jobs that waited for one that is back, started before the live ones are
+        // read, to be counted among them (see `gone_labels`). A store that cannot list fails the upkeep here, said.
         let _ = self.keep_labels().await;
-        let _ = self.labels_back(&plane_url).await;
+        self.labels_back(&plane_url).await?;
         let kept = self.live_jobs().await?;
         // Counts that could not be added to their day's totals when their jobs were written, added now (after the jobs
         // are read, as the labels' map below: a store that cannot list fails the upkeep there, said, not in this part).
