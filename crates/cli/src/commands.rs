@@ -2339,7 +2339,7 @@ fn status_lines(v: &Value) -> Vec<String> {
     // (Jobs that wait for a label it answers to no more.)
     for (said, w) in crate::dashboard::labels_gone(st) { out.push(format!("Old label     {said} (`superci labels create {}`)", w["label"].as_str().unwrap_or_default())) }
     // (Another SuperCI whose machines take these jobs.)
-    if let Some((label, said)) = crate::dashboard::taken_beside(st) { out.push(format!("Two SuperCIs  {said} Give this one a label of its own (`superci labels create NAME`), name it in your workflows, then `superci labels delete {label} --confirm`.")) }
+    if let Some((label, said)) = crate::dashboard::taken_beside(st) { out.push(format!("Two SuperCIs  {said} Add it with `superci labels create NAME`, name it in your workflows, then `superci labels delete {label} --confirm`.")) }
     let jobs = st["jobs"].as_array().cloned().unwrap_or_default();
     let count = |states: &[&str]| jobs.iter().filter(|j| states.contains(&j["state"].as_str().unwrap_or_default())).count();
     out.push(format!("Jobs          {} listed · {} running · {} starting · {} waiting", jobs.len(), count(&["running"]), count(&["launching", "launched"]), count(&["waiting"])));
@@ -2874,7 +2874,7 @@ mod tests {
     #[test]
     fn another_superci_that_takes_the_same_jobs_is_in_the_status_with_what_to_do() {
         let said = |beside: Value| status_lines(&json!({ "signed_in": "AWS", "control_plane": { "where": "AWS", "url": "https://a", "ready": true }, "status": { "jobs": [], "beside": beside } })).into_iter().filter(|l| l.starts_with("Two SuperCIs")).collect::<Vec<_>>();
-        assert_eq!(said(json!({ "runners": "tryci-gm8muzk538gi", "label": "acmeci", "repo": "acme/app", "job_id": 7, "at_ms": 1 })), ["Two SuperCIs  Another one, whose machines are called tryci-gm8muzk538gi, takes jobs labelled acmeci too (the last in acme/app): each runs some of the other's, and fails what it has no place for. Give this one a label of its own (`superci labels create NAME`), name it in your workflows, then `superci labels delete acmeci --confirm`."]);
+        assert_eq!(said(json!({ "runners": "tryci-gm8muzk538gi", "label": "acmeci", "repo": "acme/app", "job_id": 7, "at_ms": 1 })), ["Two SuperCIs  Another SuperCI on your GitHub answers to the label acmeci too. Its machines, named tryci-gm8muzk538gi-…, took a job in acme/app. Give this one a label of its own; its name can stay. Add it with `superci labels create NAME`, name it in your workflows, then `superci labels delete acmeci --confirm`."]);
         assert!(said(Value::Null).is_empty());
     }
 

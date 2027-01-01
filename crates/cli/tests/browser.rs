@@ -5493,15 +5493,15 @@ fn another_superci_that_takes_these_jobs_is_said_until_this_one_has_a_label_of_i
         id
     };
     let (passed, failed) = (ran("lint", "tryci-gm8muzk538gi-163336578946", "success"), ran("test", "tryci-gm8muzk538gi-163336578947-x", "failure"));
-    let one = "Another one, whose machines are called tryci-gm8muzk538gi, takes jobs labelled superci too (the last in acme/app): each runs some of the other's, and fails what it has no place for.";
+    let one = "Another SuperCI on your GitHub answers to the label superci too. Its machines, named tryci-gm8muzk538gi-…, took a job in acme/app. Give this one a label of its own; its name can stay.";
     let status = || String::from_utf8_lossy(&common::superci(&home, &["status"]).stdout).into_owned();
-    assert!(status().contains(&format!("Two SuperCIs  {one} Give this one a label of its own (`superci labels create NAME`), name it in your workflows, then `superci labels delete superci --confirm`.")), "{}", status());
+    assert!(status().contains(&format!("Two SuperCIs  {one} Add it with `superci labels create NAME`, name it in your workflows, then `superci labels delete superci --confirm`.")), "{}", status());
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
     let notices = |b: &mut Browser| b.eval("[...document.querySelectorAll('.notice.warn')].map(n => [n.querySelector('span').innerText, n.querySelector('a').innerText, new URL(n.querySelector('a').href).search.slice(0, 26)])");
     for page in ["overview", "runs"] {
         b.goto(&format!("{link}&p={page}"));
         b.wait(READ);
-        assert_eq!(notices(&mut b), serde_json::json!([[format!("Two SuperCIs take the same jobs. {one}"), "Change label", "?p=settings&tab=general"]]), "{page}");
+        assert_eq!(notices(&mut b), serde_json::json!([[format!("Two SuperCIs take the same jobs. {one}"), "Change label", "?p=label"]]), "{page}");
     }
     // Each as it ended, and where it ran: a failed one says it at once, a passed one among its details.
     b.goto(&format!("{link}&p=job&id={failed}"));
@@ -5509,18 +5509,25 @@ fn another_superci_that_takes_these_jobs_is_said_until_this_one_has_a_label_of_i
     b.goto(&format!("{link}&p=job&id={passed}"));
     b.wait(&format!("{} && !({})", reads("Passed"), reads("It ran on another")));
     b.wait(&opened_shows("Ran on Another SuperCI's machine, tryci-gm8muzk538gi-163336578946"));
-    // To where it is changed: said there what to do, and not above it too.
-    b.click(".notice.warn a", "Change label");
-    let here = reads("Another SuperCI takes jobs labelled superci too: add a label of your own, name it in your workflows, then remove superci.");
-    b.wait(&format!("location.search.includes('tab=general') && {here} && !document.querySelector('.notice.warn')"));
-    let labels = |b: &mut Browser| { b.click(r#"button[onclick*="'labels'"]"#, "Change"); b.wait("document.getElementById('labels').open") };
-    labels(&mut b);
-    b.fill("#labels form.limit-do input[name=label]", "acmeci");
-    b.click("#labels form.limit-do button", "");
-    b.wait(&format!("{} && {here}", shows("acmeci")));
-    labels(&mut b);
-    b.click(r#"#labels form.kept-label:has(input[value="superci"]) button"#, "Remove");
-    b.wait(&format!("{} && !({here})", shows("acmeci")));
+    // At the labels in Settings it is said too, and not above them; from there to where it is changed, step by step.
+    b.goto(&format!("{link}&p=settings&tab=general"));
+    let here = reads("Another SuperCI answers to superci too. Give this one its own");
+    b.wait(&format!("{here} && !document.querySelector('.notice.warn')"));
+    b.click("[data-beside] a", "Give this one its own");
+    b.wait(&format!("location.search.includes('p=label') && {} && !document.querySelector('.notice.warn')", reads("Another SuperCI on your GitHub answers to superci too; its machines are named tryci-gm8muzk538gi-…")));
+    b.fill(".mv-rows input[name=label]:not([type=hidden])", "acmeci");
+    b.click(".mv-rows button", "Add");
+    // Back on the same page: the next step says which workflows, and the old label is still answered to.
+    b.wait(&format!("location.search.includes('p=label') && {} && {}", reads("2. Write runs-on: acmeci in your workflows"), reads("named superci, in acme/app.")));
+    // Removed while jobs name it: asked first, and kept, back here; then removed all the same.
+    b.click(".mv-rows button", "Remove");
+    b.wait(&page_shows("Jobs still use superci"));
+    b.click("a.button", "Keep it");
+    b.wait(&format!("location.search.includes('p=label') && {}", reads("3. Remove superci")));
+    b.click(".mv-rows button", "Remove");
+    b.wait(&page_shows("Jobs still use superci"));
+    b.click("button", "Remove it anyway");
+    b.wait(&format!("location.search.includes('tab=general') && {} && !({here})", shows("acmeci")));
     b.goto(&format!("{link}&p=overview"));
     b.wait(READ);
     assert_eq!(notices(&mut b), serde_json::json!([]));

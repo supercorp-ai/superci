@@ -155,7 +155,7 @@ fn an_address_joins_however_it_was_copied() {
         let here = folder.join(n.to_string());
         let (ok, said, told) = joins(&served, &here, &address);
         // (Its app knows the join by what was typed in it.)
-        if !ok || kept(&here) != [served.url.clone()] || told["plane"] != address.trim() || told["at"] != served.url { wrong.push(format!("{address:?}: {said} {told} {:?}", kept(&here))) }
+        if !ok || kept(&here) != [served.url.clone()] || told["plane"] != address.trim() { wrong.push(format!("{address:?}: {said} {told} {:?}", kept(&here))) }
     }
     let _ = std::fs::remove_dir_all(&folder);
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -170,7 +170,7 @@ fn a_pages_address_leads_to_its_control_plane() {
     let (at, asked) = page(409, serde_json::json!({ "error": "That is the address of a page", "plane": served.url }).to_string());
     let (ok, said, told) = joins(&served, &folder.join("a"), &format!("{at}/abc/?p=planes"));
     assert!(ok, "{said}");
-    assert_eq!((kept(&folder.join("a")), told["plane"].as_str(), told["at"].as_str()), (vec![served.url.clone()], Some(format!("{at}/abc/?p=planes").as_str()), Some(served.url.as_str())));
+    assert_eq!((kept(&folder.join("a")), told["plane"].as_str()), (vec![served.url.clone()], Some(format!("{at}/abc/?p=planes").as_str())));
     assert_eq!(*asked.lock().unwrap(), ["/abc/hosts/join"]);
     // Pasted again: in it already, and asked for no code.
     let (ok, said, told) = joins(&served, &folder.join("a"), &format!("{at}/abc/"));

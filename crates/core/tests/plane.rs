@@ -11198,11 +11198,11 @@ fn each_kind_of_row_says_its_machine_and_price() {
     assert_eq!(rows(&e).iter().map(|r| (r.0.as_str(), r.2.is_some())).collect::<Vec<_>>(), [("aws", false), ("aws-on-demand", false), ("modal", true), ("office", true)], "{e:?}");
     let e = queued(&config, 37, "superci/os=macos", true);
     assert!(rows(&e).iter().all(|r| !r.0.starts_with("aws")), "{e:?}");
-    // A label no longer this control plane's (its labels changed since): none.
+    // A label no longer this control plane's (its labels changed since): the job was taken before, goes on, and is said alike.
     let mut renamed = config.clone();
     renamed.label = "acmeci".into();
     let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &renamed, cache: &cache, containers: None };
-    assert_eq!(json(&block_on(plane.handle(get("/job/log?id=34").with_header("authorization", "Bearer dashboard-session-key-1"))))["estimates"], serde_json::json!([]));
+    assert_eq!(json(&block_on(plane.handle(get("/job/log?id=34").with_header("authorization", "Bearer dashboard-session-key-1"))))["estimates"], json(&block_on(ControlPlane { config: &config, ..plane }.handle(get("/job/log?id=34").with_header("authorization", "Bearer dashboard-session-key-1"))))["estimates"]);
     // Ended where no row is known (a runner of its own, or a SuperCI job that never had a machine): nothing learned.
     let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     for (id, label) in [(40, "self-hosted"), (33, "superci/queue=nope")] {

@@ -1145,21 +1145,55 @@ fn ask(plane: &str, path: &str, key: Option<&str>, body: &Value) -> std::result:
     Ok((status, serde_json::from_str(&r.body_mut().read_to_string().unwrap_or_default()).unwrap_or_default()))
 }
 
-/// Joins: asks for a code, says it (and in `joining.json`, for its app), and waits (ten minutes at most) for a person
-/// to approve it; kept with the CIs it joined before.
-fn join(plane: &str, name: Option<&str>, folder: &Path, again: &str) -> Result<Kept> {
+/// An address as a person pasted it, as one to ask at: without what a browser has after it (`?p=…`, `#…`), and with the
+/// `https://` it hides before it. Nothing for what is no address.
+fn address(given: &str) -> Option<String> {
+    let given = given.trim();
+    let here = |at: &str| ["127.0.0.1", "localhost"].contains(&at.split([':', '/']).next().unwrap_or_default());
+    let whole = if given.contains("://") { given.to_string() } else { format!("http{}://{given}", if here(given) { "" } else { "s" }) };
+    let at = whole.split(['?', '#']).next().unwrap_or_default().trim_end_matches('/');
+    let (scheme, rest) = at.split_once("://")?;
+    ((scheme == "https" && !rest.is_empty() || scheme == "http" && here(rest)) && !rest.contains(char::is_whitespace)).then(|| at.to_string())
+}
+
+#[cfg(test)]
+#[test]
+fn an_address_is_read_however_it_was_copied() {
+    for (given, at) in [("https://ci.acme.dev", Some("https://ci.acme.dev")), (" https://ci.acme.dev/a/b/?p=planes#x ", Some("https://ci.acme.dev/a/b")), ("ci.acme.dev/a/", Some("https://ci.acme.dev/a")), ("ci.acme.dev:8443", Some("https://ci.acme.dev:8443")),
+        ("localhost:8976/?p=planes", Some("http://localhost:8976")), ("127.0.0.1:80", Some("http://127.0.0.1:80")), ("http://localhost", Some("http://localhost")), ("http://ci.acme.dev", None), ("localhost.acme.dev", Some("https://localhost.acme.dev")),
+        ("http://localhost.acme.dev", None), ("ftp://ci.acme.dev", None), ("https://", None), ("https://?x", None), ("", None), ("my control plane", None)] { assert_eq!(address(given).as_deref(), at, "{given:?}") }
+}
+
+/// Where a computer asks to join, and what was answered there. `at` may be the address of a page: who answers there may
+/// say which the control plane's is (`plane`), and it is asked there, once.
+fn asks_to_join(at: &str, name: Option<&str>) -> Result<(String, u16, Value)> {
+    let asks = |at: &str| ask(at, "/hosts/join", None, &machine(name)).step().map_err(|e| Fail::Failed(format!("The control plane at {at} did not answer: {e}")));
+    let (status, got) = asks(at)?;
+    match got["plane"].as_str().filter(|_| status != 200).and_then(address) {
+        Some(right) => { let (status, got) = asks(&right)?; Ok((right, status, got)) }
+        None => Ok((at.to_string(), status, got)),
+    }
+}
+
+/// Joins at the address `given` (as `address` has it: `plane`): asks for a code, says it (and in `joining.json`, for its
+/// app, with what was given, which the app knows it by), and waits (ten minutes at most) for a person to approve it; kept
+/// with the CIs it joined before, by its control plane's own address. One it is in already, which a page's address led to,
+/// is given as it is kept.
+fn join(given: &str, plane: &str, name: Option<&str>, folder: &Path, again: &str) -> Result<Kept> {
     let joining = folder.join("joining.json");
     let said = |v: Value| { let _ = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&joining, v.to_string())); };
     let ended = (|| {
-        let (status, got) = ask(plane, "/hosts/join", None, &machine(name)).step().map_err(|e| Fail::Failed(format!("The control plane at {plane} did not answer: {e}")))?;
-        if status != 200 { return Err(Fail::Failed(got["error"].as_str().map_or_else(|| format!("The control plane at {plane} answered {status}: is it a SuperCI control plane of this version?"), str::to_string))) }
+        let (at, status, got) = asks_to_join(plane, name)?;
+        if status != 200 { return Err(Fail::Failed(got["error"].as_str().map_or_else(|| format!("No SuperCI control plane is at {at}. Its address is in the dashboard, under Providers, Your computers, Add a computer."), str::to_string))) }
+        // (A page's address of one it is in: the code just given is over by itself.)
+        if let Some(k) = joins(folder).into_iter().find(|k| k.plane == at && at != plane) { return Ok(k) }
         let (code, device) = (got["code"].as_str().unwrap_or_default().to_string(), got["device"].as_str().unwrap_or_default().to_string());
         println!("Approve this computer with the code {code}: on the dashboard (Providers → Your own computer), or `superci hosts approve {code}`.");
-        said(json!({ "state": "joining", "plane": plane, "code": code, "at_ms": now_ms() }));
+        said(json!({ "state": "joining", "plane": given.trim(), "code": code, "at_ms": now_ms() }));
         loop {
             std::thread::sleep(every(got["poll_s"].as_u64().unwrap_or(5)));
-            match ask(plane, "/hosts/join/poll", None, &json!({ "code": code, "device": device })) {
-                Ok((200, k)) => break Ok(Kept { plane: plane.to_string(), host: k["host"].as_str().unwrap_or_default().into(), runner: k["runner"].as_str().unwrap_or_default().into(), key: k["key"].as_str().unwrap_or_default().into() }),
+            match ask(&at, "/hosts/join/poll", None, &json!({ "code": code, "device": device })) {
+                Ok((200, k)) => break Ok(Kept { plane: at.clone(), host: k["host"].as_str().unwrap_or_default().into(), runner: k["runner"].as_str().unwrap_or_default().into(), key: k["key"].as_str().unwrap_or_default().into() }),
                 Ok((202, _)) | Err(_) => {}
                 Ok((_, e)) => break Err(Fail::Failed(format!("{}.{again}", e["error"].as_str().unwrap_or("The code is not waiting any more").trim_end_matches('.')))),
             }
@@ -1173,15 +1207,13 @@ fn join(plane: &str, name: Option<&str>, folder: &Path, again: &str) -> Result<K
         if taken { return Err(Fail::Failed(format!("The control plane at {plane} named this computer {}, as another CI it joined named it: not joined.", k.host))) }
         Ok(k)
     });
-    match &ended { Ok(_) => { let _ = std::fs::remove_file(&joining); } Err(Fail::Failed(e) | Fail::Usage(e)) => said(json!({ "state": "failed", "plane": plane, "said": e, "at_ms": now_ms() })) }
+    match &ended { Ok(_) => { let _ = std::fs::remove_file(&joining); } Err(Fail::Failed(e) | Fail::Usage(e)) => said(json!({ "state": "failed", "plane": given.trim(), "said": e, "at_ms": now_ms() })) }
     ended
 }
 
-/// The control plane's address given (`--plane`), checked.
+/// The control plane's address given (`--plane`), as one to ask at (see `address`).
 fn plane_of(args: &Args) -> Result<Option<String>> {
-    let given = args.get("plane").map(|p| p.trim_end_matches('/').to_string());
-    if given.as_deref().is_some_and(|p| !(p.starts_with("https://") || p.starts_with("http://127.0.0.1") || p.starts_with("http://localhost"))) { return Err(Fail::Usage("--plane is the control plane's address: https://….".into())) }
-    Ok(given)
+    args.get("plane").map(|p| address(p).ok_or_else(|| Fail::Usage("--plane is the control plane's address: https://….".into()))).transpose()
 }
 
 /// `join --plane=URL [--name=NAME]`: joins a CI (its code shown and in `joining.json`, for its app), keeps its key with
@@ -1192,8 +1224,9 @@ fn join_only(args: &Args) -> Result<()> {
     // (Joined to it already, as from its command line before its app: that one is this computer, its images kept.)
     if let Some(k) = joins(&folder).into_iter().find(|k| k.plane == plane) { println!("This computer is {} in {} already.", k.host, k.runner); return Ok(()) }
     // (What starts this is an app, whose own button asks for another code.)
-    let k = join(&plane, args.get("name"), &folder, "")?;
-    println!("This computer is {} in {}.", k.host, k.runner);
+    let before = joins(&folder);
+    let k = join(args.get("plane").unwrap_or_default(), &plane, args.get("name"), &folder, "")?;
+    println!("This computer is {} in {}{}.", k.host, k.runner, if before.iter().any(|b| b.host == k.host) { " already" } else { "" });
     Ok(())
 }
 
@@ -1238,7 +1271,7 @@ fn serve(args: &Args) -> Result<()> {
     let failed = |e: std::io::Error| Fail::Failed(format!("{}: {e}", folder.display()));
     let lock = || std::fs::File::create(folder.join("serve.lock")).step().map_err(failed);
     if let Some(plane) = given.filter(|p| !joins(&folder).iter().any(|k| k.plane == *p)) {
-        let k = join(&plane, args.get("name"), &folder, " Run `superci-host serve` again for a new code.")?;
+        let k = join(args.get("plane").unwrap_or_default(), &plane, args.get("name"), &folder, " Run `superci-host serve` again for a new code.")?;
         // (Another serve from this folder, as its service: that one asks it for jobs too, from its next round.)
         if let Err(std::fs::TryLockError::WouldBlock) = lock()?.try_lock() { println!("This computer is {} in {}: the superci-host serving from {} serves it too.", k.host, k.runner, folder.display()); return Ok(()) }
     }

@@ -452,6 +452,8 @@ impl Team {
         let get = ["GET", "HEAD"].contains(&asked.method.as_str());
         if !get && asked.method != "POST" { return Response::text(405, "Not that way") }
         let path = url.path().to_string();
+        // A computer that takes jobs, given this address in place of the control plane's (which is not said to anyone who asks).
+        if !get && url.as_str().ends_with("/hosts/join") { return crate::dashboard::not_the_control_plane("That is your team's dashboard. Open it there, then Providers, Your computers, Add a computer") }
         // A teammate's computer that asks to join: nobody's browser.
         if !get && ["/join", "/join/poll"].contains(&path.as_str()) { return self.joins(&path, &asked.body, from) }
         if !get && !self.from_here(asked) { return self.leaves(pages::said(403, "This did not come from the dashboard", "Another site asked for it, or a browser that does not say. Nothing has changed.", Some(("/", "Back"))), None) }

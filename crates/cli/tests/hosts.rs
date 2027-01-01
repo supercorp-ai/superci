@@ -742,8 +742,8 @@ fn jobs_that_skip_a_mac_are_said_before_they_run_and_changed_from_where_it_is_sa
     let _ = child.kill();
 }
 
-/// A computer given a dashboard's address in place of the control plane's (issue 344): the one on this computer says
-/// which is right, and so does the program with it; a team's, which anyone may ask, says where it is found and no more.
+/// A computer given a dashboard's address in place of the control plane's (issue 344) is told where that is found: by the
+/// one on this computer, and by a team's. Neither says the address itself to whoever asks.
 #[test]
 fn a_computer_given_a_dashboards_address_is_told_the_right_one() {
     let served = serve(|_| {});
@@ -753,7 +753,7 @@ fn a_computer_given_a_dashboards_address_is_told_the_right_one() {
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
     let asks = |path: &str| { let mut r = agent.post(&format!("{at}{path}")).header("content-type", "application/json").send(machine().to_string()).unwrap(); (r.status().as_u16(), serde_json::from_str::<serde_json::Value>(&r.body_mut().read_to_string().unwrap()).unwrap_or_default()) };
     for path in ["/hosts/join", "/?p=planes/hosts/join"] {
-        assert_eq!(asks(path), (409, serde_json::json!({ "error": format!("That is the address of a page. Use {}", served.url), "plane": served.url })), "{path}");
+        assert_eq!(asks(path), (409, serde_json::json!({ "error": "That is the address of your dashboard. The control plane's is on it: Providers, Your computers, Add a computer" })), "{path}");
     }
     let t = common::team(&home, "https://ci.acme.dev", &[]);
     let said = common::Visitor::of(&t).asks("POST", "/hosts/join", &[("content-type", "application/json"), ("sec-fetch-site", "")], machine().to_string().as_bytes());
