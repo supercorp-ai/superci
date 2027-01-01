@@ -127,7 +127,7 @@ fn gaaras_sandboxes_start_from_a_snapshot_made_with_its_key_on_the_plan_it_says(
     let (status, to, said) = connect(SANDBOXES_ONLY);
     assert!(status == 303 && to == "/?p=provider&id=gaara-sandboxes", "{status} {}", words(&said));
     let its = words(&page("/?p=provider&id=gaara-sandboxes"));
-    assert!(its.contains("Its key cannot use snapshots, so each job starts some 15 seconds later"), "{its}");
+    assert!(its.contains("Its key cannot use snapshots, so each job starts some 5 seconds later"), "{its}");
     assert!(boxes.gaara_kept().is_empty() && kept(&served, "SANDBOX_KEY_GAARA").as_deref() == Some(SANDBOXES_ONLY));
     let plan = || serde_json::from_str::<serde_json::Value>(&served.store.0.lock().unwrap()["settings"]).unwrap()["routing"]["account_plan"]["gaara-sandboxes"].clone();
     assert_eq!(plan(), "pro");

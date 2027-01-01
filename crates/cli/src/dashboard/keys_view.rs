@@ -10,7 +10,7 @@ fn makes_keys(s: Sandboxes) -> (&'static str, &'static str) {
         Sandboxes::Daytona => ("https://app.daytona.io/dashboard/keys", " It needs two permissions: write:sandboxes and delete:sandboxes."),
         Sandboxes::E2b => ("https://console.e2b.dev/?tab=keys", ""),
         Sandboxes::Blaxel => ("https://app.blaxel.ai/profile/security", " Make a personal API key: a workspace's may be refused inside its sandboxes."),
-        Sandboxes::Gaara => ("https://app.gaara.sh/keys", " Pick Full access, and no end date. With Sandboxes alone it works too, but each job starts some 15 seconds later."),
+        Sandboxes::Gaara => ("https://app.gaara.sh/keys", " Pick Full access, and no end date. With Sandboxes alone it works too, but each job starts some 5 seconds later."),
         _ => ("https://dash.freestyle.sh", ""),
     }
 }
@@ -116,7 +116,7 @@ impl Dashboard {
     /// go by it), and that a job's start is slower where the key may keep nothing.
     fn gaara_said(&mut self, plane: &Plane, k: GaaraKept) -> Result<()> {
         let word = Sandboxes::Gaara.word();
-        if !k.kept { self.flash = Some("Gaara Sandboxes is connected. Its key cannot use snapshots, so each job starts some 15 seconds later: a key with Full access starts them at once.".into()) }
+        if !k.kept { self.flash = Some("Gaara Sandboxes is connected. Its key cannot use snapshots, so each job starts some 5 seconds later: a key with Full access starts them at once.".into()) }
         let Some(plan) = k.plan.filter(|p| superci_core::catalog::plan(word, p).is_some()) else { return Ok(()) };
         let Some(status) = status_soon(plane.url(), &self.status_key) else { return Ok(()) };
         let was: Routing = serde_json::from_value(status["routing"].clone()).unwrap_or_default();

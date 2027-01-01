@@ -108,6 +108,8 @@ pub fn start_script(of: Sandboxes, work: &Work, size: Size) -> Result<String> {
     let first = match of { Sandboxes::Daytona => DOCKER, Sandboxes::Blaxel => "$sudo mkdir -p /runner/home && $sudo mount --bind /runner/home /home/runner\n$sudo hostname superci && echo '127.0.1.1 superci' | $sudo tee -a /etc/hosts >/dev/null\n",
         // (Its own name is none it finds; and a user may open 1,024 files there, where GitHub's own runners have 65,536.)
         Sandboxes::Gaara => "echo \"127.0.1.1 $(hostname)\" | $sudo tee -a /etc/hosts >/dev/null\necho 'runner - nofile 65536' | $sudo tee /etc/security/limits.d/superci.conf >/dev/null\n", _ => "" };
+    // (What a job's cache is packed with, not in Gaara's own machine: put in beside the runner, where nothing was kept.)
+    let (beside, both) = if of == Sandboxes::Gaara { ("command -v zstd >/dev/null || { $sudo apt-get update && $sudo apt-get install -y --no-install-recommends zstd; } >/dev/null 2>&1 &\n", "wait\n") } else { ("", "") };
     let info = b64(&format!("root=/home/runner\nmachine='{}, {} CPU, {} GB'\n{}", of.name(), size.cpu, size.ram_gb, crate::github::SETUP_INFO));
     Ok(format!(r#"#!/bin/bash
 rm -f "$0"
@@ -117,7 +119,7 @@ command -v sudo >/dev/null && command -v curl >/dev/null || {{ $sudo apt-get upd
 [ ! -c /dev/kvm ] || $sudo chmod 666 /dev/kvm || :
 id runner >/dev/null 2>&1 || $sudo useradd -m -s /bin/bash runner
 echo 'runner ALL=(ALL) NOPASSWD:ALL' | $sudo tee /etc/sudoers.d/superci-runner >/dev/null
-{first}! getent group docker >/dev/null || $sudo usermod -aG docker runner
+{first}{beside}! getent group docker >/dev/null || $sudo usermod -aG docker runner
 v=$(curl -fsSI https://github.com/actions/runner/releases/latest | tr -d '\r' | sed -n 's|^[Ll]ocation: .*/tag/v||p')
 has=$(cat /opt/superci-runner 2>/dev/null || :)
 [ -n "$has" ] && [ "$has" = "${{v:-$has}}" ] || {{
@@ -127,7 +129,7 @@ $sudo chown -R runner:runner /home/runner
 }}
 needs() {{ for l in libicuuc libssl libkrb5 libz; do "$(command -v ldconfig || echo /sbin/ldconfig)" -p | grep "$l\.so" >/dev/null || return 0; done; return 1; }}
 ! needs || $sudo /home/runner/bin/installdependencies.sh >/dev/null 2>&1
-{write}echo {info} | base64 -d | sudo -n -u runner bash || :
+{both}{write}echo {info} | base64 -d | sudo -n -u runner bash || :
 on=
 read -r quota period 2>/dev/null </sys/fs/cgroup/cpu.max || quota=max
 [ "$quota" = max ] || {{ n=$(( (quota + period - 1) / period )); [ "$n" -ge "$(nproc)" ] || on="taskset -c $(seq 0 $(( $(nproc) - 1 )) | shuf -n "$n" | paste -sd,)"; }}
@@ -732,6 +734,14 @@ mod tests {
         let daytona = start_script(Sandboxes::Daytona, &Work::GitHub { jit: "j".into(), check: None }, size).unwrap();
         assert!(daytona.find("nohup dockerd").unwrap() < daytona.find("usermod -aG docker").unwrap());
         // Blaxel's: the runner's folder on its disk before anything is put there; its image has Docker.
+        // Gaara's: what packs a cache put in beside the runner where it is missing, and there before the job begins; its
+        // name one it finds, and as many open files as GitHub's own.
+        let gaara = start_script(Sandboxes::Gaara, &Work::GitHub { jit: "j".into(), check: None }, size).unwrap();
+        let at = |s: &str| gaara.find(s).unwrap_or_else(|| panic!("no {s} in {gaara}"));
+        assert!(at("command -v zstd") < at("v=$(curl") && at("installdependencies.sh") < at("\nwait\n") && at("\nwait\n") < at("run.sh --jitconfig"), "{gaara}");
+        assert!(gaara.contains("127.0.1.1 $(hostname)") && gaara.contains("runner - nofile 65536") && !daytona.contains("nofile") && !daytona.contains("\nwait\n"));
+        #[cfg(unix)]
+        assert!(std::process::Command::new("bash").args(["-n", "-c", &gaara]).status().unwrap().success());
         let blaxel = start_script(Sandboxes::Blaxel, &Work::GitHub { jit: "j".into(), check: None }, size).unwrap();
         assert!(blaxel.find("mount --bind /runner/home /home/runner").unwrap() < blaxel.find("run.sh").unwrap() && blaxel.contains("$sudo hostname superci && ") && !blaxel.contains("dockerd"));
         for text in [job.clone(), daytona, blaxel, fails, asks, detached(&job)] { assert!(std::process::Command::new("bash").args(["-n", "-c", &text]).status().unwrap().success()) }
