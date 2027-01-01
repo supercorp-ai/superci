@@ -11518,7 +11518,7 @@ fn carry(mut answer: Response, workspace: &str) -> Response {
         let card: String = card.split_inclusive('>').map(|tag| {
             if tag.contains("<form ") { return format!(r#"{tag}<input type="hidden" name="w" value="{workspace}">"#) }
             match tag.split_once(r#"href="/"#).and_then(|(b, rest)| rest.split_once('"').map(|(to, after)| (b, to, after))) {
-                Some((b, to, after)) if !to.contains("w=") => format!(r#"{b}href="/{to}{}w={workspace}"{after}"#, if to.contains('?') { "&" } else { "?" }),
+                Some((b, to, after)) if !to.split(['?', '&', ';']).any(|kv| kv.starts_with("w=")) => format!(r#"{b}href="/{to}{}w={workspace}"{after}"#, if to.contains('?') { "&" } else { "?" }),
                 _ => tag.to_string(),
             }
         }).collect();
