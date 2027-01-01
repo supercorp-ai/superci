@@ -1,0 +1,29 @@
+[package]
+name = "superci-plane-server"
+description = "A SuperCI control plane on a server of somebody's own: one program, and one file with all it keeps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "superci-control-plane"
+path = "src/main.rs"
+
+[dependencies]
+superci-core = { path = "../core" }
+# (By the certificate authorities this computer goes by, a company's own among them.)
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+async-trait.workspace = true
+serde_json.workspace = true
+url.workspace = true
+futures = { version = "0.3", default-features = false, features = ["executor"] }
+# (SQLite itself comes along, built from its source.)
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+superci-testkit = { path = "../testkit" }

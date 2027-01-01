@@ -1387,8 +1387,9 @@ fn a_servers_first_computer_is_let_in_with_its_code_once() {
     ci.now.0.set(T + 3_600_000);
     assert_eq!((join(&ci, &two, &key_named(30, "TWO"), &long("t")).0, join(&ci, &three, &key_named(30, "THREE"), &long("3")).0), (404, 200));
     // With a key that is taken here already another computer comes in too, as often as it likes: a standing one, say.
-    let ci = Ci::on_a_server(Some(DEVICE));
-    for word in ["A", "B"] { assert_eq!(join(&ci, DEVICE, &key_named(30, word), &long(word)).0, 200) }
+    let standing = long("standing");
+    let ci = Ci::on_a_server(Some(&standing));
+    for word in ["A", "B"] { assert_eq!(join(&ci, &standing, &key_named(30, word), &long(word)).0, 200) }
     assert_eq!(join(&ci, "k", &key_named(30, "C"), &long("c")).0, 404);
     // Who asks to join as somebody of a CI that has nobody is told how one comes here; and in a cloud there are no codes.
     let asks_to_join = |ci: &Ci| ci.post("", "/join", json!({ "name": "mini" }));

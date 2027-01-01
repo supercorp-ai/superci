@@ -507,7 +507,7 @@ pub struct Req { method: String, path: String, query: Vec<(String, String)>, coo
 
 impl Req {
     /// One as it came from a browser at this computer. None: not an address of a dashboard's.
-    fn of(asked: crate::wire::Asked) -> Option<Req> {
+    fn of(asked: superci_core::wire::Asked) -> Option<Req> {
         let url = asked.url()?;
         let lower = |n: &str| asked.header(n).map(str::to_ascii_lowercase);
         let host = lower("host").unwrap_or_default();
@@ -521,7 +521,7 @@ impl Req {
 
 /// A request on a connection (`Err`: one longer than is taken, never read cut short); none: nothing that is one.
 fn read_request(stream: &mut TcpStream) -> Option<std::result::Result<Req, ()>> {
-    match crate::wire::read(stream, Duration::from_secs(10), |_| Some(crate::wire::BODY_MOST)) { crate::wire::Came::Asked(asked) => Req::of(asked).map(Ok), crate::wire::Came::TooLong => Some(Err(())), _ => None }
+    match superci_core::wire::read(stream, Duration::from_secs(10), |_| Some(superci_core::wire::BODY_MOST)) { superci_core::wire::Came::Asked(asked) => Req::of(asked).map(Ok), superci_core::wire::Came::TooLong => Some(Err(())), _ => None }
 }
 
 /// The name of the cookie that holds a dashboard's key: `superci_local` on the usual port, with the port after it
@@ -542,7 +542,7 @@ fn listen_on(p: u16) -> Vec<TcpListener> {
 /// A port the system says is free now (none: 0, which `listen_on` finds nothing on).
 fn system_port() -> u16 { TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_or(0, |a| a.port()) }
 
-fn write_response(stream: &mut TcpStream, r: &Response) { crate::wire::write(stream, r, false) }
+fn write_response(stream: &mut TcpStream, r: &Response) { superci_core::wire::write(stream, r, false) }
 
 /// With SUPERCI_TIMING set: how long a step of reading the clouds took, in the terminal.
 fn timed<T>(what: &str, f: impl FnOnce() -> T) -> T {
