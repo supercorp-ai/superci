@@ -2,7 +2,7 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## 0.35.0
+## 0.35.0 — 2027-01-01
 
 The control plane on a server of yours, with no cloud account
 
