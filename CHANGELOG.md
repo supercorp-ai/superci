@@ -2,6 +2,12 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## Unreleased
+
+- **A removed label can be ignored.** When another workspace or other runners take over a label you removed, jobs that wait long for it were still shown as waiting for you. The notice now has a second button, "Ignore", and `superci labels ignore NAME` does the same. Adding the label back and removing it again undoes it.
+- **A machine at AWS that is gone before its job began is replaced after two minutes.** SuperCI waited eight. It asks AWS once the machine had time to start, and the job's page says what became of each machine before the one it ran on, in AWS's words. Asked for by [@ilterugur](https://github.com/ilterugur) in [#347](https://github.com/supercorp-ai/superci/issues/347).
+- Fixed: on a phone, the window of a queue with a route job was wider than the screen, and a long workflow name cut off its run's number.
+
 ## 0.35.0 — 2027-01-01
 
 Jobs stuck on a removed label are shown, and AWS machines no longer power off at start
