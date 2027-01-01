@@ -2,7 +2,7 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## 0.36.0
+## 0.36.0 — 2027-01-01
 
 Dead AWS machines are replaced in two minutes, and jobs missed in an outage start
 
