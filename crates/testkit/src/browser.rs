@@ -17,6 +17,9 @@ impl Drop for TempDir { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&se
 /// Where Chrome may be.
 const CHROMES: [&str; 5] = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser"];
 
+/// How long a Chrome that runs may take to open its first tab: on GitHub's x64 runner, right after a build, 90 seconds.
+const FIRST_TAB: Duration = Duration::from_secs(180);
+
 fn pipe() -> (i32, i32) {
     let mut fds = [0; 2];
     assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
@@ -28,8 +31,7 @@ impl Browser {
     pub fn open(width: u32, height: u32) -> Option<Browser> { crate::needed(Browser::open_among(&CHROMES, width, height), "Chrome", crate::skips()) }
 
     /// The same, with the first of these that is there; `None` where none is. (One that is there and does not start
-    /// is no test passed: it panics. One whose first tab does not come, as when many start at once on a busy runner, is
-    /// started again once first.)
+    /// is no test passed: it panics. One that ended, or whose first tab does not come, is started again once first.)
     fn open_among(chromes: &[&str], width: u32, height: u32) -> Option<Browser> {
         let chrome = chromes.iter().find(|p| std::path::Path::new(p).exists())?;
         Some(Browser::start(chrome, width, height).or_else(|first| Browser::start(chrome, width, height).map_err(|again| format!("{first}; started again: {again}"))).unwrap())
@@ -54,9 +56,10 @@ impl Browser {
         let (tx, from) = channel();
         std::thread::spawn(move || messages(from_chrome, tx));
         let mut b = Browser { child, to, from, id: 0, session: String::new(), _profile: profile };
-        // (Its first tab is what does not come on a busy runner: started again for that. Once it has come, Chrome
-        // answers, and what it does not answer fails the test.)
-        let target = b.call("Target.createTarget", json!({ "url": "about:blank" }))?["targetId"].clone();
+        // (Its first tab is what comes late on a busy runner: one that has just built its tests writes them to its disk
+        // for a minute more, and several Chromes at once wait to be read from there. Once it has come, Chrome answers,
+        // and what it does not answer fails the test.)
+        let target = b.call_within("Target.createTarget", json!({ "url": "about:blank" }), FIRST_TAB)?["targetId"].clone();
         b.session = b.call("Target.attachToTarget", json!({ "targetId": target, "flatten": true })).unwrap()["sessionId"].as_str().unwrap_or_default().to_string();
         b.call("Page.enable", json!({})).unwrap();
         b.call("Runtime.enable", json!({})).unwrap();
@@ -64,12 +67,15 @@ impl Browser {
     }
 
     /// One command, to the tab (once attached), and its result.
-    pub fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+    pub fn call(&mut self, method: &str, params: Value) -> Result<Value, String> { self.call_within(method, params, Duration::from_secs(30)) }
+
+    /// The same, answered within that time. (A Chrome that ended has closed its pipe: said at once.)
+    fn call_within(&mut self, method: &str, params: Value, time: Duration) -> Result<Value, String> {
         self.id += 1;
         let mut msg = json!({ "id": self.id, "method": method, "params": params });
         if !self.session.is_empty() { msg["sessionId"] = json!(self.session) }
         self.to.write_all(format!("{msg}\0").as_bytes()).map_err(|e| e.to_string())?;
-        let until = Instant::now() + Duration::from_secs(30);
+        let until = Instant::now() + time;
         loop {
             let v = self.from.recv_timeout(until.saturating_duration_since(Instant::now())).map_err(|_| format!("Chrome did not answer {method}"))?;
             if v["id"] == self.id {
@@ -221,6 +227,12 @@ mod tests {
         tx.send(json!({ "id": 1, "error": { "message": "no" } })).unwrap();
         let mut b = standing(sink(), from);
         assert!(b.call("Page.enable", json!({})).is_err_and(|e| e.contains("no")));
+        // (One that comes late is waited for as long as was said, and no longer.)
+        let (tx, from) = channel();
+        let mut b = standing(sink(), from);
+        assert_eq!(b.call_within("Page.enable", json!({}), Duration::from_millis(1)), Err("Chrome did not answer Page.enable".to_string()));
+        std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(200)); tx.send(json!({ "id": 2, "result": { "late": true } })) });
+        assert_eq!(b.call_within("Page.enable", json!({}), FIRST_TAB), Ok(json!({ "late": true })));
     }
 
     #[test]

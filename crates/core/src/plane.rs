@@ -614,6 +614,8 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub spot_waited_ms: Option<u64>,
     /// What machines it had before this one cost (each one that never took it, stopped for a new one: `again`).
     #[serde(default, skip_serializing_if = "is_zero_f64")] pub earlier_usd: f64,
+    /// Those machines, in order: what became of each (see `unplace`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub earlier: Vec<Earlier>,
     /// Kept off spot machines, and the account's on-demand limit did not let its machine start: asked on a spot
     /// machine again, whatever kept it off them (and kept there: it waits for one rather than for that limit).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub spot_again: bool,
@@ -681,6 +683,10 @@ pub struct Ask { pub at: u64, pub kind: String, #[serde(default, skip_serializin
     #[serde(default, skip_serializing_if = "is_zero_f64")] pub usd: f64 }
 
 fn is_zero_f64(v: &f64) -> bool { *v == 0.0 }
+
+/// A machine a job had before the one it has: from when to when (ms), and why it was taken off it.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Earlier { pub from_ms: u64, pub to_ms: u64, pub why: String }
 
 /// What a machine said of its own start (see `aws::with_hello`), by its own clock: how long after its kernel started
 /// its start-up script began (seconds), when the script began, when it began reading the runner's files, when it was
@@ -2199,6 +2205,8 @@ fn at_place<'a>(jobs: impl Iterator<Item = &'a Job>, place: &str) -> u32 { jobs.
 /// job to that runner, let it be deleted all the same, and gave the job out again only a minute later (about one time in
 /// ten, whichever the provider). Left there, the runner takes the job at once; with none, it is taken back after this.
 const IDLE_KEPT_MS: u64 = 20_000;
+/// How long a machine at AWS has to come up before it is asked after.
+const AWS_UP_MS: u64 = 90_000;
 
 /// How long a job has run before GitHub is asked whether it still does, and how often; and of how many at a time (see
 /// `over_untold`).
@@ -2794,6 +2802,7 @@ impl<'a> ControlPlane<'a> {
             ("GET", "/workflows") => self.workflows_listed().await,
             ("GET", "/workflows/past") => self.past_jobs(&url).await,
             ("GET", "/labels/check") => self.labels_checked(&url).await,
+            ("POST", "/labels/ignore") => self.ignore_label(&req).await,
             ("GET", "/run") => self.run_kept(&url).await,
             // What GitHub says of the events it sent here lately, for whoever may read: whether each arrived, and (one
             // by its id) where it was sent and what was answered. To see why a job never got a machine.
@@ -2817,9 +2826,9 @@ impl<'a> ControlPlane<'a> {
                 let Some(gl) = self.gitlab_by(body["gitlab"].as_str().unwrap_or_default()) else { return Ok(Response::text(409, "GitLab is not connected")) };
                 let hook = format!("{plane_url}/gitlab/webhook");
                 let ids: Vec<(u64, bool)> = if body["refresh"] == true {
-                    gitlab::projects(self.http, gl, &hook).await?.into_iter().filter(|p| p.enabled).map(|p| (p.id, true)).collect()
+                    gitlab::sending(self.http, gl, &hook).await?.into_iter().map(|p| (p.id, true)).collect()
                 } else if body["all_off"] == true {
-                    gitlab::projects(self.http, gl, &hook).await?.into_iter().filter(|p| p.enabled).map(|p| (p.id, false)).collect()
+                    gitlab::sending(self.http, gl, &hook).await?.into_iter().map(|p| (p.id, false)).collect()
                 } else if body["all_on"] == true {
                     gitlab::projects(self.http, gl, &hook).await?.into_iter().filter(|p| !p.enabled).map(|p| (p.id, true)).collect()
                 } else { vec![(body["id"].as_u64().ok_or("which project?")?, body["enabled"] == true)] };
@@ -3099,7 +3108,7 @@ impl<'a> ControlPlane<'a> {
         let (mut projects, mut runners, mut installations) = (0, 0, 0);
         for gl in self.config.gitlabs() {
             let hook = format!("{plane_url}/gitlab/webhook");
-            for p in gitlab::projects(self.http, gl, &hook).await?.into_iter().filter(|p| p.enabled) {
+            for p in gitlab::sending(self.http, gl, &hook).await? {
                 gitlab::set_project(self.http, gl, p.id, &hook, false).await?;
                 projects += 1;
             }
@@ -3195,7 +3204,7 @@ impl<'a> ControlPlane<'a> {
         let mut projects = 0;
         for gl in self.config.gitlabs().filter(|_| from.starts_with("https://")) {
             let (old, new) = (format!("{from}/gitlab/webhook"), format!("{plane_url}/gitlab/webhook"));
-            for p in gitlab::projects(self.http, gl, &old).await?.into_iter().filter(|p| p.enabled) {
+            for p in gitlab::sending(self.http, gl, &old).await? {
                 gitlab::set_project(self.http, gl, p.id, &new, true).await?;
                 gitlab::set_project(self.http, gl, p.id, &old, false).await?;
                 projects += 1;
@@ -3725,20 +3734,27 @@ impl<'a> ControlPlane<'a> {
     async fn status(&self, req: &Request, who: &Asker) -> Result<Response> {
         // `light`: asked only to see a setting take (after each change): without what GitHub has to be asked for.
         let light = url::Url::parse(&req.url).is_ok_and(|u| u.query_pairs().any(|(k, v)| k == "light" && v == "1"));
-        let mut installed = vec![];
-        for app in self.config.apps().filter(|_| !light) { installed.extend(github::installations(self.http, app, self.clock.now_ms()).await.unwrap_or_default().into_iter().map(|i| (app.id, i))) }
+        // (Each App installed somewhere, or nowhere; of one GitHub does not say, neither.)
+        let (mut installed, mut told) = (vec![], BTreeMap::new());
+        for app in self.config.apps().filter(|_| !light) {
+            if let Ok(on) = github::installations(self.http, app, self.clock.now_ms()).await {
+                told.insert(app.id, !on.is_empty());
+                installed.extend(on.into_iter().map(|i| (app.id, i)));
+            }
+        }
         // (What is kept as one record each, read together: a store may be a tenth of a second away, every time.)
-        let keys: Vec<String> = [BILLS.to_string(), BUDGET_STOPPED_KEY.to_string(), CLOUD_SAYS_KEY.to_string(), format!("autowould:{}", label_rows::month_of(self.clock.now_ms())), beside::BESIDE.to_string(), MINUTES_COUNTED.to_string()].into_iter()
+        let keys: Vec<String> = [BILLS.to_string(), BUDGET_STOPPED_KEY.to_string(), CLOUD_SAYS_KEY.to_string(), format!("autowould:{}", label_rows::month_of(self.clock.now_ms())), beside::BESIDE.to_string(), MINUTES_COUNTED.to_string(), gone_labels::KNOWN.to_string()].into_iter()
             .chain(installed.iter().map(|(_, i)| app_asks::later(i.id))).collect();
         let mut kept = self.store.get_many(&keys).await?.into_iter();
-        let [bills, budget_stopped, cloud_says, auto_would, beside, minutes_counted] = std::array::from_fn(|_| kept.next().flatten());
+        let [bills, budget_stopped, cloud_says, auto_would, beside, minutes_counted, labels_known] = std::array::from_fn(|_| kept.next().flatten());
         let read = |kept: Option<String>| kept.and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok());
+        self.keep_new_label(labels_known.as_deref()).await;
         let installations: Vec<serde_json::Value> = installed.into_iter().zip(kept).map(|((app, i), later)| serde_json::json!({ "account": i.account, "repositories": i.selection, "id": i.id, "permissions": i.permissions, "app": app, "later": read(later).unwrap_or_else(|| serde_json::json!([])) })).collect();
         // Each App (one per organization), with what it asks GitHub for.
         let mut apps = vec![];
         for app in self.config.apps() {
             let permissions = self.app_permissions(app).await;
-            apps.push(serde_json::json!({ "id": app.id, "slug": self.app_slug(app), "owner": app.owner, "org": app.owner_is_org, "host": app.host, "permissions": permissions }));
+            apps.push(serde_json::json!({ "id": app.id, "slug": self.app_slug(app), "owner": app.owner, "org": app.owner_is_org, "host": app.host, "permissions": permissions, "installed": told.get(&app.id) }));
         }
         let mut gitlabs = vec![];
         for gl in self.config.gitlabs() {
@@ -3778,7 +3794,8 @@ impl<'a> ControlPlane<'a> {
             "plane": self.config.plane_id, "label": self.config.label, "labels": self.config.labels(), "name": self.config.name(),
             "app": self.config.app.as_ref().map(|a| serde_json::json!({ "id": a.id, "slug": self.app_slug(a), "owner": a.owner, "org": a.owner_is_org, "host": a.host })),
             "apps": apps,
-            "installations": installations,
+            // (None told of, and not because there is none: not known.)
+            "installations": if installations.is_empty() && told.len() < self.config.apps().count() { serde_json::Value::Null } else { installations.into() },
             "aws": aws,
             "aws_regions": aws.as_ref().map(|a| self.aws_regions(a)).unwrap_or_default(),
             "aws_further": self.further_aws().await?,
@@ -3871,6 +3888,7 @@ impl<'a> ControlPlane<'a> {
             "routes_waiting": self.routes_waiting().await?,
             // Jobs that wait for a label this CI answers to no more (see `gone_labels`).
             "labels_gone": self.labels_gone().await?,
+            "labels_removed": self.labels_removed(labels_known),
             // Another SuperCI whose machines take jobs labelled for this one.
             "beside": self.beside(beside),
             "jobs": with_machines,
@@ -3968,6 +3986,9 @@ impl<'a> ControlPlane<'a> {
             until_now.ended_ms = Some(now);
             until_now.earlier_usd = 0.0;
             j.earlier_usd += job_usd(&until_now, now);
+            // (The last twenty: a job GitHub holds for a day has a machine every quarter of an hour.)
+            j.earlier.drain(..j.earlier.len().saturating_sub(19));
+            j.earlier.push(Earlier { from_ms: j.launched_ms.unwrap_or(j.at_ms), to_ms: now, why: why.trim_end_matches("; trying again").to_string() });
             // Its rate and start go with it (the next machine sets its own): a job with none is charged what its
             // machines cost, `earlier_usd`, and nothing for its wait.
             (j.usd_per_hour, j.waiting_usd_per_hour, j.launched_ms) = (None, None, None);
@@ -4288,11 +4309,15 @@ impl<'a> ControlPlane<'a> {
         Ok(Response::text(202, "ok"))
     }
 
-    /// Whether a queued job's event is one sent again (see `redeliver_failed`) for a job that waits no more: meanwhile it
-    /// began on another job's machine, or ended. A machine for it would wait for nothing. Not known: it waits.
+    /// Whether a queued job's event is one sent again (see `redeliver_failed`), or come long after its job was made
+    /// (GitHub was behind with its events, someone pressed Redeliver on its page), for a job that waits no more: meanwhile
+    /// it began on another job's machine, or ended. A machine for it would wait for nothing. Not known: it waits.
     async fn began_before(&self, req: &Request, ev: &github::JobEvent, app: &App) -> bool {
-        let Some(guid) = req.header("x-github-delivery") else { return false };
-        if !matches!(self.store.get(&format!("redelivered:{guid}")).await, Ok(Some(_))) { return false }
+        // (A job GitHub held back till now, for an approval, is made long before as well: one question more, and it waits.)
+        if ev.created_ms.is_none_or(|at| self.clock.now_ms().saturating_sub(at) <= TOLD_LATE_MS) {
+            let Some(guid) = req.header("x-github-delivery") else { return false };
+            if !matches!(self.store.get(&format!("redelivered:{guid}")).await, Ok(Some(_))) { return false }
+        }
         let Ok(token) = self.installation_token(app, ev.installation_id).await else { return false };
         github::job_status(self.http, &app.api(), &token, &ev.repo, ev.job_id).await.is_ok_and(|s| matches!(s.as_str(), "in_progress" | "completed"))
     }
@@ -8864,6 +8889,26 @@ impl<'a> ControlPlane<'a> {
         done
     }
 
+    /// The machines at AWS that had time to come up and began no job, and have ended, as AWS says now: by their ids, each
+    /// with why. One request for all of an account's in a region. Where AWS does not answer, none of them: a machine that
+    /// never began its job is replaced after its 8 minutes either way.
+    async fn gone_at_aws(&self, plane_url: &str, kept: &[(String, Job)], now: u64) -> BTreeMap<String, String> {
+        let mut quiet: BTreeMap<(&str, Option<&str>), Vec<&str>> = BTreeMap::new();
+        for (_, j) in kept {
+            let waited = now.saturating_sub(j.launched_ms.unwrap_or(j.at_ms));
+            let asks = j.state == "launched" && !j.seen_in_progress && waited > AWS_UP_MS && self.config.records.provider_of(&j.cloud) == "aws";
+            if let Some(id) = j.machine_id.as_deref().filter(|_| asks) { quiet.entry((&j.cloud, j.region.as_deref())).or_default().push(id) }
+        }
+        let mut gone = BTreeMap::new();
+        for ((cloud, region), ids) in quiet {
+            let Ok(Some(a)) = self.aws_connection_of(cloud).await else { continue };
+            let Ok(c) = self.aws_creds(plane_url, &a).await else { continue };
+            // (As many as one filter may name.)
+            for ids in ids.chunks(200) { gone.extend(aws::ended_machines(self.http, region.unwrap_or(&a.region), &c, ids, now).await.unwrap_or_default()) }
+        }
+        gone
+    }
+
     /// The sweep: each job still cared for, looked at once (see `alarm`). What it reads of the live jobs and the spend
     /// it reads once (see `Cache::sweeping`); what another request writes meanwhile, the next sweep sees.
     async fn sweep(&self) -> Result<()> {
@@ -8914,6 +8959,8 @@ impl<'a> ControlPlane<'a> {
         // Jobs GitHub holds are asked after a few at a time, in turn (see `HELD_ASKED`).
         let (held, mut nth) = (kept.iter().filter(|(_, j)| j.state == "waiting" && j.held_by_github).count(), 0);
         let first = (now / 60_000) as usize * HELD_ASKED % held.max(1);
+        // The machines at AWS that had time to come up and began nothing, and are gone already.
+        let ended = self.gone_at_aws(&plane_url, &kept, now).await;
         // (One that cannot be looked at ends the look at the rest, but not the starts of the jobs that wait.)
         let looked: Result<()> = async {
         for (key, mut j) in kept {
@@ -9031,8 +9078,10 @@ impl<'a> ControlPlane<'a> {
             // placed again, twice at most, then the job fails with why (GitHub would otherwise keep it queued for a day).
             if j.state == "launched" && !j.seen_in_progress {
                 let age = now.saturating_sub(j.launched_ms.unwrap_or(j.at_ms));
-                let (wait, up_by) = if self.config.records.provider_of(&j.cloud) == "aws" { (8 * 60_000, 90_000) } else { (3 * 60_000, 60_000) };
-                let late = before(wait, age);
+                let (wait, up_by) = if self.config.records.provider_of(&j.cloud) == "aws" { (8 * 60_000, AWS_UP_MS) } else { (3 * 60_000, 60_000) };
+                // (One AWS says is gone is waited for no longer.)
+                let dead = j.machine_id.as_ref().and_then(|id| ended.get(id));
+                let late = before(wait, age) || dead.is_some();
                 // (Its own job took the machine kept of a cancelled one, see `IDLE_KEPT_MS`: this one is for nobody, and
                 // is asked about as soon as that long has gone by.)
                 let spare = match j.for_job { Some(t) => get_json::<Job>(self.store, &format!("job:{t}")).await?.is_some_and(|t| t.idle_since.is_some()), None => false };
@@ -9196,7 +9245,8 @@ impl<'a> ControlPlane<'a> {
                         // one whose beginning was not told yet. Its machine is left to that job, and the job it is for
                         // waits for its events, as for any runner another job took.)
                         let given = |taken: Result<bool>| match taken { Ok(false) => true, Err(_) => age < 2 * wait, Ok(true) => false };
-                        if waits_there && j.provider.is_empty() && j.for_job.is_none() && self.runner_waits(&j, &github).await {
+                        // (Nor is a runner whose machine is gone waiting, whatever GitHub still says of it.)
+                        if dead.is_none() && waits_there && j.provider.is_empty() && j.for_job.is_none() && self.runner_waits(&j, &github).await {
                             if given(self.let_go(&mut j).await) { active += 1; continue }
                             self.stop_machine(&plane_url, &j).await;
                             j.held_until_ms = Some(now + HELD_MS);
@@ -9207,10 +9257,15 @@ impl<'a> ControlPlane<'a> {
                         }
                         if given(self.let_go(&mut j).await) { active += 1; continue }
                         self.stop_machine(&plane_url, &j).await;
-                        if j.retries >= 2 {
+                        // (Three machines that did not come up took 24 minutes. Those that are gone are known in two each:
+                        // six of them, so that trouble at AWS that passes in some minutes fails no job it did not before.)
+                        if j.retries >= if dead.is_some() { 5 } else { 2 } {
                             self.withdraw_runner(&j).await;
                             j.state = "failed".into();
-                            let why = format!("{place} did not start a machine for it, three times");
+                            let why = match dead {
+                                Some(said) => format!("its machines at {place} were gone before they began it, six times ({place} says: {said})"),
+                                None => format!("{place} did not start a machine for it, three times"),
+                            };
                             j.error = Some(why.clone());
                             j.ended_ms.get_or_insert(now);
                             self.keep(&key, &j).await?;
@@ -9219,7 +9274,11 @@ impl<'a> ControlPlane<'a> {
                             if waits_there && j.for_job.is_none() { self.fail_fast(&plane_url, &mut j, &why).await }
                         } else {
                             j.retries += 1;
-                            self.again(&plane_url, &key, &mut j, &format!("{place} did not start its machine; trying again")).await?;
+                            let why = match dead {
+                                Some(said) => format!("its machine at {place} was gone before it began the job ({place} says: {said}); trying again"),
+                                None => format!("{place} did not start its machine; trying again"),
+                            };
+                            self.again(&plane_url, &key, &mut j, &why).await?;
                             if j.state == "waiting" { waiting += 1 } else { active += 1 }
                         }
                         continue;
@@ -9349,13 +9408,13 @@ impl<'a> ControlPlane<'a> {
             if let Some(j) = get_json::<Job>(self.store, &format!("job:{}", k.trim_start_matches("keeping:"))).await.ok().flatten() { self.stop_machine(&plane_url, &j).await; }
             let _ = self.store.delete(&k).await;
         }
-        self.redeliver_failed().await;
+        let more = self.redeliver_failed().await;
         self.over_untold(&plane_url, unsure, now).await;
         self.untold_gitlab(&plane_url, now).await;
         let moved_lately = self.untold(&plane_url, now).await;
-        // Every 20 seconds while jobs wait for room; every minute while machines are up, or just after a move here;
-        // every five otherwise (redeliveries, jobs not told of).
-        self.timer.wake_in(if waiting > 0 { 20_000 } else if active > 0 || moved_lately { 60_000 } else { 300_000 }).await?;
+        // Every 20 seconds while jobs wait for room; every minute while machines are up, events are still to be asked for
+        // again, or just after a move here; every five otherwise (redeliveries, jobs not told of).
+        self.timer.wake_in(if waiting > 0 { 20_000 } else if active > 0 || moved_lately || more { 60_000 } else { 300_000 }).await?;
         Ok(())
     }
 
@@ -9623,7 +9682,9 @@ impl<'a> ControlPlane<'a> {
                 Some((p, at)) if now.saturating_sub(at) < 15 * 60_000 => p,
                 _ => {
                     let Ok(all) = gitlab::projects(self.http, gl, &format!("{plane_url}/gitlab/webhook")).await else { continue };
-                    let on: Vec<(u64, String)> = all.into_iter().filter(|p| p.enabled).map(|p| (p.id, p.path)).collect();
+                    // (One GitLab did not say this of: as it was.)
+                    let was: Vec<u64> = kept.into_iter().flat_map(|(p, _)| p).map(|(id, _)| id).collect();
+                    let on: Vec<(u64, String)> = all.into_iter().filter(|p| p.enabled || (p.unread && was.contains(&p.id))).map(|p| (p.id, p.path)).collect();
                     let _ = put_json(self.store, &known, &(on.clone(), now)).await;
                     on
                 }
@@ -9683,22 +9744,79 @@ impl<'a> ControlPlane<'a> {
         changed
     }
 
-    /// A webhook that failed while the runtime restarted (a secret changed, a new version) would leave its job waiting
-    /// forever: GitHub does not retry. So failed deliveries from the last 30 minutes are asked for again, once each.
-    async fn redeliver_failed(&self) {
+    /// An event GitHub could not hand over (this control plane restarted, its host let nothing in, its address led
+    /// nowhere) would leave its job waiting forever: GitHub keeps it three days, and sends it again only when asked. So
+    /// each since the last look is asked for, however long that is. One that fails once more is asked for again after
+    /// GitHub got another through, `TRIES_AGAIN` times at most; while it gets none through, the newest alone is, every
+    /// five minutes, which tells when it does. Whether some are still to be asked for.
+    async fn redeliver_failed(&self) -> bool {
         let now = self.clock.now_ms();
+        let mut more = false;
         for app in self.config.apps() {
-            let Ok(failed) = github::failed_deliveries(self.http, app, now.saturating_sub(30 * 60_000), now).await else { continue };
-            // (Some side by side: a host that let nothing in for half a minute leaves a hundred.)
-            for some in failed.chunks(10) {
-                futures::future::join_all(some.iter().map(async |(id, guid)| {
-                    let key = format!("redelivered:{guid}");
-                    if matches!(self.store.put_if_absent(&key, now.to_string()).await, Ok(true)) { let _ = self.store.put_until(&key, now.to_string(), now + 86_400_000).await; let _ = github::redeliver(self.http, app, *id, now).await; }
-                })).await;
+            // Since when some may still be to be asked for. (Not known just now: the next time. None kept: half an hour.)
+            let place = format!("undelivered:{}", app.id);
+            let Ok(kept) = get_json::<u64>(self.store, &place).await else { continue };
+            let since = kept.unwrap_or(now.saturating_sub(30 * 60_000)).max(now.saturating_sub(DELIVERIES_KEPT_MS));
+            let Ok(token) = github::app_token(app, now) else { continue };
+            let Ok((failed, handed)) = github::undelivered(self.http, app, &token, since).await else { continue };
+            let marks: BTreeMap<String, String> = if failed.is_empty() { BTreeMap::new() } else {
+                let Ok(marks) = self.store.list("redelivered:").await else { continue };
+                marks.into_iter().collect()
+            };
+            // Those to ask for now, each with the mark it has and how many times it was asked for since others got in;
+            // and those that wait for GitHub to get through at all, each with when it was asked for last.
+            let (mut due, mut shut) = (vec![], vec![]);
+            for f in &failed {
+                let mark = marks.get(&format!("redelivered:{}", f.guid));
+                match mark.map(|m| m.split(' ').filter_map(|n| n.parse::<u64>().ok()).collect::<Vec<_>>()).as_deref() {
+                    None => due.push((f, mark, 0)),
+                    Some([asked, id, times]) if *id != f.id => if handed.is_none_or(|at| at <= f.at_ms) { shut.push((f, mark, *times, *asked)) } else if *times < TRIES_AGAIN { due.push((f, mark, times + 1)) },
+                    // (Asked for as it stands here: it came since, or is on its way.)
+                    _ => {}
+                }
             }
+            let mut open: Vec<u64> = shut.iter().map(|(f, ..)| f.at_ms).collect();
+            if due.is_empty() { due.extend(shut.pop().filter(|(_, _, _, asked)| now.saturating_sub(*asked) >= 5 * 60_000).map(|(f, mark, times, _)| (f, mark, times))) }
+            let just = marks.values().filter(|m| m.split(' ').next().and_then(|at| at.parse::<u64>().ok()).is_some_and(|at| now.saturating_sub(at) < 60_000)).count();
+            let later = due.split_off(due.len().min(ASKED_A_MINUTE.saturating_sub(just)));
+            open.extend(later.iter().map(|(f, ..)| f.at_ms));
+            // (Ten side by side. Once one is not taken, the others are left for the next time.)
+            let mut refused = false;
+            for some in due.chunks(10) {
+                let taken = if refused { vec![false; some.len()] } else { futures::future::join_all(some.iter().map(async |(f, mark, times)| self.ask_again(app, &token, f, mark.map(String::as_str), *times).await)).await };
+                refused |= taken.contains(&false);
+                open.extend(some.iter().zip(taken).filter(|(_, taken)| !taken).map(|((f, ..), _)| f.at_ms));
+            }
+            more |= !later.is_empty() && !refused;
+            let from = open.into_iter().min().unwrap_or(now).saturating_sub(LISTED_LATE_MS);
+            if kept.is_none_or(|k| k + LISTED_LATE_MS <= from) { let _ = put_json(self.store, &place, &from).await; }
         }
+        more
+    }
+
+    /// An event asked for again, and marked with when, by which of its deliveries, and how many times since others got in
+    /// (one that comes with a mark is looked at before it starts a machine, see `began_before`). Whether GitHub took that; if
+    /// not, its mark is as it was.
+    async fn ask_again(&self, app: &App, token: &str, f: &github::Undelivered, was: Option<&str>, times: u64) -> bool {
+        let now = self.clock.now_ms();
+        let (key, until) = (format!("redelivered:{}", f.guid), now + DELIVERIES_KEPT_MS + 86_400_000);
+        if !matches!(self.store.swap_until(&key, was, format!("{now} {} {times}", f.id), Some(until)).await, Ok(true)) { return false }
+        if github::redeliver(self.http, app, token, f.id).await.is_ok() { return true }
+        let _ = match was { Some(was) => self.store.put_until(&key, was.into(), until).await, None => self.store.delete(&key).await };
+        false
     }
 }
+
+/// How long after a job was made its event is late: its job is asked after before a machine is started for it.
+const TOLD_LATE_MS: u64 = 10 * 60_000;
+/// How long GitHub keeps what it delivered, and how late it may list one.
+const DELIVERIES_KEPT_MS: u64 = 3 * 86_400_000;
+const LISTED_LATE_MS: u64 = 10 * 60_000;
+/// How many events are asked for again in a minute at most, and how many times one is that fails again while others get
+/// in. (GitHub takes 900 points a minute of one kind of call, and each of these is five:
+/// docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api. Past that it would refuse the App's other calls.)
+const ASKED_A_MINUTE: usize = 150;
+const TRIES_AGAIN: u64 = 3;
 
 /// Where the ref a machine's runner said is kept (before that, the code to say it with), and that a repository's jobs are
 /// to say theirs: see `ControlPlane::ref_hook`.

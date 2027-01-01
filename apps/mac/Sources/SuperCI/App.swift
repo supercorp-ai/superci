@@ -278,7 +278,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// The window, at a page (brought forward when open).
     func open(_ page: Page) {
         window.page = page
-        if let w = windows["main"] { forward(w); return }
+        if let w = windows["main"] { window.reload(); forward(w); return }
         let w = NSWindow(contentViewController: NSHostingController(rootView: MainView(model: model, w: window, act: act).font(.inter(13))))
         w.title = "SuperCI"
         w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]

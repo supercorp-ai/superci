@@ -850,6 +850,76 @@ fn a_machine_that_never_begins_its_job_is_tried_again_then_the_job_fails() {
     assert_eq!((starts(), job(&store, 7)["state"].as_str(), job(&store, 7)["error"].as_str()), (3, Some("failed"), Some("Cloudflare did not start a machine for it, three times")));
 }
 
+/// (#347) A machine at AWS that is gone before it began its job (it powered itself off at its start, a disk that could not
+/// be made, a spot machine taken back in its first minute) is replaced as soon as it has had time to come up and AWS says
+/// that it is gone, with what AWS says of it: not after the 8 minutes that one only slow to start may take. AWS is asked
+/// of every such machine in one request, and what it answers here is what it said of one on 2027-01-01.
+#[test]
+fn a_machine_at_aws_that_is_gone_before_its_job_began_is_replaced_once_aws_says_so() {
+    const GONE: &str = include_str!("fixtures/aws/machine-gone.xml");
+    let why = "Client.InstanceInitiatedShutdown: Instance initiated shutdown";
+    // What AWS says of the machine (its state, or none: it does not answer), and after how long the job's second machine
+    // is asked for, if it is before the third minute is over.
+    for (says, replaced) in [(Some("terminated"), true), (Some("shutting-down"), true), (Some("stopped"), true), (Some("running"), false), (Some("pending"), false), (None, false)] {
+        let clouds = With(FakeClouds::default(), |_: &Request, body: &str| body.contains("Action=DescribeInstances").then(|| match says {
+            Some(state) => Response::new(200, "text/xml", GONE.replace("<name>terminated</name>", &format!("<name>{state}</name>"))),
+            None => Response::new(503, "text/xml", "<Response><Errors><Error><Code>Unavailable</Code><Message>The service is unavailable.</Message></Error></Errors></Response>"),
+        }));
+        let (store, wakes, cache, clock) = (Mem::default(), Wakes::default(), Cache::default(), MovingClock(std::cell::Cell::new(1_790_000_000_000)));
+        let mut config = Config::new(PLANE_ID.into());
+        odd_plane(&mut config);
+        (config.aws_own, config.aws_own_creds) = own_aws();
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+        block_on(plane.handle(webhook("queued", None)));
+        let asked = |action: &str| clouds.0.calls.borrow().iter().filter(|c| c.2.contains(&format!("Action={action}"))).map(|c| c.2.clone()).collect::<Vec<_>>();
+        assert_eq!((asked("RunInstances").len(), job(&store, 7)["machine_id"].as_str()), (1, Some("i-0abc")));
+        // In its first minute it may still be coming up: AWS is not asked.
+        clock.0.set(clock.0.get() + 60_000);
+        block_on(plane.alarm()).unwrap();
+        assert_eq!((asked("RunInstances").len(), asked("DescribeInstances").len()), (1, 0), "{says:?}");
+        clock.0.set(clock.0.get() + 60_000);
+        block_on(plane.alarm()).unwrap();
+        let j = job(&store, 7);
+        assert_eq!((asked("RunInstances").len(), j["retries"].as_u64().unwrap_or(0), j["state"].as_str()), if replaced { (2, 1, Some("launched")) } else { (1, 0, Some("launched")) }, "{says:?}: {j}");
+        assert_eq!(asked("DescribeInstances").len(), 1, "{says:?}");
+        // (Its runner is taken back from GitHub.)
+        assert_eq!(clouds.0.calls.borrow().iter().any(|c| c.0 == "DELETE" && c.1.contains("/actions/runners/")), replaced, "{says:?}");
+        // What became of it stays in the job's record, for its page: from when to when it was the job's, and why not longer.
+        assert_eq!(j["earlier"], if replaced { serde_json::json!([{ "from_ms": 1_790_000_000_000u64, "to_ms": 1_790_000_120_000u64, "why": format!("its machine at AWS was gone before it began the job (AWS says: {why})") }]) } else { serde_json::Value::Null }, "{says:?}");
+        // One that is not gone has its 8 minutes, as ever.
+        clock.0.set(clock.0.get() + 7 * 60_000);
+        if !replaced {
+            block_on(plane.alarm()).unwrap();
+            assert_eq!((asked("RunInstances").len(), job(&store, 7)["retries"].as_u64()), (2, Some(1)), "{says:?}: {}", job(&store, 7));
+        }
+    }
+}
+
+/// (#347) Machines that are gone each time: the job is tried for some ten minutes, on six of them, then fails with what AWS
+/// says of the last. However many jobs wait so, AWS is asked once a minute for all of them.
+#[test]
+fn a_job_whose_machines_at_aws_are_gone_each_time_fails_with_what_aws_says() {
+    const GONE: &str = include_str!("fixtures/aws/machine-gone.xml");
+    let clouds = With(FakeClouds::default(), |_: &Request, body: &str| body.contains("Action=DescribeInstances").then(|| Response::new(200, "text/xml", GONE)));
+    let (store, wakes, cache, clock) = (Mem::default(), Wakes::default(), Cache::default(), MovingClock(std::cell::Cell::new(1_790_000_000_000)));
+    let mut config = Config::new(PLANE_ID.into());
+    odd_plane(&mut config);
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    for id in [7, 8] { block_on(plane.handle(job_event("queued", id, "acme/app", None))); }
+    let asked = |action: &str| clouds.0.calls.borrow().iter().filter(|c| c.2.contains(&format!("Action={action}"))).count();
+    for n in 1..=6 {
+        assert_eq!((asked("RunInstances"), asked("DescribeInstances"), job(&store, 7)["state"].as_str()), (2 * n, n - 1, Some("launched")), "{}", job(&store, 7));
+        clock.0.set(clock.0.get() + 100_000);
+        block_on(plane.alarm()).unwrap();
+    }
+    for id in [7, 8] {
+        let j = job(&store, id);
+        assert_eq!((j["state"].as_str(), j["error"].as_str(), j["earlier"].as_array().map(Vec::len)),
+            (Some("failed"), Some("its machines at AWS were gone before they began it, six times (AWS says: Client.InstanceInitiatedShutdown: Instance initiated shutdown)"), Some(5)), "{j}");
+    }
+}
+
 /// GitHub as it answers with job 7 at `status` ("waiting": held for an environment's approval), and each runner of ours
 /// online, running a job while `busy` holds (and then refusing to be taken back, as GitHub does).
 fn github_saying<'a>(status: &'a std::cell::Cell<&'static str>, busy: &'a std::cell::Cell<bool>) -> impl Fn(&Request, &str) -> Option<Response> + 'a {
@@ -4697,7 +4767,7 @@ fn a_github_enterprise_server_is_asked_at_its_own_address() {
             ("GET", "/app") => json(200, serde_json::json!({ "permissions": { "organization_self_hosted_runners": "write", "actions": "write", "metadata": "read" } })),
             ("GET", "/repos/corp/api/actions/jobs/32") => json(200, serde_json::json!({ "status": "completed" })),
             ("DELETE", "/orgs/corp/actions/runners/9") => Response::new(204, "application/json", ""),
-            ("GET", "/app/hook/deliveries?per_page=100") => json(200, serde_json::json!([])),
+            ("GET", "/app/hook/deliveries?per_page=100&status=failure") => json(200, serde_json::json!([])),
             _ => Response::new(404, "text/plain", format!("unexpected {} {}", r.method, r.url)),
         })
     });
@@ -5870,7 +5940,7 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     for (key, status) in [("superci_read_one-that-ended", 401), ("superci_read_never-made-here", 401), ("", 404)] { assert_eq!(ask("GET", "/status", key).status, status, "{key}") }
     assert!(String::from_utf8_lossy(&ask("GET", "/status", "superci_read_one-that-ended").body).starts_with(superci_core::plane::KEY_REFUSED));
     // It changes nothing: what the dashboard's key may do is refused to it, as needing a device's key.
-    for path in ["/costs", "/gitlab/projects", "/leave", "/aws/forget", "/sandboxes/stop", "/move/export", "/github/uninstall", "/permissions/given", "/permissions/later"] {
+    for path in ["/costs", "/gitlab/projects", "/leave", "/aws/forget", "/sandboxes/stop", "/move/export", "/github/uninstall", "/permissions/given", "/permissions/later", "/labels/ignore"] {
         assert_eq!(ask("POST", path, agent).status, 403, "{path}");
     }
     assert_ne!(ask("POST", "/permissions/given", dashboard).status, 404);
@@ -7149,9 +7219,9 @@ fn a_machine_that_is_no_longer_idle_when_the_sweep_comes_to_it_is_left_alone() {
     assert_eq!((job(&store, 7)["state"].as_str(), clouds.calls.borrow().iter().filter(|c| c.2.contains("Action=TerminateInstances") || c.0 == "DELETE").count(), wakes.0.borrow().last()), (Some("cancelled"), 0, Some(&60_000)));
 }
 
-/// An event GitHub could not deliver is asked for once, and that is remembered for a day.
+/// An event GitHub could not deliver is asked for once, and that is remembered for longer than GitHub has it.
 #[test]
-fn an_event_asked_for_again_is_remembered_for_a_day() {
+fn an_event_asked_for_again_is_remembered_for_longer_than_github_has_it() {
     let t = 1_790_000_000_000;
     let listed = serde_json::json!([{ "id": 3, "guid": "g-3", "event": "workflow_job", "status_code": 502, "delivered_at": superci_core::aws::amz_iso(t - 60_000), "redelivery": false }]).to_string();
     let clouds = With(FakeClouds::default(), move |r: &Request, _: &str| match r.method.as_str() {
@@ -7166,10 +7236,197 @@ fn an_event_asked_for_again_is_remembered_for_a_day() {
     let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let asked = || clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/attempts")).count();
     block_on(plane.alarm()).unwrap();
-    assert_eq!((asked(), store.3.borrow().get("redelivered:g-3")), (1, Some(&(t + 86_400_000))));
+    assert_eq!((asked(), store.3.borrow().get("redelivered:g-3")), (1, Some(&(t + 4 * 86_400_000))));
     clock.0.set(t + 60_000);
     block_on(plane.alarm()).unwrap();
     assert_eq!(asked(), 1);
+}
+
+/// GitHub's deliveries of an App, as it was asked about ours on 2027-01-01: the newest first, a hundred a page at most,
+/// the next page by the cursor in `Link`; the failed ones alone (400 and up) or those that went well (200 to 399) where
+/// asked for, 422 to any other question; numbers of 19 digits. One asked for again is a delivery of its own, with the
+/// event's id, answered 202 itself whether it then arrives or not; one it does not have is a 404.
+struct Hook { now: std::rc::Rc<MovingClock>, all: RefCell<Vec<(u64, String, u64, u64, bool)>>, asked: RefCell<Vec<String>>,
+    /// What comes back for those asked for again (the control plane's own 202, or what stands before it), but for the one
+    /// event that never arrives; what GitHub answers when asked for one again; whether it knows `status` (a GitHub
+    /// Enterprise Server may not).
+    comes: std::cell::Cell<u64>, never: RefCell<Option<String>>, takes: std::cell::Cell<u16>, sifts: std::cell::Cell<bool> }
+impl Hook {
+    fn new(now: &std::rc::Rc<MovingClock>) -> Hook { Hook { now: now.clone(), all: Default::default(), asked: Default::default(), comes: std::cell::Cell::new(202), never: RefCell::new(None), takes: std::cell::Cell::new(202), sifts: std::cell::Cell::new(true) } }
+    /// An event sent at a time, and what came back.
+    fn sent(&self, at_ms: u64, guid: &str, status: u64, again: bool) {
+        let id = 3_862_945_000_000_000_001 + self.all.borrow().len() as u64;
+        self.all.borrow_mut().push((id, guid.into(), at_ms, status, again));
+    }
+    /// The events asked for again since this was last read, in the order they were.
+    fn asked(&self) -> Vec<String> { std::mem::take(&mut *self.asked.borrow_mut()) }
+    fn answer(&self, r: &Request) -> Option<Response> {
+        let url = url::Url::parse(&r.url).ok()?;
+        let path = url.path().strip_prefix("/app/hook/deliveries").or_else(|| url.path().strip_prefix("/api/v3/app/hook/deliveries"))?;
+        let said = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json; charset=utf-8", v.to_string()));
+        if let Some(id) = path.strip_prefix('/').and_then(|p| p.strip_suffix("/attempts")) {
+            assert_eq!(r.method, "POST");
+            if self.takes.get() != 202 { return said(self.takes.get(), serde_json::json!({ "message": "no" })) }
+            let one = self.all.borrow().iter().find(|d| d.0.to_string() == id).map(|d| d.1.clone());
+            let Some(guid) = one else { return said(404, serde_json::json!({ "message": "Not Found" })) };
+            self.asked.borrow_mut().push(guid.clone());
+            let comes = if self.never.borrow().as_ref() == Some(&guid) { 502 } else { self.comes.get() };
+            self.sent(self.now.now_ms(), &guid, comes, true);
+            return said(202, serde_json::json!({}))
+        }
+        let (mut per, mut status, mut before) = (30, None, u64::MAX);
+        for (k, v) in url.query_pairs() {
+            match k.as_ref() {
+                "per_page" => per = v.parse::<usize>().unwrap().min(100),
+                "status" if self.sifts.get() => status = Some(v.to_string()),
+                "cursor" => before = v.strip_prefix("v1_").unwrap().parse().unwrap(),
+                _ => return said(422, serde_json::json!({ "message": format!("Invalid request.\n\n\"{k}\" is not a permitted key."), "status": "422" })),
+            }
+        }
+        let listed: Vec<_> = self.all.borrow().iter().rev().filter(|d| d.0 < before)
+            .filter(|d| status.as_deref().is_none_or(|s| (s == "failure") == (d.3 >= 400))).take(per + 1).cloned().collect();
+        let page: Vec<_> = listed.iter().take(per).map(|(id, guid, at, code, again)| serde_json::json!({ "id": id, "guid": guid, "delivered_at": superci_core::aws::amz_iso(*at), "redelivery": again, "duration": 0.01,
+            "status": if *code == 202 { "OK" } else { "failed to connect to host" }, "status_code": code, "event": if guid.starts_with("i-") { "installation" } else { "workflow_job" }, "action": "queued", "installation_id": 42, "repository_id": 77, "throttled_at": null })).collect();
+        let answer = said(200, page.into()).unwrap();
+        // (A question's other words stay in the next page's address, as GitHub writes it.)
+        let next = (listed.len() > per).then(|| format!("<{}?per_page={per}{}&cursor=v1_{}>; rel=\"next\"", r.url.split('?').next().unwrap(), status.map(|s| format!("&status={s}")).unwrap_or_default(), listed[per - 1].0));
+        Some(match next { Some(link) => answer.with_header("link", &link), None => answer })
+    }
+}
+
+/// A control plane that nothing reached for hours (a server switched off, a tunnel that ended): every event GitHub could
+/// not hand over since the last look is asked for again, the oldest first, as many a minute as GitHub takes.
+#[test]
+fn every_event_of_an_outage_is_asked_for_again_however_long_it_was() {
+    let t = 1_790_000_000_000;
+    let clock = std::rc::Rc::new(MovingClock(std::cell::Cell::new(t)));
+    let hook = Hook::new(&clock);
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| hook.answer(r));
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &*clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let looked = |at: u64| { clock.0.set(at); block_on(plane.alarm()).unwrap(); (hook.asked(), wakes.0.borrow().last().copied()) };
+    // (Long before SuperCI was here: none of its business. Then it hears all.)
+    hook.sent(t - 40 * 60_000, "g-before", 502, false);
+    hook.sent(t - 60_000, "g-0", 202, false);
+    assert_eq!(looked(t), (vec![], Some(300_000)));
+    // Five hours in which nothing reaches it. (An App's other events, and what it refused itself, are not asked for.)
+    for n in 1..=350 { hook.sent(t + n * 50_000, &format!("g-{n}"), [502, 504, 530, 404, 403, 503, 429, 408][n as usize % 8], false) }
+    hook.sent(t + 351 * 50_000, "i-1", 502, false);
+    hook.sent(t + 352 * 50_000, "g-refused", 401, false);
+    let back = t + 5 * 3_600_000;
+    let of = |r: std::ops::RangeInclusive<u64>| r.map(|n| format!("g-{n}")).collect::<Vec<_>>();
+    assert_eq!(looked(back), (of(1..=150), Some(60_000)));
+    // (A look sooner, as jobs that wait bring it: no more before the minute is over.)
+    assert_eq!(looked(back + 20_000), (vec![], Some(60_000)));
+    assert_eq!(looked(back + 60_000), (of(151..=300), Some(60_000)));
+    assert_eq!(looked(back + 120_000), (of(301..=350), Some(300_000)));
+    assert_eq!(looked(back + 420_000), (vec![], Some(300_000)));
+    // Each is marked with when it was asked for, which of its deliveries that was, and the times it failed since others
+    // got in: kept for as long as GitHub has the event, and a day.
+    assert_eq!(store.0.borrow()["redelivered:g-1"].split(' ').collect::<Vec<_>>(), [&back.to_string(), "3862945000000000003", "0"]);
+    assert_eq!(store.3.borrow().get("redelivered:g-1"), Some(&(back + 4 * 86_400_000)));
+    // (What a look costs: a page for each hundred that failed since the oldest still to be asked for, and where there are
+    // any, one to see whether others came.)
+    assert_eq!(clouds.0.calls.borrow().iter().filter(|c| c.1.contains("/app/hook/deliveries?")).count(), 1 + (4 + 1) + (3 + 1) + (3 + 1) + (1 + 1) + 1);
+}
+
+/// One that fails again is not given up, and not asked for all the time: while GitHub gets nothing through, the newest
+/// alone, every five minutes, tells when it does; then all the others. One that fails while others come, three times more.
+#[test]
+fn an_event_that_fails_again_is_asked_for_again_once_github_gets_through() {
+    let t = 1_790_000_000_000;
+    let clock = std::rc::Rc::new(MovingClock(std::cell::Cell::new(t)));
+    let hook = Hook::new(&clock);
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| hook.answer(r));
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &*clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let looked = |after: u64| { clock.0.set(t + after); block_on(plane.alarm()).unwrap(); hook.asked() };
+    let min = 60_000;
+    hook.comes.set(530);
+    for n in 1..=3 { hook.sent(t - 10 * min + n, &format!("g-{n}"), 530, false) }
+    assert_eq!(looked(0), ["g-1", "g-2", "g-3"]);
+    assert_eq!((looked(min), looked(5 * min - 1)), (vec![], vec![]));
+    assert_eq!((looked(5 * min), looked(9 * min)), (vec!["g-3".to_string()], vec![]));
+    // It gets through: the one that tells comes, and with it known, the others.
+    hook.comes.set(202);
+    assert_eq!((looked(10 * min), looked(11 * min), looked(12 * min)), (vec!["g-3".to_string()], vec!["g-1".to_string(), "g-2".to_string()], vec![]));
+    // (Hours later too, and a store that holds the marks of a version before this one: theirs are asked for no more.)
+    hook.comes.set(504);
+    hook.sent(t + 13 * min, "g-4", 504, false);
+    hook.sent(t + 13 * min, "g-5", 504, false);
+    store.0.borrow_mut().insert("redelivered:g-5".into(), (t + 13 * min).to_string());
+    assert_eq!(looked(14 * min), ["g-4"]);
+    hook.comes.set(202);
+    hook.sent(t + 400 * min, "g-6", 202, false);
+    assert_eq!((looked(401 * min), looked(402 * min)), (vec!["g-4".to_string()], vec![]));
+    // One that never comes, while the others do.
+    *hook.never.borrow_mut() = Some("g-7".into());
+    hook.sent(t + 500 * min, "g-7", 504, false);
+    let times = (501..520).filter(|n| { hook.sent(t + n * min - 1, &format!("h-{n}"), 202, false); looked(n * min) == ["g-7"] }).count();
+    assert_eq!(times, 1 + 3);
+}
+
+/// GitHub may not take it that an event is asked for again (an error of its own, too many questions): as if it had not
+/// been. An event it no longer has is let go.
+#[test]
+fn an_event_github_does_not_send_again_just_now_is_asked_for_at_the_next_look() {
+    for (status, again) in [(500, true), (502, true), (403, true), (408, true), (429, true), (404, false), (422, false)] {
+        let t = 1_790_000_000_000;
+        let clock = std::rc::Rc::new(MovingClock(std::cell::Cell::new(t)));
+        let hook = Hook::new(&clock);
+        let clouds = With(FakeClouds::default(), |r: &Request, _: &str| hook.answer(r));
+        let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+        let mut config = Config::new(PLANE_ID.into());
+        config.app = Some(app());
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &*clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+        let asks = || clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/attempts")).count();
+        for n in 1..=25 { hook.sent(t - 60_000 + n, &format!("g-{n}"), 502, false) }
+        hook.takes.set(status);
+        block_on(plane.alarm()).unwrap();
+        // (Refused, it is not asked for the rest: it would say the same to each.)
+        assert_eq!((asks(), store.0.borrow().keys().filter(|k| k.starts_with("redelivered:")).count()), if again { (10, 0) } else { (25, 25) }, "{status}");
+        // An hour later, and it takes them: all that were not asked for, though none of them is of the last half hour.
+        hook.takes.set(202);
+        clock.0.set(t + 3_600_000);
+        block_on(plane.alarm()).unwrap();
+        assert_eq!(hook.asked().len(), if again { 25 } else { 0 }, "{status}");
+    }
+}
+
+/// A GitHub Enterprise Server that cannot be asked for the failed ones alone is asked for all of them, page after page;
+/// an App whose key the runtime keeps has its events asked for too, each call saying which App it is of.
+#[test]
+fn missed_events_are_asked_for_at_a_github_of_ones_own_and_for_an_app_whose_key_is_kept_elsewhere() {
+    let t = 1_790_000_000_000;
+    let clock = std::rc::Rc::new(MovingClock(std::cell::Cell::new(t)));
+    let hook = Hook::new(&clock);
+    hook.sifts.set(false);
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        let answer = hook.answer(r)?;
+        assert!(r.url.starts_with("https://github.acme.example/api/v3/") && r.header("authorization").is_none() && r.header("x-superci-app") == Some("99"), "{} {:?}", r.url, r.headers);
+        Some(answer)
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(App { pem: String::new(), host: Some("github.acme.example".into()), ..app() });
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &*clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    hook.sent(t - 20 * 60_000, "g-1", 502, false);
+    hook.sent(t - 19 * 60_000, "g-2", 502, false);
+    for n in 3..=260 { hook.sent(t - 18 * 60_000 + n, &format!("g-{n}"), 202, false) }
+    // (One came after all: somebody asked GitHub for it by hand.)
+    hook.sent(t - 60_000, "g-2", 202, true);
+    block_on(plane.alarm()).unwrap();
+    assert_eq!(hook.asked(), ["g-1"]);
+    // None left: what was looked through is not read again, but for the last ten minutes of it.
+    let pages = || clouds.0.calls.borrow().iter().filter(|c| c.1.contains("/app/hook/deliveries?per_page=100&") || c.1.ends_with("/app/hook/deliveries?per_page=100")).count();
+    let first = pages();
+    clock.0.set(t + 60_000);
+    block_on(plane.alarm()).unwrap();
+    assert_eq!((hook.asked(), first, pages() - first), (vec![], 1 + 3, 1 + 1));
 }
 
 #[test]
@@ -7198,6 +7455,37 @@ fn an_event_sent_again_asks_github_whether_its_job_still_waits_and_one_sent_once
     store.0.borrow_mut().insert("redelivered:g-3".into(), "1".into());
     let told = block_on(plane.handle(job_event("queued", 9, "acme/app", None).with_header("x-github-delivery", "g-3"))).status;
     assert_eq!((told, asked(), no_token.get(), job(&store, 9)["state"].as_str()), (202, 1, false, Some("launched")));
+}
+
+/// An event that comes long after its job was made: GitHub was behind with its events, or someone pressed Redeliver on
+/// its page. Its job may be over by now, and a machine for it would wait for nothing.
+#[test]
+fn an_event_that_comes_long_after_its_job_was_made_starts_nothing_for_one_that_is_over() {
+    let status = std::cell::Cell::new("completed");
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| (r.method == "GET" && r.url.contains("/actions/jobs/"))
+        .then(|| Response::new(200, "application/json", serde_json::json!({ "status": status.get(), "runner_name": null }).to_string())));
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    // (It is 14:13:20.) What became of a job made at a time, and how often GitHub was asked of jobs until then.
+    let told = |id: u64, made: &str| {
+        let payload = serde_json::json!({ "action": "queued", "workflow_job": { "id": id, "run_id": 3, "labels": ["superci"], "runner_name": null, "created_at": format!("2026-09-21T{made}Z") },
+            "repository": { "full_name": "acme/app", "private": true }, "installation": { "id": 42 } }).to_string();
+        let sig = format!("sha256={}", hex(&hmac_sha256(b"whsec", payload.as_bytes())));
+        let r = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/webhook")).with_header("x-github-event", "workflow_job").with_header("x-github-delivery", &format!("g-{id}"))
+            .with_header("x-hub-signature-256", &sig).with_body(payload)));
+        assert_eq!(r.status, 202);
+        let asked = clouds.0.calls.borrow().iter().filter(|c| c.0 == "GET" && c.1.contains("/actions/jobs/")).count();
+        (store.0.borrow().contains_key(&format!("job:{id}")).then(|| job(&store, id)["state"].as_str().unwrap().to_string()), asked)
+    };
+    assert_eq!(told(7, "14:03:19"), (None, 1));
+    // One made a while ago and no longer than that is not asked of: its event was on its way.
+    assert_eq!(told(8, "14:03:20"), (Some("launched".into()), 1));
+    // Held back for hours (an approval), and let go now: it waits, and has its machine.
+    status.set("queued");
+    assert_eq!(told(9, "09:00:00"), (Some("launched".into()), 2));
 }
 
 #[test]
@@ -12309,6 +12597,79 @@ fn gitlabs_projects_are_switched_one_by_one_or_all_and_the_record_says_which() {
     ] { assert_eq!(switched(body.clone()), (Some(changed), are_on), "{body}") }
 }
 
+/// GitLab does not say of a project whether its jobs come here (an error of its own, too many requests): that is no "no".
+/// Leaving, moving here, switching all off and the secret given anew ask once more, then stop saying so, rather than leave
+/// its webhook behind; the dashboard is told that it is not known; and its jobs are still looked for. A project whose
+/// webhooks GitLab refuses to show is none this token looks after: passed over, as before.
+#[test]
+fn a_gitlab_project_whose_webhooks_gitlab_did_not_tell_is_not_passed_over() {
+    const NEW_URL: &str = "https://superci.other-account.workers.dev";
+    let (store, wakes, cache, clock) = (Mem::default(), Wakes::default(), Cache::default(), MovingClock(std::cell::Cell::new(1_790_000_000_000)));
+    let here = format!("{PLANE_URL}/gitlab/webhook");
+    // Both send their jobs here; of the second GitLab answers `says` so many times, then as it is.
+    let hooks: RefCell<BTreeMap<u64, Vec<String>>> = RefCell::new([(380, vec![here.clone()]), (381, vec![here.clone()])].into());
+    let (says, waiting) = (std::cell::Cell::new((502, 0)), RefCell::new(vec![]));
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
+        let at = r.url.strip_prefix("https://gitlab.example/api/v4/projects")?;
+        let said = |v: serde_json::Value| Some(Response::new(200, "application/json", v.to_string()));
+        if at.starts_with('?') { return said(serde_json::json!([{ "id": 380, "path_with_namespace": "acme/app" }, { "id": 381, "path_with_namespace": "acme/site" }])) }
+        let id: u64 = at.split('/').nth(1)?.parse().ok()?;
+        if at.contains("/jobs?") { waiting.borrow_mut().push(id); return said(serde_json::json!([])) }
+        let url = url::form_urlencoded::parse(body.as_bytes()).find(|(k, _)| k == "url").map(|(_, v)| v.to_string());
+        match r.method.as_str() {
+            "GET" if id == 381 && says.get().1 > 0 => { says.set((says.get().0, says.get().1 - 1)); Some(Response::new(says.get().0, "application/json", r#"{"message":"not now"}"#)) }
+            "GET" => said(hooks.borrow()[&id].iter().enumerate().map(|(n, u)| serde_json::json!({ "id": n, "url": u })).collect()),
+            "POST" => { hooks.borrow_mut().get_mut(&id)?.push(url?); said(serde_json::json!({})) }
+            "DELETE" => { let n: usize = at.rsplit('/').next()?.parse().ok()?; hooks.borrow_mut().get_mut(&id)?.remove(n); Some(Response::new(204, "text/plain", "")) }
+            _ => said(serde_json::json!({})),
+        }
+    });
+    let mut config = Config::new(PLANE_ID.into());
+    odd_plane(&mut config);
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let ask = |r: Request| { clock.0.set(clock.0.get() + 1); block_on(plane.handle(r.with_header("authorization", "Bearer dashboard-session-key-1"))) };
+    let post = |at: &str, path: &str, body: serde_json::Value| ask(Request::new("POST", &format!("{at}{path}")).with_body(body.to_string()));
+    let left = || hooks.borrow().values().map(|h| h.clone()).collect::<Vec<_>>();
+    let both = || { hooks.borrow_mut().values_mut().for_each(|h| *h = vec![here.clone()]); };
+
+    // Each of them, GitLab failing for as long as it asks: an error that names the project, and its webhook as it was.
+    for (at, path, body) in [(PLANE_URL, "/leave", serde_json::json!({})), (NEW_URL, "/move/claim", serde_json::json!({ "from": PLANE_URL })), (PLANE_URL, "/gitlab/projects", serde_json::json!({ "all_off": true })), (PLANE_URL, "/gitlab/projects", serde_json::json!({ "refresh": true }))] {
+        for status in [502, 429] {
+            says.set((status, 9));
+            let answer = post(at, path, body.clone());
+            assert!(answer.status >= 400 && answer.body_text().contains("acme/site"), "{path} {body} {status}: {} {}", answer.status, answer.body_text());
+            assert_eq!(left()[1], [here.as_str()], "{path} {body}");
+            both();
+        }
+        // Once alone: asked again, and done as if nothing had been.
+        says.set((502, 1));
+        assert_eq!(post(at, path, body.clone()).status, 200, "{path} {body}");
+        let now: Vec<String> = match (path, body["refresh"] == true) { ("/move/claim", _) => vec![format!("{NEW_URL}/gitlab/webhook")], (_, true) => vec![here.clone()], _ => vec![] };
+        assert_eq!(left(), [now.clone(), now], "{path} {body}");
+        both();
+    }
+    // Refused, not failed: the other's are done.
+    says.set((403, 9));
+    assert_eq!((post(PLANE_URL, "/leave", serde_json::json!({})).status, left()), (200, vec![vec![], vec![here.clone()]]));
+    both();
+
+    // For the dashboard: not known, which is neither on nor off.
+    let listed = || json(&ask(get("/gitlab/projects")))["projects"].as_array().unwrap().iter().map(|p| (p["enabled"] == true, p["unread"] == true)).collect::<Vec<_>>();
+    says.set((502, 1));
+    assert_eq!(listed(), [(true, false), (false, true)]);
+    says.set((403, 1));
+    assert_eq!(listed(), [(true, false), (false, false)]);
+    assert_eq!(listed(), [(true, false), (true, false)]);
+
+    // Jobs GitLab did not tell of are looked for in those that were on when it last said so.
+    let sweep = || { waiting.borrow_mut().clear(); clock.0.set(clock.0.get() + 16 * 60_000); let _ = block_on(plane.alarm()); waiting.borrow().clone() };
+    assert_eq!(sweep(), [380, 381]);
+    says.set((502, 1));
+    assert_eq!(sweep(), [380, 381]);
+    hooks.borrow_mut().insert(381, vec![]);
+    assert_eq!(sweep(), [380]);
+}
+
 /// The fake clouds with CloudWatch answering what a machine sent (`sum` bytes), or refusing (a role from before).
 struct Sent { clouds: FakeClouds, sum: Option<f64> }
 #[async_trait(?Send)]
@@ -15592,6 +15953,80 @@ fn a_gitlab_job_that_names_a_label_taken_out_of_this_ci_is_said_to_wait_and_star
     assert!(!store.0.borrow().keys().any(|k| k.contains("1982")));
 }
 
+/// A label taken out because another's runners have it now: once somebody says so, its jobs are nobody's here, those that
+/// wait and those to come, at GitHub and at GitLab, until this CI has had the label again.
+#[test]
+fn a_removed_label_that_others_serve_is_ignored_once_somebody_says_so() {
+    let clouds = FakeClouds::default();
+    let (store, wakes, cache, clock) = (Mem::default(), Wakes::default(), Cache::default(), MovingClock(std::cell::Cell::new(1_790_000_000_000)));
+    let mut both = Config::new(PLANE_ID.into());
+    both.app = Some(app());
+    both.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    both.gitlab = Some(superci_core::gitlab::GitLab { url: "https://gitlab.example".into(), token: "glpat-test".into(), hook_secret: "hook-secret-0123456789".into(), id: String::new() });
+    (both.label, both.more_labels) = ("acmeci".into(), vec!["superci".into()]);
+    (both.aws_own, both.aws_own_creds) = own_aws();
+    let dropped = Config { more_labels: vec![], ..both.clone() };
+    let on = |config: &Config, r: Request| block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config, cache: &cache, containers: None }.handle(r));
+    let sweep = |config: &Config| { let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config, cache: &cache, containers: None }.alarm()); };
+    // How many wait for a label taken out, a minute after the last was told of, and which are looked for.
+    let said = || {
+        clock.0.set(clock.0.get() + 60_000);
+        let s = json(&on(&dropped, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
+        (s["labels_gone"].as_array().into_iter().flatten().filter_map(|w| w["jobs"].as_u64()).sum::<u64>(), s["labels_removed"].as_array().map(|l| l.iter().filter_map(|l| l.as_str().map(str::to_string)).collect::<Vec<_>>()))
+    };
+    let ignore = |config: &Config, label: &str| on(config, Request::new("POST", &format!("{PLANE_URL}/labels/ignore")).with_header("authorization", "Bearer dashboard-session-key-1").with_body(serde_json::json!({ "label": label }).to_string())).status;
+    let waits = |id: u64| assert_eq!(on(&dropped, labelled("queued", id, "acme/app", None, "superci/cpu=2")).status, 202);
+    let (none, looked) = ((0, Some(vec![])), |jobs: u64| (jobs, Some(vec!["superci".to_string()])));
+
+    // (Nothing kept of labels yet: none was taken out.)
+    assert_eq!(said(), none);
+    sweep(&both);
+    waits(8);
+    assert_eq!(on(&dropped, gitlab_event(1977, "pending", "hook-secret-0123456789")).status, 200);
+    assert_eq!(said(), looked(2));
+    // One it answers to is not ignored: its jobs are this CI's.
+    assert_eq!((ignore(&dropped, "acmeci"), ignore(&both, "superci"), said()), (409, 409, looked(2)));
+    assert_eq!((ignore(&dropped, "SuperCI/cpu=2"), said()), (200, none.clone()));
+    waits(9);
+    assert_eq!(on(&dropped, gitlab_event(1979, "pending", "hook-secret-0123456789")).status, 200);
+    sweep(&dropped);
+    assert_eq!(said(), none);
+    assert!(!store.0.borrow().keys().any(|k| k.starts_with("gone-label:")));
+    // Said twice, or of one it never had: as it is already.
+    assert_eq!((ignore(&dropped, "superci"), ignore(&dropped, "gpu-box"), ignore(&dropped, ""), said()), (200, 200, 200, none));
+    // Had again, and taken out again: looked for as before.
+    sweep(&both);
+    waits(10);
+    assert_eq!(said(), looked(1));
+}
+
+/// A label put in and taken out between two sweeps, which an idle control plane makes every five minutes: known all the
+/// same, from the status a dashboard or the CLI reads once it has changed one.
+#[test]
+fn a_label_in_use_for_less_than_a_sweep_is_known_from_the_status_read_meanwhile() {
+    let (store, clouds, wakes, cache, clock) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default(), MovingClock(std::cell::Cell::new(1_790_000_000_000)));
+    let mut one = Config::new(PLANE_ID.into());
+    one.app = Some(app());
+    one.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    let both = Config { more_labels: vec!["acmeci".into()], ..one.clone() };
+    let on = |config: &Config, r: Request| block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config, cache: &cache, containers: None }.handle(r));
+    let status = |config: &Config| json(&on(config, get("/status?light=1").with_header("authorization", "Bearer dashboard-session-key-1")));
+    let known = || store.0.borrow().get("labels-known").cloned();
+    assert_eq!(status(&one)["labels_removed"], serde_json::json!([]));
+    assert_eq!(known().as_deref(), Some(r#"{"superci":0}"#));
+    status(&both);
+    assert_eq!(known().as_deref(), Some(r#"{"acmeci":0,"superci":0}"#));
+    // (Written when one is new, and not each time a page is opened.)
+    let written = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = written.clone();
+    store.meddling(move |op, k, _| if (op, k) == ("put", "labels-known") { count.set(count.get() + 1) });
+    (status(&both), status(&one));
+    assert_eq!(written.get(), 0);
+    assert_eq!(on(&one, labelled("queued", 8, "acme/app", None, "acmeci")).status, 202);
+    clock.0.set(clock.0.get() + 60_000);
+    assert_eq!(status(&one)["labels_gone"][0]["label"], "acmeci");
+}
+
 #[test]
 fn a_runner_service_known_not_to_be_on_the_organization_gets_no_job_until_it_is() {
     use std::cell::{Cell, RefCell as Cel};
@@ -16057,6 +16492,37 @@ fn app_of(r: &Request) -> Option<u64> {
     let jwt = r.header("authorization")?.strip_prefix("Bearer ")?;
     let claims: serde_json::Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(jwt.split('.').nth(1)?).ok()?).ok()?;
     claims["iss"].as_u64().or_else(|| claims["iss"].as_str()?.parse().ok())
+}
+
+/// Where GitHub does not say where an App is installed, that is said as not known: never as installed nowhere, which has
+/// its organization asked to install it again. What GitHub says of another App is told all the same.
+#[test]
+fn an_app_github_says_nothing_of_is_not_said_to_be_installed_nowhere() {
+    let says = std::cell::Cell::new((200, 200));
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        if !r.url.ends_with("/app/installations") { return None }
+        let (id, login, status) = if app_of(r) == Some(100) { (43, "beta", says.get().1) } else { (42, "acme", says.get().0) };
+        Some(Response::new(if status == 1 { 200 } else { status }, "application/json", match status { 200 => serde_json::json!([{ "id": id, "account": { "login": login }, "repository_selection": "all" }]).to_string(), 1 => "[]".into(), _ => r#"{"message":"Bad Gateway"}"#.into() }))
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.more_apps = vec![App { id: 100, owner: "beta".into(), ..app() }];
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    let asked = |path: &str| json(&run_label(&store, &clouds, &wakes, &cache, &config, get(path).with_header("authorization", "Bearer dashboard-session-key-1")));
+    // Each App: whether it is installed anywhere (none: not known), and the accounts told.
+    let said = |path: &str| { let s = asked(path); (s["apps"].as_array().unwrap().iter().map(|a| a.get("installed").map(|i| i.as_bool())).collect::<Vec<_>>(), s["installations"].as_array().map(|l| l.iter().filter_map(|i| i["account"].as_str().map(str::to_string)).collect::<Vec<_>>())) };
+    let names = |l: &[&str]| Some(l.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+    assert_eq!(said("/status"), (vec![Some(Some(true)), Some(Some(true))], names(&["acme", "beta"])));
+    says.set((502, 200));
+    assert_eq!(said("/status"), (vec![Some(None), Some(Some(true))], names(&["beta"])));
+    says.set((1, 502));
+    assert_eq!(said("/status"), (vec![Some(Some(false)), Some(None)], None));
+    says.set((1, 1));
+    assert_eq!(said("/status"), (vec![Some(Some(false)), Some(Some(false))], names(&[])));
+    // (Not asked for, as where only a setting is looked at: not known either.)
+    says.set((200, 200));
+    assert_eq!(said("/status?light=1"), (vec![Some(None), Some(None)], None));
 }
 
 /// One request to a control plane of these settings.
@@ -17314,6 +17780,10 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         jobs_that_waited_for_a_label_are_started_a_few_at_a_time_and_none_is_lost,
         a_label_taken_out_before_an_update_is_known_by_the_jobs_it_ran,
         a_gitlab_job_that_names_a_label_taken_out_of_this_ci_is_said_to_wait_and_starts_once_it_is_back,
+        a_removed_label_that_others_serve_is_ignored_once_somebody_says_so,
+        a_label_in_use_for_less_than_a_sweep_is_known_from_the_status_read_meanwhile,
+        an_app_github_says_nothing_of_is_not_said_to_be_installed_nowhere,
+        a_gitlab_project_whose_webhooks_gitlab_did_not_tell_is_not_passed_over,
         a_runner_service_known_not_to_be_on_the_organization_gets_no_job_until_it_is,
         a_control_plane_with_no_github_yet_has_no_repositories_and_says_so_until_an_app_is_there,
         a_route_placed_each_job_its_list_names_by_the_order_one_after_another,
@@ -17350,6 +17820,8 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_job_runs_in_a_sandbox_providers_machine_by_its_key_and_the_machine_goes_when_it_is_over,
         a_job_on_e2b_has_the_time_its_accounts_plan_gives,
         a_machine_that_never_begins_its_job_is_tried_again_then_the_job_fails,
+        a_machine_at_aws_that_is_gone_before_its_job_began_is_replaced_once_aws_says_so,
+        a_job_whose_machines_at_aws_are_gone_each_time_fails_with_what_aws_says,
         a_queued_carrier_keeps_its_registration_until_github_finishes_or_its_configuration_expires,
         a_machine_whose_runner_waits_while_github_keeps_its_job_queued_is_ended_and_the_job_held_then_given_one_again,
         a_job_github_holds_for_approval_waits_with_no_machine_and_gets_one_once_github_queues_it,
@@ -17435,9 +17907,14 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_job_over_while_github_registers_no_runner_for_it_is_not_tried_again,
         a_cancelled_job_leaves_no_runner_at_github_that_fails_another_with_its_label,
         an_event_sent_again_asks_github_whether_its_job_still_waits_and_one_sent_once_does_not,
+        an_event_that_comes_long_after_its_job_was_made_starts_nothing_for_one_that_is_over,
         ends_github_did_not_tell_are_asked_for_twenty_at_a_time_by_turns_for_half_an_hour,
         a_machine_that_is_no_longer_idle_when_the_sweep_comes_to_it_is_left_alone,
-        an_event_asked_for_again_is_remembered_for_a_day,
+        an_event_asked_for_again_is_remembered_for_longer_than_github_has_it,
+        every_event_of_an_outage_is_asked_for_again_however_long_it_was,
+        an_event_that_fails_again_is_asked_for_again_once_github_gets_through,
+        an_event_github_does_not_send_again_just_now_is_asked_for_at_the_next_look,
+        missed_events_are_asked_for_at_a_github_of_ones_own_and_for_an_app_whose_key_is_kept_elsewhere,
         a_jobs_start_is_kept_what_aws_was_asked_and_what_its_machine_said_of_itself,
         a_job_waits_for_a_spot_machine_only_when_on_demand_was_refused_for_the_limit_alone_and_spot_was_asked,
         a_job_run_again_after_a_reclaim_goes_back_on_spot_when_the_on_demand_limit_cannot_take_it,

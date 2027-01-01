@@ -43,8 +43,8 @@ const HELP: &[(&str, &str, &str)] = &[
         "The workflows of the checkout here (.github/workflows), each job's runs-on read for routing through SuperCI:\nplaced job by job as it is queued, on your clouds or computers, in the order you set. A fork's pull request runs\non GitHub's own runners. The machines of Blacksmith, GitHub and others need a route job in\nthe workflow, which lists its jobs: `uses: supercorp-ai/superci/.github/workflows/route.yml@v0`.\n\nlist      Each job: routed, can be routed, or something else (a list of labels, an expression), with the command\n          that routes it.\nupdate    Rewrites each job that can be routed to\n          `runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'LABEL' }}` (only that\n          line; GitHub's labels become SuperCI's: `ubuntu-latest` is plain `superci`, GitHub's standard machine for\n          the repository). Where the default queue has Blacksmith, GitHub or another provider that takes jobs only\n          through a route job, it writes that job and points each job's runs-on and needs at it. --route-job: writes it all the same, for\n          providers you plan to add. A job nothing in\n          the order can run is left where it is, with why. Commit and push the files yourself."),
     ("repositories", "  superci repositories update [--repo=OWNER/NAME] [--dry-run]",
         "update    Adds .github/workflows/superci.yml to this checkout and enables the carrier for the repository: runs\n          from a computer (`superci runs create`) reach GitHub's runners, Blacksmith and others through it.\n          CI jobs reach them through a route job instead (`uses: supercorp-ai/superci/.github/workflows/route.yml@v0`).\n          Commit the file on the default branch and each branch that uses the carrier. Existing files are kept.\n          An unpushed local branch can use its parent on GitHub when Git knows that branch."),
-    ("labels", "  superci labels list\n  superci labels create NAME\n  superci labels delete NAME --confirm",
-        "The labels workflows name in `runs-on`: a list, `superci` alone unless you add others. A workflow may name any\nof them (`runs-on: acmeci`, `acmeci/cpu=8`).\n\ncreate    Adds NAME to the list: 2 to 24 lowercase letters and digits. It becomes the one shown in examples.\ndelete    Stops answering to NAME: jobs that still name it wait for a runner that never comes. The last one stays."),
+    ("labels", "  superci labels list\n  superci labels create NAME\n  superci labels delete NAME --confirm\n  superci labels ignore NAME",
+        "The labels workflows name in `runs-on`: a list, `superci` alone unless you add others. A workflow may name any\nof them (`runs-on: acmeci`, `acmeci/cpu=8`).\n\ncreate    Adds NAME to the list: 2 to 24 lowercase letters and digits. It becomes the one shown in examples.\ndelete    Stops answering to NAME: jobs that still name it wait for a runner that never comes. The last one stays.\nignore    Says nothing more of jobs that wait for NAME, a label you removed: for one that another workspace, or\n          other runners, take the jobs of. To undo it, add the label and remove it again."),
     ("name", "  superci name retrieve\n  superci name update NAME",
         "What your workspace is called where people read it: the dashboard's header, the GitHub App's name for an organization\nadded from then on, and what a job's page says when it could not be run. SuperCI unless you name it.\n\nupdate    Calls it NAME (\"AcmeCI\", \"Acme CI\"): 2 to 24 letters, digits, spaces and dashes. `SuperCI` puts it back.\n          The command stays `superci`; what workflows name is `superci labels`."),
     ("queues", "  superci queues list\n  superci queues retrieve NAME\n  superci queues create NAME [--max-cpu=N] [--max-minutes=N] [--max-jobs=N] [--monthly-usd=N|free] [--daily-usd=N] [--repos=OWNER/REPO,…]\n                       [--branches=main,…] [--tags='v*',…] [--events=push,…] [--workflows=.github/workflows/X.yml,…]\n                       [--forks=refuse|allow] [--pins=OWNER/REPO,…] [--placement=order|auto]\n                       [--minute-usd=N] [--default]\n  superci queues update NAME [the same; none clears one] [--name=NEW] [--default]\n  superci queues delete NAME --confirm",
@@ -1231,8 +1231,13 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let d = signed_in();
             let mut accounts: Vec<Value> = d.aws_accounts_signed_in().into_iter().map(|(id, who)| json!({ "cloud": "aws", "id": id, "signed_in_as": who })).collect();
             accounts.extend(d.other_accounts_signed_in().into_iter().map(|(cloud, id)| json!({ "cloud": cloud, "id": id })));
-            let said = if accounts.is_empty() { vec![NOT_SIGNED_IN.to_string()] } else { accounts.iter().map(|a| format!("{:<11} {}{}", a["cloud"].as_str().unwrap_or_default(), a["id"].as_str().unwrap_or_default(), a["signed_in_as"].as_str().map(|w| format!("  {w}")).unwrap_or_default()).trim_end().to_string()).collect() };
-            Ok(Done { said, data: json!({ "accounts": accounts }) })
+            // (A sign-in that is over is listed no more: said beside the others, with what signs in again.)
+            let notes = d.ended_notes();
+            let mut said: Vec<String> = if accounts.is_empty() && notes.is_empty() { vec![NOT_SIGNED_IN.to_string()] } else { accounts.iter().map(|a| format!("{:<11} {}{}", a["cloud"].as_str().unwrap_or_default(), a["id"].as_str().unwrap_or_default(), a["signed_in_as"].as_str().map(|w| format!("  {w}")).unwrap_or_default()).trim_end().to_string()).collect() };
+            said.extend(notes.iter().cloned());
+            let mut data = json!({ "accounts": accounts });
+            if !notes.is_empty() { data["notes"] = json!(notes) }
+            Ok(Done { said, data })
         }
         // An account's limit for a month, its providers together (AWS: spot and on-demand machines).
         ("accounts", "update") => {
@@ -1884,6 +1889,13 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             if let Some(used) = &used { said.push(format!("{used} A job that still names {} waits until its workflow names {first}, or `superci labels create {}` adds it back.", w(2), w(2))) }
             Ok(Done { said, data: json!({ "ok": true, "labels": labels, "used": used }) })
         }
+        ("labels", "ignore") => {
+            if w(2).is_empty() { return usage("Say which: `superci labels ignore NAME`.") }
+            let mut d = ready_to_set()?;
+            in_use(&d)?;
+            apply!(d, args, format!("say nothing more of jobs that wait for the removed label {}", w(2)), "/labels", &[field("action", "ignore"), field("label", w(2))]);
+            Ok(Done { said: vec![format!("Jobs that wait for {} are no longer shown. To undo it, add the label and remove it again.", w(2))], data: json!({ "ok": true, "label": w(2) }) })
+        }
         ("name", "retrieve") => {
             let name = view(&mut signed_in())?.name();
             Ok(Done { said: vec![name.clone()], data: json!({ "name": name }) })
@@ -2108,7 +2120,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let mut d = signed_in();
             let (view, key) = look(&mut d)?;
             let v = crate::cloudflare::plane_get(view.plane.url(), &key, &format!("/gitlab/projects?g={}", args.get("gitlab").unwrap_or_default()))?;
-            let said = v["projects"].as_array().into_iter().flatten().map(|p| format!("{:>10}  {}  {}", p["id"].as_u64().unwrap_or_default(), if p["enabled"] == true { "on " } else { "off" }, p["path"].as_str().unwrap_or_default())).collect::<Vec<_>>();
+            let said = v["projects"].as_array().into_iter().flatten().map(|p| format!("{:>10}  {}  {}", p["id"].as_u64().unwrap_or_default(), if p["enabled"] == true { "on " } else if p["unread"] == true { "?  " } else { "off" }, p["path"].as_str().unwrap_or_default())).collect::<Vec<_>>();
             Ok(Done { said: if said.is_empty() { vec!["No projects this token can reach.".into()] } else { said }, data: v })
         }
         ("projects", "update") => {
@@ -2358,7 +2370,7 @@ fn status_lines(v: &Value) -> Vec<String> {
     // (Runs held up by a route job GitHub gave to no runner.)
     for (said, w) in crate::dashboard::routes_waiting(st) { out.push(format!("Route jobs    {said} ({})", w["page"].as_str().or(w["link"].as_str()).unwrap_or_default())) }
     // (Jobs that wait for a label it answers to no more.)
-    for (said, w) in crate::dashboard::labels_gone(st) { out.push(format!("Old label     {said} (`superci labels create {}`)", w["label"].as_str().unwrap_or_default())) }
+    for (said, w) in crate::dashboard::labels_gone(st) { let label = w["label"].as_str().unwrap_or_default(); out.push(format!("Old label     {said} (`superci labels create {label}`, or `superci labels ignore {label}` if other runners take its jobs)")) }
     // (Another SuperCI whose machines take these jobs.)
     if let Some((label, said)) = crate::dashboard::taken_beside(st) { out.push(format!("Two SuperCIs  {said} Add it with `superci labels create NAME`, name it in your workflows, then `superci labels delete {label} --confirm`.")) }
     let jobs = st["jobs"].as_array().cloned().unwrap_or_default();
@@ -2781,7 +2793,7 @@ fn connections() -> Result<Done> {
     let mut said = vec![];
     for a in st["apps"].as_array().into_iter().flatten() {
         let installed = st["installations"].as_array().into_iter().flatten().filter(|i| i["app"] == a["id"]).map(|i| format!("{} ({} repositories)", i["account"].as_str().unwrap_or_default(), i["repositories"].as_str().unwrap_or("selected"))).collect::<Vec<_>>();
-        said.push(format!("github  {}  {}", a["owner"].as_str().unwrap_or_default(), if installed.is_empty() { "its App is not installed yet".to_string() } else { format!("installed on {}", installed.join(", ")) }));
+        said.push(format!("github  {}  {}", a["owner"].as_str().unwrap_or_default(), if installed.is_empty() { (if crate::dashboard::installed_unknown(a) { "GitHub does not say now where its App is installed" } else { "its App is not installed yet" }).to_string() } else { format!("installed on {}", installed.join(", ")) }));
     }
     let now = crate::dashboard::now_ms();
     said.extend(view.gitlabs().into_iter().map(|g| format!("gitlab  {}{}{}", g.1, if g.0.is_empty() { String::new() } else { format!("  ({})", g.0) },
@@ -2903,7 +2915,7 @@ mod tests {
     #[test]
     fn another_superci_that_takes_the_same_jobs_is_in_the_status_with_what_to_do() {
         let said = |beside: Value| status_lines(&json!({ "signed_in": "AWS", "control_plane": { "where": "AWS", "url": "https://a", "ready": true }, "status": { "jobs": [], "beside": beside } })).into_iter().filter(|l| l.starts_with("Two SuperCIs")).collect::<Vec<_>>();
-        assert_eq!(said(json!({ "runners": "tryci-gm8muzk538gi", "label": "acmeci", "repo": "acme/app", "job_id": 7, "at_ms": 1 })), ["Two SuperCIs  Another SuperCI on your GitHub answers to the label acmeci too. Its machines, named tryci-gm8muzk538gi-…, took a job in acme/app. Give this one a label of its own; its name can stay. Add it with `superci labels create NAME`, name it in your workflows, then `superci labels delete acmeci --confirm`."]);
+        assert_eq!(said(json!({ "runners": "tryci-gm8muzk538gi", "label": "acmeci", "repo": "acme/app", "job_id": 7, "at_ms": 1 })), ["Two SuperCIs  Another SuperCI on your GitHub answers to the label acmeci too. Its machines, named tryci-gm8muzk538gi-…, took a job in acme/app. If you no longer use it, uninstall its GitHub App. If you do, give this one a label of its own; its name can stay. Add it with `superci labels create NAME`, name it in your workflows, then `superci labels delete acmeci --confirm`."]);
         assert!(said(Value::Null).is_empty());
     }
 
@@ -3018,7 +3030,7 @@ mod tests {
             && !help("runs").contains("its machine's type") && !help("machines").contains("--filter takes"));
         // Every command `run` and `in_browser` know is in some resource's lines.
         for command in ["superci join URL", "superci people list", "superci people create", "superci people update ID", "superci people delete ID --confirm", "superci people approve CODE", "superci dashboard", "superci login", "superci logout", "superci status", "superci jobs list", "superci jobs retrieve ID", "superci runs list", "superci runs retrieve ID", "superci keys list", "superci keys create NAME", "superci keys delete NAME",
-            "superci queues list", "superci queues retrieve NAME", "superci queues create NAME", "superci queues update NAME", "superci queues delete NAME --confirm", "superci runners list", "superci runners create", "superci runners update CLOUD", "superci runners order", "superci runners delete CLOUD", "superci labels list", "superci labels create NAME", "superci labels delete NAME", "superci machine retrieve", "superci machine update", "superci limits retrieve", "superci limits update",
+            "superci queues list", "superci queues retrieve NAME", "superci queues create NAME", "superci queues update NAME", "superci queues delete NAME --confirm", "superci runners list", "superci runners create", "superci runners update CLOUD", "superci runners order", "superci runners delete CLOUD", "superci labels list", "superci labels create NAME", "superci labels delete NAME", "superci labels ignore NAME", "superci machine retrieve", "superci machine update", "superci limits retrieve", "superci limits update",
             "superci planes list", "superci planes create", "superci planes update", "superci planes move ID", "superci planes allow", "superci planes delete ID", "superci leave --confirm", "superci connections list", "superci connections create github OWNER", 
             "superci deliveries list", "superci deliveries retrieve ID", "superci connections create gitlab", "superci connections delete github OWNER", "superci connections delete gitlab", "superci projects list", "superci projects update", "superci public_repos list", "superci public_repos create", "superci public_repos delete",
             "superci runner_images list", "superci runner_images create NAME", "superci runner_images update NAME", "superci runner_images delete NAME", "superci accounts list", "superci accounts retrieve aws", "superci deliveries list", "superci projects update PROJECT_ID",
@@ -3047,7 +3059,7 @@ mod tests {
         for name in ["SUPERCI_GITLAB_TOKEN", "SUPERCI_KEY", "SUPERCI_PLANE"] { std::env::remove_var(name) }
         let run = |line: &str| run(&args(line), &mut |_| {}).map(|d| d.said).unwrap_err();
         let signed_out = Fail::Failed(NOT_SIGNED_IN.into());
-        for line in ["status", "jobs list", "jobs retrieve 7", "runs list", "runs retrieve 7", "deliveries list", "deliveries retrieve 7", "keys list", "keys create agent", "keys delete agent", "runners list", "labels list", "labels create acmeci", "name retrieve", "name update AcmeCI", "connections list", "planes list", "public_repos list", "machine retrieve", "machine update --cpu=8",
+        for line in ["status", "jobs list", "jobs retrieve 7", "runs list", "runs retrieve 7", "deliveries list", "deliveries retrieve 7", "keys list", "keys create agent", "keys delete agent", "runners list", "labels list", "labels create acmeci", "labels ignore superci", "name retrieve", "name update AcmeCI", "connections list", "planes list", "public_repos list", "machine retrieve", "machine update --cpu=8",
             "queues list", "queues retrieve standard", "queues create release --branches=main", "queues update release --default", "runners order aws-on-demand --queue=release", "machine update --cpu=8 --queue=release", "planes update", "planes create modal", "planes create aws --region=us-east-1", "runners create aws", "runners order aws", "runners update aws --max-jobs=3", "limits retrieve", "limits update --max-cpu=8", "limits update --max-hours 12",
             "public_repos create acme/site", "public_repos delete acme/site", "projects list", "projects update 7 --enabled=true", "projects update --all --enabled=true", "planes allow", "planes move abcdef123456",
             "planes update --dry-run", "runners create cloudflare --dry-run", "runner_images list", "runner_images create rust-ci --reference=ghcr.io/acme/ci:1", "runner_images update rust-ci --reference=ghcr.io/acme/ci:2", "runner_images update rust-ci --modal-secret=", "runner_images delete rust-ci"] {
@@ -3061,7 +3073,7 @@ mod tests {
         for (line, says) in [("runners create gcp", "Say which: `superci runners create aws`"), ("planes create", "Say where: `superci planes create aws"), ("planes create aws", "Say where: --region"), ("planes move", "Say where to:"), ("planes delete", "Say which:"),
             ("runners order", "Say the order:"), ("public_repos create", "Say which:"), ("runner_images create rust-ci", "Say which and where:"), ("runner_images create --reference=ghcr.io/acme/ci:1", "Say which and where:"), ("runner_images delete", "Say which:"), ("runner_images update rust-ci", "Say which and what:"), ("runner_images update --reference=ghcr.io/acme/ci:2", "Say which and what:"),
             ("runner_images update rust-ci --reference=https://ghcr.io/acme/ci", "Check the image's address:"), ("runner_images update rust-ci --modal-secret=a!secret", "Check the Modal Secret's name:"), ("connections create gitlab", "Give the GitLab token by name: SUPERCI_GITLAB_TOKEN"), ("connections create gitlab --token-env MY_TOKEN", "Give the GitLab token by name: MY_TOKEN"),
-            ("jobs retrieve", "Say which: `superci jobs retrieve ID`"), ("runs retrieve", "Say which: `superci runs retrieve ID`"), ("jobs retrieve seven", "Say which: `superci jobs retrieve ID`"), ("keys create", "Give it a name:"), ("keys delete", "Say which:"), ("name update", "Say what to call it:"), ("keys create agent --days soon", "--days is a number"),
+            ("jobs retrieve", "Say which: `superci jobs retrieve ID`"), ("runs retrieve", "Say which: `superci runs retrieve ID`"), ("jobs retrieve seven", "Say which: `superci jobs retrieve ID`"), ("keys create", "Give it a name:"), ("keys delete", "Say which:"), ("name update", "Say what to call it:"), ("labels ignore", "Say which: `superci labels ignore NAME`."), ("keys create agent --days soon", "--days is a number"),
             ("projects update 7", "Say which way:"), ("projects update --all --enabled=false", "Projects are switched off one at a time"),
             ("planes", "`superci planes` takes an operation."), ("limits", "`superci limits` takes an operation."), ("runners frob", "`frob` is not an operation of `superci runners`."), ("limits set", "`set` is not an operation of `superci limits`."),
             ("aws", "`aws` is not a command of superci."), ("accounts", "`superci accounts` takes an operation."), ("accounts frob", "`frob` is not an operation of `superci accounts`."), ("accounts retrieve", "Say which cloud's:"), ("accounts retrieve modal", "Say which cloud's:"),

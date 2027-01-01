@@ -65,7 +65,7 @@ const NEEDS: &[(&str, &str, Need)] = &[
     ("GET", "/github/default-branch", Need::Operator), ("POST", "/caches/delete", Need::Operator), ("POST", "/images/forget", Need::Operator),
     ("POST", "/xcodes/again", Need::Operator), ("POST", "/hosts/*/clear", Need::Operator), ("POST", "/sandboxes/stop", Need::Operator),
 
-    ("POST", "/settings", Need::Admin), ("GET", "/secrets", Need::Admin), ("POST", "/keys/hello", Need::Admin), ("POST", "/hosts/approve", Need::Admin), ("DELETE", "/hosts/*", Need::Admin),
+    ("POST", "/settings", Need::Admin), ("POST", "/labels/ignore", Need::Admin), ("GET", "/secrets", Need::Admin), ("POST", "/keys/hello", Need::Admin), ("POST", "/hosts/approve", Need::Admin), ("DELETE", "/hosts/*", Need::Admin),
     ("POST", "/gitlab/projects", Need::Admin), ("GET", "/github/public-repos", Need::Admin), ("GET", "/workflows/past", Need::Admin), ("POST", "/github/uninstall", Need::Admin), ("POST", "/leave", Need::Admin),
     ("POST", "/move/export", Need::Admin), ("POST", "/move/import", Need::Admin), ("POST", "/move/claim", Need::Admin), ("POST", "/move/away", Need::Admin),
     ("POST", "/aws/accounts", Need::Admin), ("POST", "/aws/forget", Need::Admin), ("POST", "/permissions/given", Need::Admin), ("POST", "/permissions/later", Need::Admin), ("POST", "/bills", Need::Admin), ("POST", "/costs", Need::Admin),

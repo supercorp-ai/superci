@@ -1421,6 +1421,37 @@ fn status_says_a_cloudflare_sign_in_cloudflare_no_longer_renews_as_ended() {
     }
 }
 
+/// A sign-in its cloud ended is said by each command that lists what is signed in to, once, with what signs in again:
+/// AWS's, Cloudflare's and Modal's, beside others that go on or as the only one.
+#[test]
+fn a_sign_in_that_ended_is_said_by_the_status_and_by_each_list_of_what_is_signed_in_to() {
+    let served = serve(|_| {});
+    for (flag, others, again) in [
+        ("aws_ended", true, "Run `superci login aws` to sign in again."),
+        ("aws_ended", false, "Run `superci login aws` to sign in again."),
+        ("cloudflare_ended", true, "Run `superci login cloudflare` to sign in again."),
+        ("modal_ended", true, "Run `superci login modal` to sign in again."),
+    ] {
+        let home = common::signed_in(&served);
+        let file = home.join("workspaces/default/sign-ins.json");
+        let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        kept[flag] = true.into();
+        if flag == "aws_ended" {
+            for k in ["aws", "aws_more"] { kept.as_object_mut().unwrap().remove(k); }
+            if others { kept["cloudflare"] = serde_json::json!({ "access": "cloudflare-access-for-tests", "expires_at_ms": 4102444800000u64, "refresh": "cloudflare-refresh-for-tests" }) }
+        }
+        std::fs::write(&file, kept.to_string()).unwrap();
+        for args in [&["status"][..], &["planes", "list"], &["accounts", "list"]] {
+            let o = superci(&home, args);
+            let said = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+            assert_eq!(said.matches(again).count(), 1, "{flag}, others {others}, {args:?}: {said}");
+        }
+        let (code, data) = json(&home, &["accounts", "list"]);
+        assert_eq!((code, data["accounts"].as_array().map(|a| a.len()), data["notes"].as_array().map(|n| n.len())), (0, Some(others as usize), Some(1)), "{flag}, others {others}: {data}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
 /// A command that needs a cloud whose sign-in ended (noted by an earlier run) says so, with what to do, and changes
 /// nothing: AWS's, Cloudflare's and Modal's.
 #[test]
@@ -1957,6 +1988,13 @@ fn a_ci_whose_app_is_installed_nowhere_with_two_gitlabs_and_no_runner_provider_s
     let said = |args: &[&str]| { let o = superci(&home, args); (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)) };
     // (Each GitLab's token as GitLab says it: gitlab.com's last day; the other, a GitLab the test has none of, not asked.)
     assert_eq!(said(&["connections", "list"]), (Some(0), "github  acme  its App is not installed yet\ngitlab  https://gitlab.com  · Its token ends 2099-10-01\ngitlab  https://gitlab.example.com  (other)  · Its token was not looked at: GitLab answered 404 when asked of its token\n".to_string()));
+    // (GitHub not answering where it is installed: that, not that it is installed nowhere; the JSON says neither.)
+    served.github.fail("GET", "/app/installations", 502, "Bad Gateway");
+    let (code, unsaid) = said(&["connections", "list"]);
+    assert!(code == Some(0) && unsaid.starts_with("github  acme  GitHub does not say now where its App is installed\n"), "{unsaid}");
+    let v: serde_json::Value = serde_json::from_str(&said(&["connections", "list", "--json"]).1).unwrap();
+    assert_eq!((v["installations"].clone(), v["github"][0]["installed"].clone()), (serde_json::Value::Null, serde_json::Value::Null), "{v}");
+    served.github.fail_none();
     let (code, runners) = said(&["runners", "list"]);
     assert!(code == Some(0) && runners.starts_with("No runner provider yet: `superci runners create aws` (or cloudflare, or modal).\n"), "{runners}");
     let _ = std::fs::remove_dir_all(&home);

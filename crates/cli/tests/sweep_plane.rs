@@ -385,7 +385,7 @@ fn busy_upkeep(fault: Fault) -> Outcome {
         if round == 1 {
             for id in [launched, running, waiting] { served.webhook(served.github.finish(id, "success", "ok\n", served.now_ms())); }
         }
-        for again in served.github.to_send_again() { served.webhook(again); }
+        served.webhooks_again();
     }
     // Hours, then days on.
     for ms in [3_600_000, 6 * 3_600_000, 6 * 86_400_000] { served.later(ms); served.try_upkeep(); served.try_upkeep(); }
@@ -429,7 +429,7 @@ fn launchers(fault: Fault) -> Outcome {
         served.webhook(served.github.finish(id, "success", "ok\n", served.now_ms()));
     }
     settle(&served);
-    for again in served.github.to_send_again() { served.webhook(again); }
+    served.webhooks_again();
     for ms in [3_600_000, 6 * 86_400_000] { served.later(ms); served.try_upkeep(); served.try_upkeep(); }
     let out = Outcome::new(served);
     refusals_say_why(&out);
@@ -493,7 +493,7 @@ fn machine_reports(fault: Fault) -> Outcome {
     let (taken, said) = say(&format!("/interrupted?runner={runner}&t={notice}"), "");
     let _ = say(&format!("/interrupted?runner={runner}&t={notice}"), "");
     served.webhook(served.github.finish(id, "failure", "The runner has received a shutdown signal.\n", served.now_ms()));
-    for again in served.github.to_send_again() { served.webhook(again); }
+    served.webhooks_again();
     for what in [format!("/job/log?id={id}"), "/status".to_string(), format!("/job/view?id={id}")] { let _ = ask(&served, "GET", &what, Some(&served.key), None); }
     settle(&served);
     for ms in [3_600_000, 6 * 86_400_000] { served.later(ms); served.try_upkeep(); served.try_upkeep(); }

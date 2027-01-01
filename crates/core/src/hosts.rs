@@ -361,6 +361,8 @@ pub struct Host {
     #[serde(default)] pub room: Room,
     /// The jobs it said it runs, by their runners' names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub running: Vec<String>,
+    /// The jobs given to it that it has not said it runs yet, by the same names: their room is taken already.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub given: Vec<String>,
     /// What it keeps, in bytes, as it last said: its jobs' images, their caches, Docker Hub's layers.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")] pub stored: std::collections::BTreeMap<String, u64>,
     /// The step of each image it is making, as it last said (`image`, `macos_image`, `x64_image`).
@@ -421,6 +423,16 @@ impl Host {
             Some(gb) if gb > 0 => return format!(" needs {gb} GB more for an image, on its disk or in what jobs may use of it"),
             w if w.is_some() || (slots == 0 && self.making.contains_key(if mac { "macos_image" } else { "image" })) => return " is making the image its jobs start from".into(),
             _ => {}
+        }
+        // (Full of this CI's own jobs is no fault of the computer's, as "short of" reads: said with how many, and the first
+        // thing there is too little of for one more.)
+        let busy = self.running.len() + self.given.iter().filter(|n| !self.running.contains(n)).count();
+        if busy > 0 {
+            let disk = room.disk_budget.filter(|d| d.after(size, mac).is_none());
+            let left = if room.cpus < size.cpu { Some(format!("{} CPUs left for jobs, {} needed", room.cpus, size.cpu)) }
+                else if room.memory_mb < mb { Some(format!("{} GB of memory left for jobs, {} GB needed", room.memory_mb / 1024, mb.div_ceil(1024))) }
+                else { disk.map(|d| format!("{} GB of disk left for jobs, {} GB needed", d.left_gb, if mac { d.macos_gb } else { size.disk_gb.into() })) };
+            if let Some(left) = left { return format!(" is busy with {busy} job{} ({left})", if busy == 1 { "" } else { "s" }) }
         }
         // (Whole GB, what is left down and what is needed up: they never read the same.)
         let mut short = Vec::new();
@@ -511,7 +523,7 @@ pub async fn poll(store: &dyn Store, now: u64, body: &[u8]) -> Result<Response> 
     if !store.swap(&at, Some(&kept), "{}".into()).await? { return Ok(error(404, "This code was used: ask for another")) }
     store.delete(&at).await?;
     let key = format!("{KEY_PREFIX}{}", hex(&random_bytes(32)));
-    let host = Host { id: format!("h{}", random_id(11)), runner: approval.runner, machine: join.machine, key_hash: sha256_hex(key.as_bytes()), by: approval.by.clone(), joined_ms: now, last_ms: now, room: Room::default(), running: vec![], stored: Default::default(), making: Default::default(), images: vec![], clear: false, drop_images: vec![] };
+    let host = Host { id: format!("h{}", random_id(11)), runner: approval.runner, machine: join.machine, key_hash: sha256_hex(key.as_bytes()), by: approval.by.clone(), joined_ms: now, last_ms: now, room: Room::default(), running: vec![], given: vec![], stored: Default::default(), making: Default::default(), images: vec![], clear: false, drop_images: vec![] };
     store.put(&format!("host:{}", host.id), serde_json::to_string(&host).unwrap_or_default()).await?;
     store.put(&format!("hkey:{}", host.key_hash), host.id.clone()).await?;
     change(store, now, &approval.by, &format!("host {} joined {}", host.id, host.runner), Value::Null, host.shown()).await?;
@@ -650,6 +662,8 @@ pub async fn hello(store: &dyn Store, now: u64, given: &str, body: &[u8]) -> Res
     let version = v["version"].as_str().filter(|v| version_ok(v)).map_or_else(|| host.machine.version.clone(), str::to_string);
     // (Within half of `ON_MS`: it stays on while it asks.)
     if now >= host.last_ms + ON_MS / 2 || !host.room.stands(&room) || said != host.running || stored != host.stored || making != host.making || images != host.images || clear || !drop.is_empty() || version != host.machine.version {
+        // (Given and not said to run yet, as the one just handed over: still its, until it is stopped or its time is up.)
+        host.given = mine.iter().filter(|(_, _, o)| !o.stop && !said.contains(&o.name) && now < o.taken_ms.unwrap_or(o.at_ms) + OFFER_MS).map(|(_, _, o)| o.name.clone()).collect();
         (host.last_ms, host.room, host.running, host.stored, host.making, host.images, host.machine.version) = (now, room, said, stored, making, images, version);
         store.put(&format!("host:{}", host.id), crate::io::json(&host)).await?;
     }
@@ -826,7 +840,8 @@ pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name:
             let at = format!("host:{}", h.id);
             let was = crate::io::json(&h);
             let mb = h.room.counted_mb(size, macos, peak_mb);
-            if !store.swap(&at, Some(&was), crate::io::json(&Host { room: h.room.less_mb(size, macos, mb), ..h.clone() })).await? { lost = true; continue }
+            let given = h.given.iter().cloned().chain([name.to_string()]).collect();
+            if !store.swap(&at, Some(&was), crate::io::json(&Host { room: h.room.less_mb(size, macos, mb), given, ..h.clone() })).await? { lost = true; continue }
             let mut work = work;
             if work["jit"].is_string() {
                 let script = work["script"].as_str().unwrap_or_default().to_string();
@@ -1221,6 +1236,21 @@ mod tests {
         (busy.machine.name, busy.room.cpus) = ("mini".into(), 1);
         assert_eq!(super::waits_for("computers", &[h.clone(), busy.clone()], &spec, 1, Some(true), None), "Mac is short of memory (12 GB left for jobs, 16 GB needed); mini is short of CPUs (1 left for jobs, 4 needed) and memory (12 GB left for jobs, 16 GB needed)");
         assert_eq!(super::waits_for("computers", &[h.clone(), busy.clone(), busy.clone(), busy], &spec, 1, Some(true), None), "computers has no computer with room for it now");
+        // (Full of this CI's own jobs: busy with so many, those it was only just given among them, each once; and the
+        // first thing there is too little of. Jobs of its that leave room for this one are no reason.)
+        let with = |running: &[&str], given: &[&str], cpus: u32, memory_mb: u64, disk_gb: Option<u64>| {
+            let mut h = h.clone();
+            (h.running, h.given) = (running.iter().map(|n| n.to_string()).collect(), given.iter().map(|n| n.to_string()).collect());
+            (h.room.cpus, h.room.memory_mb, h.room.disk_budget) = (cpus, memory_mb, disk_gb.map(|left_gb| super::DiskBudget { left_gb, macos_gb: 100 }));
+            super::short_of(&[h], &spec, 1, Some(true), None)
+        };
+        for (running, given, cpus, memory_mb, disk_gb, said) in [
+            (&["a", "b"][..], &[][..], 0, 4096, Some(2), Some("Mac is busy with 2 jobs (0 CPUs left for jobs, 4 needed)")),
+            (&["a"][..], &["a"][..], 3, 65536, None, Some("Mac is busy with 1 job (3 CPUs left for jobs, 4 needed)")),
+            (&["a"][..], &["b"][..], 4, 4096, None, Some("Mac is busy with 2 jobs (4 GB of memory left for jobs, 16 GB needed)")),
+            (&[][..], &["a"][..], 4, 65536, Some(2), Some("Mac is busy with 1 job (2 GB of disk left for jobs, 20 GB needed)")),
+            (&["a"][..], &[][..], 4, 65536, Some(60), None), (&[][..], &[][..], 0, 65536, None, Some("Mac is short of CPUs (0 left for jobs, 4 needed)")),
+        ] { assert_eq!(with(running, given, cpus, memory_mb, disk_gb).as_deref(), said, "{running:?} {given:?}") }
         let mut available = h.clone();
         available.room.memory_mb = 16384;
         assert_eq!(note(&[available.clone()], &spec), generic);

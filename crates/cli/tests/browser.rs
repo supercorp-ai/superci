@@ -5493,7 +5493,7 @@ fn another_superci_that_takes_these_jobs_is_said_until_this_one_has_a_label_of_i
         id
     };
     let (passed, failed) = (ran("lint", "tryci-gm8muzk538gi-163336578946", "success"), ran("test", "tryci-gm8muzk538gi-163336578947-x", "failure"));
-    let one = "Another SuperCI on your GitHub answers to the label superci too. Its machines, named tryci-gm8muzk538gi-…, took a job in acme/app. Give this one a label of its own; its name can stay.";
+    let one = "Another SuperCI on your GitHub answers to the label superci too. Its machines, named tryci-gm8muzk538gi-…, took a job in acme/app. If you no longer use it, uninstall its GitHub App. If you do, give this one a label of its own; its name can stay.";
     let status = || String::from_utf8_lossy(&common::superci(&home, &["status"]).stdout).into_owned();
     assert!(status().contains(&format!("Two SuperCIs  {one} Add it with `superci labels create NAME`, name it in your workflows, then `superci labels delete superci --confirm`.")), "{}", status());
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
@@ -5501,7 +5501,7 @@ fn another_superci_that_takes_these_jobs_is_said_until_this_one_has_a_label_of_i
     for page in ["overview", "runs"] {
         b.goto(&format!("{link}&p={page}"));
         b.wait(READ);
-        assert_eq!(notices(&mut b), serde_json::json!([[format!("Two SuperCIs take the same jobs. {one}"), "Change label", "?p=label"]]), "{page}");
+        assert_eq!(notices(&mut b), serde_json::json!([[format!("Two SuperCIs take the same jobs. {one}"), "See how", "?p=label"]]), "{page}");
     }
     // Each as it ended, and where it ran: a failed one says it at once, a passed one among its details.
     b.goto(&format!("{link}&p=job&id={failed}"));
@@ -5511,9 +5511,9 @@ fn another_superci_that_takes_these_jobs_is_said_until_this_one_has_a_label_of_i
     b.wait(&opened_shows("Ran on Another SuperCI's machine, tryci-gm8muzk538gi-163336578946"));
     // At the labels in Settings it is said too, and not above them; from there to where it is changed, step by step.
     b.goto(&format!("{link}&p=settings&tab=general"));
-    let here = reads("Another SuperCI answers to superci too. Give this one its own");
+    let here = reads("Another SuperCI answers to superci too. See how to end that");
     b.wait(&format!("{here} && !document.querySelector('.notice.warn')"));
-    b.click("[data-beside] a", "Give this one its own");
+    b.click("[data-beside] a", "See how to end that");
     b.wait(&format!("location.search.includes('p=label') && {} && !document.querySelector('.notice.warn')", reads("Another SuperCI on your GitHub answers to superci too; its machines are named tryci-gm8muzk538gi-…")));
     b.fill(".mv-rows input[name=label]:not([type=hidden])", "acmeci");
     b.click(".mv-rows button", "Add");
@@ -6847,7 +6847,7 @@ fn a_regions_network_is_made_and_deleted_as_aws_answers_each_step_and_the_shared
 
 /// GitHub as the control plane and the dashboard find it: an App begun for a name GitHub has none of (refused) and
 /// on a GitHub of its own whose address has digits and dashes (asked, and said not to answer from here); the
-/// deliveries that failed, asked again only those of jobs not asked again already; a job taken elsewhere whose runner
+/// deliveries that failed, asked again only those of jobs; a job taken elsewhere whose runner
 /// GitHub no longer knows (swept); runs of repositories named as GitHub names none (their cache their own); a
 /// hundred public repositories and more; the cache's entries of repositories by ids that are none.
 #[test]
@@ -6862,17 +6862,18 @@ fn github_is_asked_only_what_it_can_answer_and_its_answers_of_deliveries_runners
     let (status, _, said) = common::post(&link, "/github/start", &[("login", "acme"), ("host", "git-hub2.example.com")]);
     assert!(status == 400 && said.contains("git-hub2.example.com did not answer from this computer"), "{status} {}", common::words(&said));
     let _ = child.kill();
-    // Deliveries GitHub lists as failed: an installation's, one asked again already, a job's (asked again).
+    // Deliveries GitHub lists as failed: an installation's; a job's that someone asked GitHub for again, which failed once
+    // more; another job's (both asked for again).
     let at = superci_core::aws::amz_iso(served.now_ms() - 60_000);
     let listed = serde_json::json!([{ "id": 1, "guid": "g-1", "event": "installation", "status_code": 500, "delivered_at": at, "redelivery": false },
-        { "id": 2, "guid": "g-2", "event": "workflow_job", "status_code": 0, "delivered_at": at, "redelivery": true },
+        { "id": 2, "guid": "g-2", "event": "workflow_job", "status_code": 504, "delivered_at": at, "redelivery": true },
         { "id": 3, "guid": "g-3", "event": "workflow_job", "status_code": 502, "delivered_at": at, "redelivery": false }]);
     served.github.answer_with("GET", "/app/hook/deliveries?per_page=100", 200, &[], &listed.to_string());
     // (GitHub taking it with nothing more to say.)
     served.github.answer_with("POST", "/attempts", 202, &[], "");
     served.upkeep();
     let asked: Vec<String> = served.store.under("redelivered:").into_iter().map(|(k, _)| k).collect();
-    assert_eq!(asked, ["redelivered:g-3"]);
+    assert_eq!(asked, ["redelivered:g-2", "redelivered:g-3"]);
     assert!(served.github.asked.lock().unwrap().iter().any(|a| a.ends_with("/app/hook/deliveries/3/attempts")));
     served.github.fail_none();
     // A job another runner took and ended untold, whose runner GitHub no longer has: its machine began nothing.
@@ -6908,9 +6909,10 @@ fn github_is_asked_only_what_it_can_answer_and_its_answers_of_deliveries_runners
     let (_, listed) = common::json(&home, &["caches", "list"]);
     assert!(listed["repos"].as_array().is_some_and(|r| r.len() >= 2), "{listed}");
     assert!(!served.github.asked.lock().unwrap().iter().any(|a| a.contains("/repositories/x") || a.ends_with("/repositories/")), "no id to ask by");
-    // An App on a GitHub Enterprise Server of its own, installed nowhere it says: installed from that server's own page.
+    // An App on a GitHub Enterprise Server of its own, installed nowhere, as that server says: installed from its own page.
     let mut app = superci_testkit::GitHub::app();
     app["host"] = "ghe.acme.test".into();
+    served.github.answer_with("GET", "https://ghe.acme.test/api/v3/app/installations", 200, &[], "[]");
     served.aws.put(&format!("/superci/{PLANE}/GITHUB_APP"), &app.to_string());
     let (mut child, link) = dashboard(&home);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
@@ -12819,6 +12821,46 @@ mod github_in_browser {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// A label taken out because others take its jobs now: the notice's second button says what ignoring it means, and
+    /// does it; so does a command. Nothing more is said of its jobs, until the label was added and taken out again.
+    #[test]
+    fn a_removed_label_that_others_take_the_jobs_of_is_ignored_from_its_notice_or_by_a_command() {
+        let served = serve(|_| {});
+        served.connect_github();
+        let home = signed_in(&served);
+        served.upkeep();
+        let run = |line: &str| { let o = common::superci(&home, &line.split(' ').collect::<Vec<_>>()); (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))) };
+        let take_out = || for line in ["labels create acmeci", "labels create superci", "labels delete superci --confirm"] { let (done, said) = run(line); assert!(done, "{line}: {said}"); served.upkeep() };
+        // (How many wait, a minute after another job that names it was told of.)
+        let waits = || { assert_eq!(served.webhook(served.github.queue("deploy", "superci", served.now_ms()).1), 202); served.later(60_000); json(&home, &["jobs", "list"]).1["waiting_for_labels"].as_array().map_or(0, Vec::len) };
+        take_out();
+        assert_eq!(waits(), 1);
+        assert!(run("status").1.contains("(`superci labels create superci`, or `superci labels ignore superci` if other runners take its jobs)"));
+        // What cannot be: one it answers to, one never removed; and, of a control plane from before, any.
+        for (label, why) in [("acmeci", "It still answers to that label"), ("nosuch", "No such label was removed")] { let (done, said) = run(&format!("labels ignore {label}")); assert!(!done && said.contains(why), "{said}") }
+        served.answer_as("", &["labels_removed"]);
+        let (done, said) = run("labels ignore superci");
+        assert!(!done && said.contains("Update the control plane first"), "{said}");
+        served.answer_as("", &[]);
+        if let Some(mut b) = Browser::open(1300, 900) {
+            let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+            b.goto(&link);
+            b.wait("document.querySelector('.notice.warn')");
+            b.click(".notice.warn button", "Ignore superci");
+            b.wait(&page_shows("SuperCI then says nothing when a job waits for superci."));
+            b.click("button", "Ignore superci");
+            b.wait("document.querySelector('.page-title') && !document.querySelector('.notice.warn') && !document.body.classList.contains('busy')");
+            let _ = child.kill();
+            assert_eq!(waits(), 0);
+            take_out();
+            assert_eq!(waits(), 1);
+        }
+        let (done, said) = run("labels ignore superci");
+        assert!(done && said.contains("Jobs that wait for superci are no longer shown."), "{said}");
+        assert_eq!((waits(), run("status").1.contains("Old label")), (0, false));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// A route job in a repository the organization's runner group leaves out: GitHub gives it to no runner, and its
     /// run is in no list. The pages and the CLI say so, with GitHub's page; once the group takes it, it is routed.
     #[test]
@@ -12972,6 +13014,34 @@ mod github_in_browser {
         served.later(60_000);
         served.upkeep();
         assert_eq!(served.github.redelivered().len(), 5);
+        super::seen_in_browser(&served);
+    }
+
+    /// Nothing reached the control plane for eleven hours (a server switched off for the night, a tunnel that ended).
+    /// Once it is back every event of that time is asked for again, however old: the jobs that still wait get their
+    /// machines, one that was cancelled meanwhile none.
+    #[test]
+    fn jobs_queued_while_nothing_reached_the_control_plane_for_hours_start_once_it_is_back() {
+        let served = serve(|_| {});
+        served.connect_github();
+        // (In use the evening before: nothing missed, and that is known.)
+        served.upkeep();
+        let lost = |(body, _): (Vec<u8>, String)| served.github.delivered(&body, 530, "", &format!("{}/webhook", served.url), served.now_ms());
+        let queue = |name: &str| { let (id, queued) = served.github.queue(name, "superci", served.now_ms()); lost(queued); id };
+        let state = |id: u64| served.store.under(&format!("job:{id}")).into_iter().next().map(|(_, j)| j["state"].clone());
+        let (cancelled, early) = (queue("cancelled"), queue("early"));
+        served.later(10 * 3_600_000);
+        lost(served.github.cancel(cancelled, served.now_ms()));
+        let late = queue("late");
+        served.later(3_600_000);
+        assert_eq!((state(early), state(late)), (None, None));
+        served.upkeep();
+        assert_eq!(served.webhooks_again(), [202; 4]);
+        assert_eq!((state(cancelled), state(early), state(late)), (None, Some("launched".into()), Some("launched".into())));
+        // Asked for once.
+        served.later(60_000);
+        served.upkeep();
+        assert_eq!(served.github.redelivered().len(), 4);
         super::seen_in_browser(&served);
     }
 
@@ -13766,7 +13836,7 @@ mod github_in_browser {
         assert!(String::from_utf8_lossy(&o.stdout).contains("GitHub would not say"), "{}", String::from_utf8_lossy(&o.stdout));
         // One GitHub could not deliver (the control plane was restarting): asked to be sent again, once.
         let (other, queued) = served.github.queue("lint", "superci", served.now_ms());
-        served.github.delivered(&queued.0, 0, "", &format!("{}/webhook", served.url), served.now_ms());
+        served.github.delivered(&queued.0, 502, "", &format!("{}/webhook", served.url), served.now_ms());
         // (Beside it: one the control plane refused, one that failed long ago, and one the runtime failed now: only
         // that last is asked for again too.)
         for (name, code, ago) in [("refused", 400, 0), ("long ago", 503, 3 * 86_400_000), ("runtime failed", 502, 0)] {
@@ -13783,11 +13853,9 @@ mod github_in_browser {
         let o = superci(&home, &["deliveries", "list"]);
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         let (_, listed) = json(&home, &["deliveries", "list"]);
-        let unanswered = listed[0]["deliveries"].as_array().unwrap().iter().find(|d| d["status_code"] == 0).map(|d| d["id"].as_u64().unwrap());
-        if let Some(d) = unanswered {
-            let o = superci(&home, &["deliveries", "retrieve", &d.to_string()]);
-            assert!(o.status.success() && !String::from_utf8_lossy(&o.stdout).contains("answer:"), "{}", String::from_utf8_lossy(&o.stdout));
-        }
+        let unanswered = listed[0]["deliveries"].as_array().unwrap().iter().find(|d| d["status"] == "failed to connect to host").map(|d| d["id"].as_u64().unwrap()).unwrap();
+        let o = superci(&home, &["deliveries", "retrieve", &unanswered.to_string()]);
+        assert!(o.status.success() && !String::from_utf8_lossy(&o.stdout).contains("answer:"), "{}", String::from_utf8_lossy(&o.stdout));
         super::seen_in_browser(&served);
     }
 
@@ -22222,9 +22290,16 @@ fn every_page_and_dialog_holds_together_at(width: u32, height: u32) {
     let served = serve(|c| (c.aws_own, c.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())),
         Some(superci_core::aws::Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: Some("tok".into()), expires_at_ms: u64::MAX })));
     let (home, checkout) = common::everything(&served);
+    // (And a run of GitHub's, with a number, whose workflow has a long name.)
+    let (id, _) = served.github.queue("test (ubuntu-latest, 1)", "superci", served.now_ms());
+    served.github.set_workflow_name(id, "Build, test and publish every package of the workspace");
+    for event in [served.github.event("queued", id), served.github.start_elsewhere(id, "blacksmith-4vcpu-1"), served.github.finish(id, "success", "2026-10-15T10:00:00.0000000Z ok", served.now_ms())] { assert_eq!(served.webhook(event), 202) }
+    // (And another SuperCI that takes the same jobs: said on every page, with a page of its own to end it.)
+    let (id, queued) = served.github.queue("lint", "superci", served.now_ms());
+    for event in [queued, served.github.start_elsewhere(id, "tryci-gm8muzk538gi-163336578946"), served.github.finish(id, "success", "2026-10-15T10:00:00.0000000Z ok", served.now_ms())] { assert_eq!(served.webhook(event), 202) }
     let (mut child, link) = dashboard(&home);
     let (_, pages) = common::crawled(&link);
-    assert!(pages.len() >= 15, "too few pages read: {pages:?}");
+    assert!(pages.len() >= 15 && pages.iter().any(|p| p.contains("p=label")), "too few pages read: {pages:?}");
     let base = link.split("/?k=").next().unwrap().to_string();
     let phone = width < 768;
     b.call("Emulation.setDeviceMetricsOverride", serde_json::json!({ "width": width, "height": height, "deviceScaleFactor": 1, "mobile": phone })).unwrap();

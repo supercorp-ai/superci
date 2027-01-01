@@ -11,12 +11,14 @@ window.superciDesign = (root) => {
     const wide = [...root.querySelectorAll('*')].filter(e => seen(e) && e.getBoundingClientRect().right > W + 1 && ![...e.children].some(c => c.getBoundingClientRect().right > W + 1) && !e.closest('[style*="overflow"],pre,.code-lines,.uc'));
     out.push(`wider than the screen (${document.documentElement.scrollWidth} > ${W}): ` + wide.slice(0, 3).map(name).join('; '));
   }
-  // 2. Text cut off: an element that clips what it holds, holding more than it shows, with no ellipsis to say so.
+  // 2. Text cut off: an element that clips what it holds, holding more than it shows, with no ellipsis to say so. A number
+  // is whole even so: "#18…" is another run's.
   for (const e of root.querySelectorAll('*')) {
     if (!seen(e) || ![...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) continue;
     const s = getComputedStyle(e);
     const clips = ['hidden', 'clip'].includes(s.overflowX) || ['hidden', 'clip'].includes(s.overflow);
     if (clips && e.scrollWidth > e.clientWidth + 2 && s.textOverflow !== 'ellipsis') out.push('text cut off: ' + name(e));
+    else if (clips && e.scrollWidth > e.clientWidth && /^[#$~<]*\d[\d.,:/ ]*$/.test(e.textContent.trim())) out.push('number cut off: ' + name(e));
   }
   // 3. Controls on top of each other.
   const ctl = [...root.querySelectorAll('a[href],button,input:not([type=hidden]),select,textarea,summary')].filter(e => seen(e) && !e.closest('dialog:not([open])'));
@@ -64,5 +66,12 @@ window.superciDesign = (root) => {
   // 6. Tap targets on a phone: a control at least 24 px each way.
   // (A box or a choice is tapped through its whole label; a link in running text is part of its sentence.)
   if (W < 640) for (let i = 0; i < ctl.length; i++) { const t = ctl[i].closest('label') || ctl[i], r = t.getBoundingClientRect(); if ((Math.round(r.width) < 24 || Math.round(r.height) < 24) && !ctl[i].closest('p,li>small,.note') && ctl[i].tagName !== 'A') out.push(`too small to tap (${Math.round(r.width)}×${Math.round(r.height)}): ` + name(ctl[i])); }
+  // 7. Words squeezed into a thin column beside a control: many lines of a word or two, where the page has room below.
+  for (const e of root.querySelectorAll('*')) {
+    if (!seen(e) || ![...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) continue;
+    const all = document.createRange(); all.selectNodeContents(e);
+    const lines = new Set([...all.getClientRects()].filter(r => r.width > 1).map(r => Math.round(r.bottom / 6))).size, long = e.textContent.trim().length;
+    if (lines >= 4 && long / lines < 14) out.push(`squeezed into ${lines} lines of ${Math.round(long / lines)} letters: ` + name(e));
+  }
   return [...new Set(out)];
 };

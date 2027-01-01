@@ -1273,6 +1273,16 @@ pub async fn terminate_instance(http: &dyn Http, region: &str, creds: &Credentia
     ec2(http, region, creds, "TerminateInstances", serde_json::json!({ "InstanceId": [instance_id] }), now_ms).await.map(|_| ())
 }
 
+/// Which of these machines have ended, or are ending, each with why as AWS says it. One AWS does not know is not named.
+pub async fn ended_machines(http: &dyn Http, region: &str, creds: &Credentials, ids: &[&str], now_ms: u64) -> Result<Vec<(String, String)>> {
+    let said = ec2(http, region, creds, "DescribeInstances", serde_json::json!({ "Filter": [{ "Name": "instance-id", "Value": ids }] }), now_ms).await?;
+    Ok(said.split("<instanceId>").skip(1).filter_map(|m| {
+        let state = xml_tag(m, "name").unwrap_or_default();
+        let why = m.split_once("<stateReason>").and_then(|(_, reason)| xml_tag(reason, "message")).unwrap_or(state);
+        ["shutting-down", "terminated", "stopping", "stopped"].contains(&state).then(|| (upto_tag(m).to_string(), why.to_string()))
+    }).collect())
+}
+
 /// The runner machine's user data: GitHub's runner (already in the image, /home/runner) for exactly one job, or
 /// GitLab's runner (downloaded at boot) for the next job with its tags, in Docker (privileged, as GitLab's own runners).
 /// The machine's own time bound, whatever happens to the control plane: it powers off (and so terminates) after the

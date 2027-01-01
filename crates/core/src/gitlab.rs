@@ -153,9 +153,30 @@ pub async fn delete_runner(http: &dyn Http, gl: &GitLab, runner_id: u64) -> Resu
 }
 
 /// A project as the dashboard shows it: whether it sends its jobs here (a webhook to this control plane), and whether
-/// GitLab has paused that webhook after failed deliveries (its `alert_status`, and until when).
+/// GitLab has paused that webhook after failed deliveries (its `alert_status`, and until when). `unread`: GitLab did not say
+/// whether it does.
 #[derive(Serialize, Debug, Clone, PartialEq)]
-pub struct Project { pub id: u64, pub path: String, pub enabled: bool, pub hook_status: Option<String>, pub hook_paused_until: Option<String> }
+pub struct Project { pub id: u64, pub path: String, pub enabled: bool, pub hook_status: Option<String>, pub hook_paused_until: Option<String>, #[serde(skip_serializing_if = "std::ops::Not::not")] pub unread: bool }
+
+/// A project's webhooks. An error: GitLab did not say (no answer, one of its own errors, too many requests). One it
+/// refuses to show them of is none this token looks after, and has none of ours.
+async fn hooks(http: &dyn Http, gl: &GitLab, project_id: u64) -> Result<Vec<serde_json::Value>> {
+    let path = format!("/projects/{project_id}/hooks");
+    let r = http.send(Request::new("GET", &format!("{}/api/v4{path}", gl.url.trim_end_matches('/'))).with_header("private-token", &gl.token).with_header("user-agent", "superci")).await?;
+    if r.status >= 500 || r.status == 429 { return Err(format!("GitLab GET {path}: {} {}", r.status, r.body_text().chars().take(200).collect::<String>())) }
+    Ok(serde_json::from_slice::<serde_json::Value>(&r.body).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default())
+}
+
+/// The projects that send their jobs to `hook_url`. Of one GitLab did not say this of it is asked once more; then that is
+/// the error: passed over, its webhook would be left behind.
+pub async fn sending(http: &dyn Http, gl: &GitLab, hook_url: &str) -> Result<Vec<Project>> {
+    let mut on = vec![];
+    for p in projects(http, gl, hook_url).await? {
+        let sends = p.enabled || (p.unread && hooks(http, gl, p.id).await.map_err(|e| format!("GitLab did not say whether {} sends its jobs here, so it was left as it is: try again in a minute ({e})", p.path))?.iter().any(|h| h["url"] == hook_url));
+        if sends { on.push(p) }
+    }
+    Ok(on)
+}
 
 /// The projects this token can add webhooks to (Maintainer or more, most recently active first).
 pub async fn projects(http: &dyn Http, gl: &GitLab, hook_url: &str) -> Result<Vec<Project>> {
@@ -163,10 +184,11 @@ pub async fn projects(http: &dyn Http, gl: &GitLab, hook_url: &str) -> Result<Ve
     let mut out = vec![];
     for p in list.as_array().into_iter().flatten() {
         let Some(id) = p["id"].as_u64() else { continue };
-        let hooks = api(http, gl, "GET", &format!("/projects/{id}/hooks"), None).await.unwrap_or_default();
-        let ours = hooks.as_array().into_iter().flatten().find(|h| h["url"] == hook_url).cloned();
+        let hooks = hooks(http, gl, id).await;
+        let unread = hooks.is_err();
+        let ours = hooks.unwrap_or_default().into_iter().find(|h| h["url"] == hook_url);
         out.push(Project { id, path: p["path_with_namespace"].as_str().unwrap_or_default().to_string(), enabled: ours.is_some(),
-            hook_status: ours.as_ref().and_then(|h| h["alert_status"].as_str().map(str::to_string)), hook_paused_until: ours.as_ref().and_then(|h| h["disabled_until"].as_str().map(str::to_string)) });
+            hook_status: ours.as_ref().and_then(|h| h["alert_status"].as_str().map(str::to_string)), hook_paused_until: ours.as_ref().and_then(|h| h["disabled_until"].as_str().map(str::to_string)), unread });
     }
     Ok(out)
 }

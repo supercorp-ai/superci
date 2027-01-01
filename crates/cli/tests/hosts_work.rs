@@ -686,7 +686,7 @@ fn a_macos_job_goes_to_a_mac_that_takes_macos_jobs_two_at_most() {
     // (One needed it since: these on main are asked, after the cache's link is known and before the runner starts.)
     let script = next["work"][0]["work"]["script"].as_str().unwrap();
     assert!(script.find("c='http").unwrap() < script.find("\"$c/hook\"|bash").unwrap() && script.find("\"$c/hook\"|bash").unwrap() < script.find("./run.sh").unwrap(), "{script}");
-    let waiting = [a, b].into_iter().filter(|i| job(&served, *i)["error"] == "waiting: build-box is short of CPUs (0 left for jobs, 4 needed) and memory (0 GB left for jobs, 16 GB needed)").count();
+    let waiting = [a, b].into_iter().filter(|i| job(&served, *i)["error"] == "waiting: build-box is busy with 2 jobs (0 CPUs left for jobs, 4 needed)").count();
     assert_eq!(waiting, 1);
     // A Linux job beside them goes to Linux or the Mac as ever (the Mac's macOS room is not its room).
     let linux_job = queued(&served, "superci/arch=arm64");
@@ -737,16 +737,34 @@ fn a_mac_without_room_for_linux_jobs_takes_macos_jobs_still() {
 /// does not fit waits (here two 4-CPU, 16 GB jobs fit in 8 CPUs, or in 32 GB; the third does not).
 #[test]
 fn jobs_placed_on_a_computer_take_its_cpus_and_memory_until_the_next_does_not_fit() {
-    for (short_of, said) in [(json!({ "jobs": 3, "cpus": 8, "memory_mb": 65536, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }), "CPUs (0 left for jobs, 4 needed)"),
-        (json!({ "jobs": 3, "cpus": 16, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }), "memory (0 GB left for jobs, 16 GB needed)")] {
+    for (short_of, said) in [(json!({ "jobs": 3, "cpus": 8, "memory_mb": 65536, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }), "0 CPUs left for jobs, 4 needed"),
+        (json!({ "jobs": 3, "cpus": 16, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }), "0 GB of memory left for jobs, 16 GB needed")] {
         let served = with_order(&["computers"]);
         let (key, _) = joined(&served, "x64");
         hello(&served, &key, short_of.clone(), &[]);
         let ids: Vec<u64> = (0..3).map(|_| queued(&served, "superci")).collect();
         assert!(job(&served, ids[0])["cloud"] == "computers" && job(&served, ids[1])["cloud"] == "computers", "{short_of}");
-        assert_eq!(job(&served, ids[2])["error"], format!("waiting: build-box is short of {said}"), "{short_of}");
-        // (Its next ask says its room again: the two taken, and nothing for a third.)
-        assert_eq!(hello(&served, &key, short_of.clone(), &[])["work"].as_array().map(Vec::len), Some(2), "{short_of}");
+        // (Busy with those two from the moment they are placed on it: it is nothing the computer lacks.)
+        let busy = |n: &str| assert_eq!(job(&served, ids[2])["error"], format!("waiting: build-box is busy with {n} ({said})"), "{short_of}");
+        busy("2 jobs");
+        // (Its next ask says its room again: the two taken, and nothing for a third. Then it says that it runs them.)
+        let taken = hello(&served, &key, short_of.clone(), &[]);
+        let names: Vec<&str> = taken["work"].as_array().unwrap().iter().map(|w| w["name"].as_str().unwrap()).collect();
+        assert_eq!(names.len(), 2, "{short_of}");
+        let mut full = short_of.clone();
+        for (k, each) in [("jobs", 2), ("cpus", 8), ("memory_mb", 32768)] { full[k] = (full[k].as_u64().unwrap() - each).into() }
+        for running in [&names[..0], &names[..1], &names[..]] {
+            hello(&served, &key, full.clone(), running);
+            served.upkeep();
+            busy("2 jobs");
+        }
+        // (One of them over, the other goes on: room for the third, which is placed.)
+        let mut one = short_of.clone();
+        for (k, each) in [("jobs", 1), ("cpus", 4), ("memory_mb", 16384)] { one[k] = (one[k].as_u64().unwrap() - each).into() }
+        hello(&served, &key, one, &names[..1]);
+        served.upkeep();
+        assert_eq!(job(&served, ids[2])["cloud"], "computers", "{}", job(&served, ids[2]));
+        assert!(job(&served, ids[2])["runner"].is_string(), "{}", job(&served, ids[2]));
     }
 }
 
@@ -763,7 +781,7 @@ fn a_job_is_counted_at_what_its_last_runs_used_where_vms_give_memory_back() {
     let first = queued(&served, "superci/arch=arm64");
     let second = queued(&served, "superci/arch=arm64");
     assert_eq!(job(&served, first)["cloud"], "computers", "{}", job(&served, first));
-    assert_eq!(job(&served, second)["error"], "waiting: build-box is short of memory (3 GB left for jobs, 8 GB needed)");
+    assert_eq!(job(&served, second)["error"], "waiting: build-box is busy with 1 job (3 GB of memory left for jobs, 8 GB needed)");
     // Its last run's VM said it used 1000 MB at most: counted at 3548 MB, so it fits in what is left.
     let j = job(&served, first);
     let at = superci_core::history::prefix(j["repo"].as_str().unwrap(), j["workflow"].as_str().unwrap(), j["name"].as_str().unwrap());
@@ -775,7 +793,7 @@ fn a_job_is_counted_at_what_its_last_runs_used_where_vms_give_memory_back() {
     served.upkeep();
     let third = queued(&served, "superci/arch=arm64");
     assert_eq!(job(&served, second)["cloud"], "computers", "{}", job(&served, second));
-    assert_eq!(job(&served, third)["error"], "waiting: build-box is short of memory (0 GB left for jobs, 4 GB needed)");
+    assert_eq!(job(&served, third)["error"], "waiting: build-box is busy with 2 jobs (0 GB of memory left for jobs, 4 GB needed)");
     let mut counted: Vec<Value> = served.store.under("hwork:").into_iter().map(|(_, o)| o["counted_mb"].clone()).collect();
     counted.sort_by_key(|c| c.as_u64());
     assert_eq!(counted, [json!(3548), json!(8192)]);
