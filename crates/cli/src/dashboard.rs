@@ -9428,7 +9428,8 @@ fn step_menu(v: &PlaneView, p: &Pool, dialog: Option<usize>, name: &str, remove:
     format!(r#"<details class="menu step-menu"><summary class="icon-btn" aria-label="{} settings">{ICON_GEAR}</summary><div class="menu-pop"><span class="menu-note">{}<br>{}</span>{settings}{remove}</div></details>"#, esc(name), esc(&at_once), esc(&month))
 }
 
-const ICON_PLUS: &str = r#"<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>"#;
+/// (With a size and a stroke of its own: it is put where no rule gives it either, and was then a gap before the words.)
+const ICON_PLUS: &str = r#"<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>"#;
 
 /// A runner offered for a queue, as a tile of its Add dialog: its logo, name and what it is, and a + that adds it
 /// (`form`: the hidden fields of what adding it posts, to `action`).
