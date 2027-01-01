@@ -1065,6 +1065,8 @@ pub fn hour_of(j: &Job, host_price: f64, now: u64) -> (u64, Hour) {
         let minutes = took.div_ceil(60_000).max(1);
         // (What the code host's runners would have charged, by its own rule: GitHub's whole minutes, GitLab's seconds.)
         let host = crate::catalog::named(if j.on_gitlab() { "gitlab" } else { "github" }).billing(crate::catalog::Meter::Unit, &crate::catalog::Ctx::default(), start);
+        // (A Gitea bills no minutes: it has no runners of its own that charge.)
+        let minutes = if j.on_gitea() { 0 } else { minutes };
         (h.ran, h.ms, h.billed, h.host_usd) = (1, took, minutes, host.billable_ms(took.max(1)) as f64 / 60_000.0 * host_price);
         // (One on GitHub's own machine, where a route sent it: GitHub charged what it cost. Nothing was saved there.)
         if j.there && j.cloud == "github" { h.host_usd = h.usd }

@@ -10406,6 +10406,15 @@ fn job_page_link(j: &serde_json::Value) -> String {
 /// A job's code host: its word and its name (GitHub's unless said).
 fn code_host(j: &serde_json::Value) -> (&'static str, &'static str) { code_host_of(&j["provider"]) }
 
+/// The code hosts whose own runners would have charged for these jobs, in words: GitHub, GitLab or both. A Gitea has
+/// none that charge: nothing where every job came from one. (No jobs: GitHub.)
+pub(crate) fn charging(jobs: &[serde_json::Value]) -> Option<String> {
+    let from = |h: &str| jobs.iter().any(|j| code_host(j).0 == h);
+    match (from("github") || jobs.is_empty(), from("gitlab")) {
+        (true, true) => Some("GitHub and GitLab".into()), (true, false) => Some("GitHub".into()), (false, true) => Some("GitLab".into()), (false, false) => None,
+    }
+}
+
 /// The same by its word alone, as a run says it.
 fn code_host_of(word: &serde_json::Value) -> (&'static str, &'static str) {
     match word.as_str() { Some("gitlab") => ("gitlab", "GitLab"), Some("gitea") => ("gitea", "Gitea"), _ => ("github", "GitHub") }
@@ -10726,11 +10735,12 @@ fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]
     } else { jobs_kpi };
     // Minutes: what the machines ran, and what the code host bills (each job rounded up to a minute).
     let minutes = |m: f64| if m == 0.0 { "0 min".to_string() } else if m >= 6000.0 { format!("{:.0} h", m / 60.0) } else if m >= 100.0 { format!("{:.0} min", m) } else { format!("{:.1} min", m) };
-    let host = [("github", "GitHub"), ("gitlab", "GitLab"), ("gitea", "Gitea")].iter().filter(|(h, _)| jobs.iter().any(|j| code_host(j).0 == *h)).map(|(_, n)| *n).collect::<Vec<_>>().join(" and ");
-    let host = if host.is_empty() { "GitHub" } else { &host };
+    let charges = charging(jobs);
+    let host = charges.as_deref().unwrap_or("Gitea");
     let minutes_spark = spark((0..count).map(|i| (s(i, "minutes"), 0.0, format!("{}: {}", step_name(i), minutes(s(i, "minutes"))))).collect());
     // (Hours from 6,000 minutes on.)
-    let minutes_kpi = kpi(minutes(f("machine_minutes")), "Machine time", minutes_spark, format!("{} billable min on {host}", n("billed_minutes")));
+    let minutes_kpi = kpi(minutes(f("machine_minutes")), "Machine time", minutes_spark,
+        if charges.is_some() { format!("{} billable min on {host}", n("billed_minutes")) } else { "Gitea bills no minutes".into() });
     // The wait for a machine: each step's median.
     let secs = |ms: u64| wait_words(ms).replace(" s", "s");
     let wait_spark = spark((0..count).map(|i| { let m = steps[i]["wait_median_ms"].as_u64(); (m.unwrap_or(0) as f64, 0.0, match m { Some(m) => format!("{}: {} median", step_name(i), secs(m)), None => format!("{}: no jobs", step_name(i)) }) }).collect());
@@ -10738,7 +10748,7 @@ fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]
         match (u["wait_fastest_ms"].as_u64(), u["wait_slowest_ms"].as_u64()) { (Some(a), Some(b)) => format!("{} – {}", secs(a), secs(b)), _ => "From queued to running".into() });
     // What it cost, beside what the code host's runners of the same sizes would have charged: what that saved.
     let (spent, theirs) = (f("usd"), f("host_usd"));
-    let spend_spark = spark((0..count).map(|i| (s(i, "usd"), 0.0, format!("{}: {} (at {host}: {})", step_name(i), usd(s(i, "usd")), usd(s(i, "host_usd"))))).collect());
+    let spend_spark = spark((0..count).map(|i| (s(i, "usd"), 0.0, if charges.is_some() { format!("{}: {} (at {host}: {})", step_name(i), usd(s(i, "usd")), usd(s(i, "host_usd"))) } else { format!("{}: {}", step_name(i), usd(s(i, "usd"))) })).collect());
     let top = spent.max(theirs).max(0.000_001);
     let compare = format!(r#"<div class="vs"><div><span>Yours</span><span class="vs-bar"><i class="you" style="width:{:.0}%"></i></span><span class="mono">{}</span></div><div><span>{host}</span><span class="vs-bar"><i class="them" style="width:{:.0}%"></i></span><span class="mono">{}</span></div></div>"#,
         spent / top * 100.0, usd(spent), theirs / top * 100.0, usd(theirs));
@@ -10747,7 +10757,7 @@ fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]
         else if theirs > spent { format!(r#"<span class="good-text">{} below {host}</span>"#, usd(theirs - spent)) } else { format!("{} above {host}", usd(spent - theirs)) };
     let versus = format!(r#"<span class="gh-mark" tabindex="0">{saved}<span class="gh-pop" role="tooltip"><strong>Against {host}'s own runners</strong>{compare}<small>The same jobs on runners of the same size there, each billed by the minute.</small></span></span>"#);
     // (With nothing on either side, nothing to compare: what it will say.)
-    let versus = if spent == 0.0 && theirs == 0.0 { format!("Beside what {host} would charge") } else { versus };
+    let versus = if charges.is_none() { "Across your providers".into() } else if spent == 0.0 && theirs == 0.0 { format!("Beside what {host} would charge") } else { versus };
     let spend_kpi = kpi(usd(spent), "Est. spend", spend_spark, versus);
     let figures = format!(r#"<div class="kpis four">{jobs_kpi}{minutes_kpi}{wait_kpi}{spend_kpi}</div>"#);
     if n("jobs") == 0 { figures.replace(r#"<div class="kpi">"#, r#"<div class="kpi is-empty">"#) } else { figures }

@@ -91,6 +91,23 @@ fn a_gitea_job_gets_a_computer_and_a_runner_of_its_own_and_ends_as_gitea_says() 
     let page = common::part(&link, &format!("/?p=job&id={id}&gl=gt--0&fragment=1")).1;
     assert!(page.contains("Gitea job") && page.contains(&format!("/job/view?id={id}&amp;gl=gt--0")), "{page}");
     assert!(common::part(&link, &format!("/job/view?id={id}&gl=gt--0")).1.contains("all good"));
+    // What it took, beside nobody's price: a Gitea has no runners that charge, and no minute of its jobs is billed.
+    let said = || { let (code, u) = common::json(&home, &["usage", "retrieve"]); assert_eq!(code, 0, "{u}"); u["usage"].clone() };
+    let pages = || ["/?p=overview&fragment=1", "/?p=usage&fragment=1"].map(|p| common::words(&common::part(&link, p).1));
+    let lines = || String::from_utf8_lossy(&common::superci(&home, &["usage", "retrieve"]).stdout).to_string();
+    let u = said();
+    assert!(u["ran"] == 1 && u["billed_minutes"] == 0 && u["host_usd"] == 0.0, "{u}");
+    for words in pages() { assert!(words.contains("Gitea bills no minutes") && !words.contains("billable") && !words.contains("would charge") && !words.contains("GitHub"), "{words}") }
+    assert!(lines().contains("1.0 machine minutes.") && !lines().contains("GitHub") && !lines().contains("code host"), "{}", lines());
+    // One from GitHub beside it: GitHub's alone is counted.
+    assert_eq!(served.webhook(served.github.start(9001)), 202);
+    served.later(60_000);
+    assert_eq!(served.webhook(served.github.finish(9001, "success", "ok", served.now_ms())), 202);
+    let u = said();
+    assert!(u["ran"] == 2 && u["billed_minutes"].as_u64().is_some_and(|m| m > 0), "{u}");
+    let [overview, usage] = pages();
+    assert!(overview.contains("billable min on GitHub") && usage.contains("GitHub billable min") && !format!("{overview}{usage}").contains("Gitea bills"), "{overview}\n{usage}");
+    assert!(lines().contains("minutes as GitHub bills them"), "{}", lines());
     let _ = std::fs::remove_dir_all(&home);
 }
 

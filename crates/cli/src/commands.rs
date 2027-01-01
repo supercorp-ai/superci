@@ -741,9 +741,11 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let (n, f) = (|k: &str| u[k].as_u64().unwrap_or(0), |k: &str| u[k].as_f64().unwrap_or(0.0));
             let span = match period { "week" => "7 days", "month" => "30 days", _ => "24 hours" };
             let (spent, theirs) = (f("usd"), f("host_usd"));
+            // (Jobs from a Gitea alone: nobody else would have charged for them.)
+            let beside = crate::dashboard::charging(&v.jobs()).is_some();
             let mut said = vec![format!("The last {span}: {} jobs, {} ran{}.", n("jobs"), n("ran"), if n("not_ran") > 0 { format!(", {} did not", n("not_ran")) } else { String::new() }),
-                format!("{:.1} machine minutes; {} minutes as GitHub bills them (each job rounded up).", f("machine_minutes"), n("billed_minutes")),
-                format!("Spent ${spent:.2}; the same jobs on the code host's own runners: ${theirs:.2}{}.", if theirs > spent { format!(" (${:.2} saved, {:.0}% less)", theirs - spent, (1.0 - spent / theirs) * 100.0) } else { String::new() })];
+                if beside { format!("{:.1} machine minutes; {} minutes as GitHub bills them (each job rounded up).", f("machine_minutes"), n("billed_minutes")) } else { format!("{:.1} machine minutes.", f("machine_minutes")) },
+                if !beside { format!("Spent ${spent:.2}.") } else { format!("Spent ${spent:.2}; the same jobs on the code host's own runners: ${theirs:.2}{}.", if theirs > spent { format!(" (${:.2} saved, {:.0}% less)", theirs - spent, (1.0 - spent / theirs) * 100.0) } else { String::new() }) }];
             if let Some(m) = u["wait_median_ms"].as_u64() { said.push(format!("Median wait for a machine: {} s.", (m + 500) / 1000)) }
             // (This calendar month's bill, by account: what spent anything.)
             if period == "month" {
