@@ -1313,7 +1313,7 @@ const NO_GPU_QUOTA: &str = "AWS lets this account run no GPU machines yet: ask A
 pub fn cloud_name(cloud: &str) -> &str { CLOUD_NAMES.iter().find(|(id, _)| *id == cloud).map_or(cloud, |(_, name)| *name) }
 
 /// Each cloud a job's machine can be in, as people read it.
-pub const CLOUD_NAMES: [(&str, &str); 9] = [("aws", "AWS"), (AWS_ON_DEMAND, "AWS on-demand"), ("cloudflare", "Cloudflare"), ("modal", "Modal"), (MODAL_FUNCTIONS, "Modal Functions"), ("daytona", "Daytona"), ("e2b", "E2B"), ("freestyle", "Freestyle"), ("blaxel", "Blaxel")];
+pub const CLOUD_NAMES: [(&str, &str); 10] = [("gaara-sandboxes", "Gaara Sandboxes"), ("aws", "AWS"), (AWS_ON_DEMAND, "AWS on-demand"), ("cloudflare", "Cloudflare"), ("modal", "Modal"), (MODAL_FUNCTIONS, "Modal Functions"), ("daytona", "Daytona"), ("e2b", "E2B"), ("freestyle", "Freestyle"), ("blaxel", "Blaxel")];
 
 /// AWS's on-demand machines, as a place of their own in the order (`aws` there is its spot machines): when no region
 /// has a spot machine for a job, the job goes to the next place in the order that can run it, which may be this one.
@@ -2191,7 +2191,10 @@ fn capacity_of(cloud: &str) -> Capacity { match crate::sandboxes::Sandboxes::of(
 /// prices its memory alone, by the GB, its CPUs with it).
 pub fn sandbox_usd_per_hour(of: crate::sandboxes::Sandboxes, size: Size, at_ms: u64) -> f64 {
     let size = of.sized(size);
-    size.cpu as f64 * rate_all(of.word(), Meter::Cpu, Per::Hour, at_ms) + size.ram_gb as f64 * (rate_all(of.word(), Meter::MemoryGib, Per::Hour, at_ms) + rate_all(of.word(), Meter::MemoryGb, Per::Hour, at_ms))
+    // (Its sandboxes' prices, where it has others; by the CPU and the GB, or for the whole machine.)
+    let c = Ctx { cpu: Some(size.cpu), product: Some("sandbox"), ..Ctx::default() };
+    let rate = |meter| rate(of.word(), meter, &c, Per::Hour, at_ms);
+    rate(Meter::Machine) + size.cpu as f64 * rate(Meter::Cpu) + size.ram_gb as f64 * (rate(Meter::MemoryGib) + rate(Meter::MemoryGb))
 }
 
 /// A job's workflow as GitHub's events name it: what its estimates are kept under.
@@ -2930,6 +2933,8 @@ impl<'a> ControlPlane<'a> {
                 for m in machines.iter().filter(|m| m.name.as_deref().is_some_and(|n| n.contains(&mine))) {
                     if s.stop(self.http, k, &m.id).await.is_ok() { stopped += 1 } else { left += 1 }
                 }
+                // (And what its machines started from: another control plane with a key of the same account starts without.)
+                if s == crate::sandboxes::Sandboxes::Gaara { let _ = crate::sandboxes::gaara_forgotten(self.http, k).await; }
                 Ok(Response::json(&serde_json::json!({ "stopped": stopped, "left": left })))
             }
             ("POST", "/permissions/given") => {

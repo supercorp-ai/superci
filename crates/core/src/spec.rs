@@ -151,7 +151,7 @@ pub fn disk_speed(cpu: u32, disk_gb: u32, s: &Spec) -> (u32, u32) {
 }
 
 /// The clouds a label may name.
-pub const CLOUDS: [&str; 7] = ["aws", "cloudflare", "modal", "daytona", "e2b", "freestyle", "blaxel"];
+pub const CLOUDS: [&str; 8] = ["aws", "cloudflare", "modal", "daytona", "e2b", "freestyle", "blaxel", "gaara-sandboxes"];
 
 /// Your own computers, as a label names them (`provider=computers`), whatever their runners are called.
 pub const COMPUTERS: &str = "computers";

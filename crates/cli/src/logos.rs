@@ -34,10 +34,10 @@ fn mark_in(svg: &str) -> Option<(&str, &str)> {
 fn own_logo(provider: &str) -> Option<(&'static str, &'static [u8])> { superci_core::catalog::provider(provider).and_then(|p| p.logo) }
 fn any_logo(provider: &str) -> Option<(&'static str, &'static [u8])> { superci_core::catalog::logo(provider) }
 
-/// A runner's word as the provider whose logo it shows: AWS's on-demand row as AWS, Modal Functions as Modal, your own
+/// A runner's word as the provider whose logo it shows: AWS's on-demand row as AWS, Modal Functions as Modal, a provider's sandboxes as it, your own
 /// computers as a computer.
 fn same_logo(provider: &str) -> &str {
-    match provider { "computers" => "machine", "aws-on-demand" => "aws", "modal-functions" => "modal", p => p }
+    match provider { "computers" => "machine", "aws-on-demand" => "aws", "modal-functions" => "modal", p => p.strip_suffix("-sandboxes").unwrap_or(p) }
 }
 
 /// Logos drawn dark on nothing (black, or a deep purple): on a white tile, as on the site, so they are seen on dark.

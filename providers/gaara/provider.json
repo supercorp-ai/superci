@@ -4,7 +4,7 @@
   "name": "Gaara",
   "type": "runner-service",
   "website": "https://gaara.sh",
-  "notes": "Private repositories only, an organization's or a personal account's: no public repository, no pull request from a fork, no job that uses Docker, services or a container. A paid plan, and credit bought beside it: the plan's own balance and free credit pay for no CI job. A job names one of its labels and no other.",
+  "notes": "Two ways. Its CI, by a label: private repositories only, an organization's or a personal account's: no public repository, no pull request from a fork; a paid plan, and credit bought beside it: the plan's own balance and free credit pay for no CI job; a job names one of its labels and no other. Its sandboxes, by an API key: any repository, paid from the plan's balance, then credit. Neither runs a job that uses Docker, services or a container.",
   "github_app": "gaara-ci",
   "runs_from_a_computer": false,
   "spend_cap": "provider-stops",
@@ -23,6 +23,16 @@
       "url": "https://gaara.sh/llms.txt",
       "read_on": "2027-01-01",
       "quote": "Machine: Ubuntu 24.04 with Python 3.12, Node.js 26, git, gcc, make, curl and jq. … VMs have no Docker. … Starter: $10 a month. … Pro: $50 a month. … Scale: $250 a month."
+    },
+    "sandboxes": {
+      "url": "https://docs.gaara.sh/cpu-sandboxes/",
+      "read_on": "2027-01-02",
+      "quote": "Small small 2 4 GB 25 GB $0.009 $0.011 … Medium default 4 8 GB 50 GB $0.018 $0.022 … Large large 8 16 GB 100 GB $0.036 $0.044 … With Free, you can create only Small, with 20 GB of disk."
+    },
+    "pricing": {
+      "url": "https://docs.gaara.sh/plans/",
+      "read_on": "2027-01-02",
+      "quote": "We count the exact time and don’t round it up. There’s no minimum charge for a run. … Plan balance – $10 $52.50 $275 … At once, all Small 2 120 400 1,250 … Starts a minute 20 20 45 90 … Longest run without a break 5 hours a day 24 hours 72 hours 7 days"
     }
   },
   "offerings": [
@@ -88,7 +98,7 @@
       "name": "Free",
       "from": "2027-01-01",
       "source": "llms",
-      "notes": "Sandboxes only: no CI jobs."
+      "notes": "Sandboxes only, and small ones: 2 at once, 5 hours a day together, a card on the account; no CI jobs."
     },
     {
       "id": "starter",
@@ -96,19 +106,21 @@
       "default": true,
       "from": "2027-01-01",
       "source": "llms",
-      "notes": "The least a CI job needs."
+      "notes": "The least a CI job needs. 60 medium sandboxes at once, $10 of balance a month."
     },
     {
       "id": "pro",
       "name": "Pro",
       "from": "2027-01-01",
-      "source": "llms"
+      "source": "llms",
+      "notes": "200 medium sandboxes at once, $52.50 of balance a month."
     },
     {
       "id": "scale",
       "name": "Scale",
       "from": "2027-01-01",
-      "source": "llms"
+      "source": "llms",
+      "notes": "625 medium sandboxes at once, $275 of balance a month."
     }
   ],
   "fees": [
@@ -179,6 +191,81 @@
       "amount": "0.001",
       "from": "2027-01-01",
       "source": "ci"
+    },
+    {
+      "where": {
+        "product": "sandbox",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.009",
+      "from": "2027-01-02",
+      "source": "sandboxes",
+      "notes": "From the plan's balance."
+    },
+    {
+      "where": {
+        "product": "sandbox",
+        "cpu": 2,
+        "usage": "beyond"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.011",
+      "from": "2027-01-02",
+      "source": "sandboxes",
+      "notes": "From credit, once the plan's balance is used up."
+    },
+    {
+      "where": {
+        "product": "sandbox",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.018",
+      "from": "2027-01-02",
+      "source": "sandboxes",
+      "notes": "From the plan's balance."
+    },
+    {
+      "where": {
+        "product": "sandbox",
+        "cpu": 4,
+        "usage": "beyond"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.022",
+      "from": "2027-01-02",
+      "source": "sandboxes",
+      "notes": "From credit, once the plan's balance is used up."
+    },
+    {
+      "where": {
+        "product": "sandbox",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.036",
+      "from": "2027-01-02",
+      "source": "sandboxes",
+      "notes": "From the plan's balance."
+    },
+    {
+      "where": {
+        "product": "sandbox",
+        "cpu": 8,
+        "usage": "beyond"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.044",
+      "from": "2027-01-02",
+      "source": "sandboxes",
+      "notes": "From credit, once the plan's balance is used up."
     }
   ],
   "billing": [
@@ -190,6 +277,18 @@
       "from": "2027-01-01",
       "source": "ci",
       "notes": "From when the sandbox opens until it is deleted; one that got no job costs nothing."
+    },
+    {
+      "where": {
+        "product": "sandbox"
+      },
+      "increment_seconds": 0.001,
+      "scope": "machine",
+      "boot_billed": true,
+      "basis": "stated",
+      "from": "2027-01-02",
+      "source": "pricing",
+      "notes": "The exact time, no minimum. 1,294 ms of a small one were charged as $0.000003 (2027-01-02)."
     }
   ],
   "free": [

@@ -320,7 +320,11 @@ fn fee_of(p: &'static Provider, plan: &str, now_ms: u64) -> Option<(&'static str
 /// A provider's plan, by its id.
 pub fn plan(word: &str, plan: &str) -> Option<&'static PlanRow> { provider(word)?.plans.iter().find(|p| p.id == plan) }
 
-pub fn provider(word: &str) -> Option<&'static Provider> { RUNNER_SERVICES.iter().chain(OTHERS.iter()).find(|p| p.word == word) }
+/// (A provider with a row for its CI and one for its sandboxes is one provider: `gaara-sandboxes` is Gaara.)
+pub fn provider(word: &str) -> Option<&'static Provider> {
+    let word = word.strip_suffix("-sandboxes").unwrap_or(word);
+    RUNNER_SERVICES.iter().chain(OTHERS.iter()).find(|p| p.word == word)
+}
 
 /// One of the providers the program names itself (aws, cloudflare, modal, gitlab, github): always there, as the build
 /// checks.
