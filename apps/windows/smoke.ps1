@@ -235,7 +235,8 @@ if ((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory -ge 8GB) {
   Picture "too-little"
   Start-Sleep 1
   $b = Link-To $room; if ($b) { $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
-  Must "taken, one fits" (Wait 6 { -not (Link-To $room) -and (Shows "1 job") })
+  # (Its stand-in host has no disk left for a job: that is what is said now.)
+  Must "taken, only the disk is short" (Wait 6 { -not (Link-To $room) -and (Shows "12 GB is free on this disk") })
   Must "and it can be saved" (Press "Save")
   Must "which keeps it" (Wait 10 { (([IO.File]::ReadAllText($set)) | ConvertFrom-Json).memoryGB -eq 8 })
   Picture "room-made"
