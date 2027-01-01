@@ -2,21 +2,25 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## Unreleased
+## 0.36.0
 
-- **A removed label can be ignored.** When another workspace or other runners take over a label you removed, jobs that wait long for it were still shown as waiting for you. The notice now has a second button, "Ignore", and `superci labels ignore NAME` does the same. Adding the label back and removing it again undoes it.
+Dead AWS machines are replaced in two minutes, and jobs missed in an outage start
+
 - **A machine at AWS that is gone before its job began is replaced after two minutes.** SuperCI waited eight. It asks AWS once the machine had time to start, and the job's page says what became of each machine before the one it ran on, in AWS's words. Asked for by [@ilterugur](https://github.com/ilterugur) in [#347](https://github.com/supercorp-ai/superci/issues/347).
 - **After an outage, every job you missed starts.** When GitHub cannot reach your control plane (a server switched off for the night, a tunnel that ended), SuperCI asked it again for the events of the last half hour only, once each. It found most older jobs another way, but one of a new repository, or a later job of a run already under way, could wait for good. Now it asks for everything it missed, as far back as GitHub keeps it (three days), and again for what fails once more.
-- Fixed: an event that GitHub sent hours late, or that someone had it send again on its page, started a machine even when its job was over by then. SuperCI now asks GitHub first.
-- **A job that waits for a computer which runs others says so**: "MacBook Pro is busy with 2 jobs (0 CPUs left for jobs, 2 needed)". It said that the computer was "short of CPUs", as if it lacked something. From [#346](https://github.com/supercorp-ai/superci/issues/346).
+- **A removed label can be ignored.** When another workspace or other runners take over a label you removed, jobs that wait long for it were still shown as waiting for you. The notice now has a second button, "Ignore", and `superci labels ignore NAME` does the same. Adding the label back and removing it again undoes it.
 - **The warning that two SuperCIs take the same jobs says both ways to end it**: uninstall the other one's GitHub App if you no longer use it, with a link to your installed Apps and this one's name, which stays; or give this one a label of its own. It said only the second. From [#346](https://github.com/supercorp-ai/superci/issues/346).
+- **A job that waits for a computer which runs others says so**: "MacBook Pro is busy with 2 jobs (0 CPUs left for jobs, 2 needed)". It said that the computer was "short of CPUs", as if it lacked something. From [#346](https://github.com/supercorp-ai/superci/issues/346).
+- Fixed: an event that GitHub sent hours late, or that someone had it send again on its page, started a machine even when its job was over by then. SuperCI now asks GitHub first.
 - The empty field for a new label showed "acmeci", which read as the one to take. It now shows an example made from your workspace's name. From [#346](https://github.com/supercorp-ai/superci/issues/346).
 - Fixed: SuperCI for Mac read its "Recent jobs" only when its window opened. In a window left open, jobs that ended since did not show. Found by [@assaf](https://github.com/assaf) in [#346](https://github.com/supercorp-ai/superci/issues/346).
 - Fixed: a label that was added and removed again within five minutes was not remembered, so jobs that waited for it were not shown.
 - Fixed: `superci accounts list` and `superci status` did not say that an AWS sign-in had ended.
 - Fixed: while GitHub did not answer, the dashboard asked you to install the GitHub App again, and `superci connections list` said that it was not installed yet. They now say that GitHub did not answer.
 - Fixed: leaving SuperCI, moving to another control plane or switching all GitLab projects off passed over a project whose webhooks GitLab did not answer about, and its webhook stayed behind. SuperCI now asks once more, then stops and names the project. The list of projects says which ones GitLab did not answer about.
-- Fixed: on a phone, the window of a queue with a route job was wider than the screen, and a long workflow name cut off its run's number.
+- Fixed: on a phone, the window of a queue with a route job was wider than the screen, a long workflow name cut off its run's number, and the steps of "Change label" were squeezed into a thin column.
+
+Thanks to [@ilterugur](https://github.com/ilterugur), who measured how long a dead machine was waited for, and to [@assaf](https://github.com/assaf), whose report is behind four of these.
 
 ## 0.35.0 — 2027-01-01
 
