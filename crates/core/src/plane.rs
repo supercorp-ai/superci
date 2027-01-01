@@ -9407,9 +9407,9 @@ impl<'a> ControlPlane<'a> {
         self.over_untold(&plane_url, unsure, now).await;
         self.untold_gitlab(&plane_url, now).await;
         let moved_lately = self.untold(&plane_url, now).await;
-        // Every 20 seconds while jobs wait for room, or events are still to be asked for again; every minute while
-        // machines are up, or just after a move here; every five otherwise (redeliveries, jobs not told of).
-        self.timer.wake_in(if waiting > 0 || more { 20_000 } else if active > 0 || moved_lately { 60_000 } else { 300_000 }).await?;
+        // Every 20 seconds while jobs wait for room; every minute while machines are up, events are still to be asked for
+        // again, or just after a move here; every five otherwise (redeliveries, jobs not told of).
+        self.timer.wake_in(if waiting > 0 { 20_000 } else if active > 0 || moved_lately || more { 60_000 } else { 300_000 }).await?;
         Ok(())
     }
 
@@ -9772,7 +9772,8 @@ impl<'a> ControlPlane<'a> {
             }
             let mut open: Vec<u64> = shut.iter().map(|(f, ..)| f.at_ms).collect();
             if due.is_empty() { due.extend(shut.pop().filter(|(_, _, _, asked)| now.saturating_sub(*asked) >= 5 * 60_000).map(|(f, mark, times, _)| (f, mark, times))) }
-            let later = due.split_off(due.len().min(ASKED_AGAIN));
+            let just = marks.values().filter(|m| m.split(' ').next().and_then(|at| at.parse::<u64>().ok()).is_some_and(|at| now.saturating_sub(at) < 60_000)).count();
+            let later = due.split_off(due.len().min(ASKED_A_MINUTE.saturating_sub(just)));
             open.extend(later.iter().map(|(f, ..)| f.at_ms));
             // (Ten side by side. Once one is not taken, the others are left for the next time.)
             let mut refused = false;
@@ -9804,9 +9805,10 @@ impl<'a> ControlPlane<'a> {
 /// How long GitHub keeps what it delivered, and how late it may list one.
 const DELIVERIES_KEPT_MS: u64 = 3 * 86_400_000;
 const LISTED_LATE_MS: u64 = 10 * 60_000;
-/// How many events one sweep asks for again at most (the next, soon after, goes on), and how many times one is that
-/// fails again while others get in.
-const ASKED_AGAIN: usize = 300;
+/// How many events are asked for again in a minute at most, and how many times one is that fails again while others get
+/// in. (GitHub takes 900 points a minute of one kind of call, and each of these is five:
+/// docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api. Past that it would refuse the App's other calls.)
+const ASKED_A_MINUTE: usize = 150;
 const TRIES_AGAIN: u64 = 3;
 
 /// Where the ref a machine's runner said is kept (before that, the code to say it with), and that a repository's jobs are

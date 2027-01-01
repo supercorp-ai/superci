@@ -7295,7 +7295,7 @@ impl Hook {
 }
 
 /// A control plane that nothing reached for hours (a server switched off, a tunnel that ended): every event GitHub could
-/// not hand over since the last look is asked for again, the oldest first, three hundred a look, one soon after the other.
+/// not hand over since the last look is asked for again, the oldest first, as many a minute as GitHub takes.
 #[test]
 fn every_event_of_an_outage_is_asked_for_again_however_long_it_was() {
     let t = 1_790_000_000_000;
@@ -7317,16 +7317,19 @@ fn every_event_of_an_outage_is_asked_for_again_however_long_it_was() {
     hook.sent(t + 352 * 50_000, "g-refused", 401, false);
     let back = t + 5 * 3_600_000;
     let of = |r: std::ops::RangeInclusive<u64>| r.map(|n| format!("g-{n}")).collect::<Vec<_>>();
-    assert_eq!(looked(back), (of(1..=300), Some(20_000)));
-    assert_eq!(looked(back + 20_000), (of(301..=350), Some(300_000)));
-    assert_eq!(looked(back + 320_000), (vec![], Some(300_000)));
+    assert_eq!(looked(back), (of(1..=150), Some(60_000)));
+    // (A look sooner, as jobs that wait bring it: no more before the minute is over.)
+    assert_eq!(looked(back + 20_000), (vec![], Some(60_000)));
+    assert_eq!(looked(back + 60_000), (of(151..=300), Some(60_000)));
+    assert_eq!(looked(back + 120_000), (of(301..=350), Some(300_000)));
+    assert_eq!(looked(back + 420_000), (vec![], Some(300_000)));
     // Each is marked with when it was asked for, which of its deliveries that was, and the times it failed since others
     // got in: kept for as long as GitHub has the event, and a day.
     assert_eq!(store.0.borrow()["redelivered:g-1"].split(' ').collect::<Vec<_>>(), [&back.to_string(), "3862945000000000003", "0"]);
     assert_eq!(store.3.borrow().get("redelivered:g-1"), Some(&(back + 4 * 86_400_000)));
     // (What a look costs: a page for each hundred that failed since the oldest still to be asked for, and where there are
     // any, one to see whether others came.)
-    assert_eq!(clouds.0.calls.borrow().iter().filter(|c| c.1.contains("/app/hook/deliveries?")).count(), 1 + (4 + 1) + (1 + 1) + (1 + 1));
+    assert_eq!(clouds.0.calls.borrow().iter().filter(|c| c.1.contains("/app/hook/deliveries?")).count(), 1 + (4 + 1) + (3 + 1) + (3 + 1) + (1 + 1) + 1);
 }
 
 /// One that fails again is not given up, and not asked for all the time: while GitHub gets nothing through, the newest
