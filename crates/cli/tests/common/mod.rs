@@ -488,12 +488,10 @@ pub fn everything(served: &superci_testkit::Served) -> (std::path::PathBuf, std:
 pub struct Team { pub child: Dashboard, pub url: String, pub port: u16, heard: std::sync::Arc<std::sync::Mutex<Vec<String>>> }
 
 /// `home`'s workspace, served to a team at `url`.
-pub fn team(home: &std::path::Path, url: &str, envs: &[(&str, &str)]) -> Team { team_with(home, url, &[], envs) }
-/// With more said on its command line.
-pub fn team_with(home: &std::path::Path, url: &str, more: &[&str], envs: &[(&str, &str)]) -> Team {
+pub fn team(home: &std::path::Path, url: &str, envs: &[(&str, &str)]) -> Team {
     // (Where nothing is in front of it, `http://localhost:PORT`: at that port.)
     let listen = format!("--listen=127.0.0.1:{}", url.strip_prefix("http://localhost:").unwrap_or("0"));
-    let mut child = command(home).args(["server", &format!("--url={url}"), &listen, "--workspace=default"]).args(more).envs(envs.iter().copied()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = command(home).args(["server", &format!("--url={url}"), &listen, "--workspace=default"]).envs(envs.iter().copied()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let heard = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
     for out in [Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>, Box::new(child.stderr.take().unwrap())] {
         let kept = heard.clone();

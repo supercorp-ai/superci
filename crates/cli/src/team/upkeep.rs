@@ -14,9 +14,7 @@ use super::{lock, now_ms, why, Team, Trouble, DOES_MS, MINUTE};
 use crate::aws::Blocking;
 use crate::cloudflare::plane_send;
 use crate::host::net;
-use crate::dashboard::Req;
 use crate::plane::Plane;
-use crate::plane_here;
 use crate::Result;
 
 /// An hour of upkeep. In a debug build with `SUPERCI_HOUR_MS=N`, N milliseconds: the tests', who wait for one.
@@ -29,9 +27,7 @@ fn day() -> u64 { 24 * hour() }
 
 impl Team {
     pub(super) fn upkeep(&self) {
-        self.looks_here();
         self.its_key(false);
-        self.looks_after_here();
         let now = now_ms();
         // (Read often enough that a page seldom waits for it, and seldom while nobody looks.)
         let looked = lock(&self.boards).values().any(|(_, at)| now < at + 2 * MINUTE);
@@ -41,19 +37,6 @@ impl Team {
         if due { self.who_left() }
         let mut s = lock(&self.state);
         if s.end(|x| now >= x.until_ms) { self.keeps_state(&mut s) }
-    }
-
-    /// For the control plane on this server: after an update of this program, what it has with providers is updated too, as
-    /// its Update button does; and its address is looked at, each hour, until something came by it.
-    fn looks_after_here(&self) {
-        let Some(h) = plane_here::running() else { return };
-        if h.is_newer() {
-            let body = format!("plane={}", h.plane_id).into_bytes();
-            let r = self.first.answer(None, &Req::new("POST", "/plane/update", vec![], body));
-            h.is_updated(refused(&r));
-        }
-        let now = now_ms();
-        if now.saturating_sub(self.looked_out.load(Ordering::SeqCst)) >= hour() { self.looked_out.store(now, Ordering::SeqCst); h.looks_for_itself() }
     }
 
     /// Tells the control plane, once, where this dashboard is: whoever's computer joins is sent there.
@@ -401,19 +384,10 @@ pub(super) fn fetched(picture: &str) -> Option<(String, Vec<u8>)> {
     Some((kind, r.body_mut().with_config().limit(300_000).read_to_vec().ok()?))
 }
 
-/// Why the dashboard did not do something, if it did not.
-fn refused(r: &superci_core::io::Response) -> Option<String> { (r.status >= 400).then(|| r.header("x-superci-said").map_or(r.status.to_string(), |s| s.replace('+', " ").replace("%0A", ": "))) }
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{Read, Write};
-
-    #[test]
-    fn why_something_was_not_done_is_told() {
-        let of = |status: u16| superci_core::io::Response::text(status, "");
-        assert_eq!((refused(&of(303)), refused(&of(500)), refused(&of(400).with_header("x-superci-said", "Not+now%0Alater"))), (None, Some("500".into()), Some("Not now: later".into())));
-    }
 
     #[test]
     fn a_picture_is_asked_for_as_small_as_it_is_shown() {

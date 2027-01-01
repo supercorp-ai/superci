@@ -118,23 +118,6 @@ impl Dashboard {
         (self.keyed, self.deleted) = (of.keyed.clone(), of.deleted.clone());
     }
 
-    /// The control plane that runs in this server, as it is now: known from here on, and no other on it. (Made or deleted
-    /// by a command meanwhile; or at another address than it was, where it is handed its key anew.)
-    pub(crate) fn runs_here(&mut self, here: Option<Plane>) {
-        self.take_in();
-        let on_it = |p: &Plane| matches!(p, Plane::Server { .. });
-        if self.planes.iter().filter(|p| on_it(p)).eq(here.iter()) { return }
-        let used = self.planes.get(self.selected).map(|p| p.plane_id().to_string());
-        let at = self.planes.iter().position(on_it).unwrap_or(self.planes.len());
-        for was in self.planes.extract_if(.., |p| on_it(p)) { self.keyed.remove(was.plane_id()); }
-        if let Some(p) = &here { self.planes.insert(at.min(self.planes.len()), p.clone()) }
-        self.selected = used.and_then(|id| self.planes.iter().position(|p| p.plane_id() == id)).unwrap_or(0);
-        self.kept_plane = self.planes.get(self.selected).cloned();
-        self.views = None;
-        self.keep();
-        self.key_planes();
-    }
-
     /// One it is told of by its address and key alone.
     pub(crate) fn looks_after_given(&mut self, plane: Plane) { if self.planes.is_empty() { self.keyed.insert(plane.plane_id().to_string()); self.kept_plane = Some(plane.clone()); self.planes = vec![plane]; self.views = None } }
 }

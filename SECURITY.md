@@ -52,12 +52,6 @@ Supported: the latest release. Control planes are updated from the dashboard (Co
   It signs short-lived tokens (ES256), but only for its own runner agents, for AWS, and for the jobs of runs from a
   computer (what they may read and write in the cache, as GitHub's token says it for its jobs). It never signs
   claims a caller picks.
-- **A control plane on your own server** is in the program that serves the team's dashboard (`superci server`), under
-  `/control-plane` at its address. It answers there what one in a cloud answers, and nobody's dashboard session is passed
-  on to it. Its secrets (the GitHub App, providers' keys) are written by that program alone, for a signed-in Admin or for
-  a command run beside it: there is no way to write or read them over the network. They are in one SQLite file in the
-  server's folder, which only its user can read, and are not encrypted there: whoever can read that file, or a backup of
-  it, has them. It needs no Docker socket and no privileged mode, and starts no machines on that server.
 - **Runner agents** (Cloudflare, Modal) accept only tokens signed by the one control plane they were set up for. The
   token must be for the agent's own address and must not have expired.
 - **Machines** run one job each and end when it ends. A machine also has its own time limit: six hours unless you

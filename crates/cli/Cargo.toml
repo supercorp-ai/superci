@@ -27,7 +27,7 @@ required-features = ["computer"]
 default = ["computer"]
 # What a computer has, which the program needs: threads and a network of its own, somebody at its keyboard, and the programs
 # SuperCI puts in a cloud. Without it, whoever draws the dashboard's pages gives what is needed in its place (src/host.rs).
-computer = ["dep:open", "dep:rpassword", "dep:rusqlite", "dep:superci-programs-cache", "dep:superci-programs-layers", "dep:superci-programs-planes", "dep:ureq", "tonic/channel", "tonic/tls-ring", "tonic/tls-webpki-roots"]
+computer = ["dep:open", "dep:rpassword", "dep:superci-programs-cache", "dep:superci-programs-layers", "dep:superci-programs-planes", "dep:ureq", "tonic/channel", "tonic/tls-ring", "tonic/tls-webpki-roots"]
 
 [dependencies]
 rpassword = { version = "7.3.1", optional = true }
@@ -45,8 +45,6 @@ serde_json.workspace = true
 getrandom.workspace = true
 base64.workspace = true
 open = { version = "5", optional = true }
-# (What a control plane on a server of your own keeps: src/plane_here.)
-rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"], optional = true }
 async-trait.workspace = true
 futures = { version = "0.3", default-features = false, features = ["executor"] }
 sha2.workspace = true
