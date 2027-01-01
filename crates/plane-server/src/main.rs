@@ -75,6 +75,8 @@ impl Said {
         if !Records::are_in(&self.dir) { return Err(format!("There is no control plane in {} yet: start it first.", self.dir.display())) }
         self.seal().and_then(|seal| Records::open(&self.dir, seal)).map_err(|e| self.key_said(e))
     }
+    /// (A damaged one is given back by a copy.)
+    fn copy_said(&self, e: String) -> String { if e.contains(records::DAMAGED) { format!("{e}. Put a copy in its place: superci-control-plane restore COPY (they are in {}).", copies::folder(&self.dir).display()) } else { e } }
     fn key_said(&self, e: String) -> String { if e == records::OTHER_KEY { format!("{}: {e}. Put the right one there; if it is lost, superci-control-plane new-key goes on without what it sealed.", seal::at(&self.dir, self.key_file.as_deref()).display()) } else { e } }
 }
 
@@ -109,8 +111,8 @@ fn not_held(dir: &Path, why: std::fs::TryLockError) -> String {
 
 fn serves(said: &Said) -> Result<()> {
     let _only = holds(&said.dir, TAKES_OVER)?;
-    let records = said.seal().and_then(|seal| Records::make(&said.dir, seal)).map_err(|e| said.key_said(e))?;
-    let here = here::Here::start(said, records)?;
+    let records = said.seal().and_then(|seal| Records::make(&said.dir, seal)).map_err(|e| said.copy_said(said.key_said(e)))?;
+    let here = here::Here::start(said, records).map_err(|e| said.copy_said(e))?;
     let listener = std::net::TcpListener::bind(&said.listen).map_err(|e| format!("It cannot listen at {}: {e}", said.listen))?;
     stops_when_asked(here.clone());
     println!("SuperCI's control plane {VERSION} is at {} (it listens at {}).", said.at, listener.local_addr().map_or_else(|_| said.listen.clone(), |a| a.to_string()));

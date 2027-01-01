@@ -160,7 +160,7 @@ fn it_does_not_start_with_what_it_cannot_read() {
     newer[60..64].copy_from_slice(&99u32.to_be_bytes());
     let mut damaged = was.clone();
     damaged[4096..].fill(7);
-    for (bytes, why) in [(newer, "is from a newer SuperCI than this one"), (damaged, "plane.db"), (b"not a database, and longer than its first hundred bytes would be, so that it is read as one: no".to_vec(), "plane.db cannot be opened: ")] {
+    for (bytes, why) in [(newer, "is from a newer SuperCI than this one"), (damaged, "Put a copy in its place: superci-control-plane restore COPY"), (b"not a database, and longer than its first hundred bytes would be, so that it is read as one: no".to_vec(), "plane.db is damaged: ")] {
         std::fs::write(p.db(), &bytes).unwrap();
         let (did, said) = p.says(&[]);
         assert!(!did && said.contains(why) && std::fs::read(p.db()).unwrap() == bytes, "{why}: {said}");

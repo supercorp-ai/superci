@@ -17,6 +17,8 @@ pub struct Given {
     pub modal: Option<modal::Session>,
     pub cloudflare: Option<cloudflare::Session>,
     pub cloudflare_accounts: Vec<(String, String)>,
+    /// What the server of the CI's own control plane printed to let it go (`between::between`, where that is on one).
+    pub leave: String,
 }
 
 impl Dashboard {
@@ -412,7 +414,7 @@ mod tests {
             assert!(d.aws_needed("123456789012", "why").body_text().contains("Connect this AWS account first"));
             assert_eq!(d.modal_needed("acme"), "Bring a token of acme's first.");
             assert_eq!(d.drop_secret(&hosted(), "SECRET_X").unwrap_err(), "SECRET_X None");
-            let writer = Writer { cf: None, aws: None, modal: None, modals: vec![], aws_all: vec![], own: Own::default() };
+            let writer = Writer { cf: None, aws: None, modal: None, modals: vec![], aws_all: vec![], own: Own::default(), key: Asks::default() };
             assert_eq!(writer.drop(&hosted(), "ROUTING").unwrap_err(), "ROUTING None");
             // (No command of a computer's to sign in with there: the cloud to sign in to.)
             assert_eq!(d.login_said(&rest_tests::seen_as(hosted(), serde_json::json!({}))), sign_in(hosted().cloud()));

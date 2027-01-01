@@ -78,6 +78,9 @@ pub fn puts_back(dir: &Path, copy: &Path, seal: Seal) -> Result<Option<PathBuf>>
     let looked = std::fs::create_dir(&tries).map_err(not(&tries)).and_then(|()| {
         let new = tries.join(records::FILE);
         std::fs::copy(copy, &new).map_err(not(copy))?;
+        // (What was written last may be beside it still, where whoever wrote it ended without a word.)
+        let beside = |p: &Path| PathBuf::from(format!("{}-wal", p.display()));
+        if beside(copy).exists() { std::fs::copy(beside(copy), beside(&new)).map_err(not(copy))?; }
         let records = Records::open(&tries, seal)?;
         if let Some(broken) = records.broken() { return Err(broken) }
         if records.about("plane_id")?.is_none() { return Err(format!("{} is no copy of a control plane's.", copy.display())) }
@@ -173,6 +176,6 @@ mod tests {
         // (What was there is whole too: it goes back the same way, to a new folder as well.)
         let g = Folder::new();
         assert_eq!(puts_back(&g.0, &was, key()).unwrap(), None);
-        assert_eq!(jobs(&g), 2);
+        assert_eq!(jobs(&g), 2, "what was written last is not in it");
     }
 }

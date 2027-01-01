@@ -22,6 +22,7 @@ pub mod modal;
 pub mod people;
 pub mod place;
 pub mod plane;
+mod server_plane;
 #[cfg(debug_assertions)]
 mod runner_local;
 pub mod store;

@@ -140,7 +140,7 @@ impl Timer for Of<'_> {
 impl Here {
     /// Starts the one these records are of, or a new one. Of another version than the one before it, they are copied first.
     pub fn start(said: &Said, records: Records) -> Result<Arc<Here>> {
-        if let Some(broken) = records.broken() { return Err(format!("{broken}. Put a copy in its place: superci-control-plane restore COPY (they are in {}).", copies::folder(&said.dir).display())) }
+        if let Some(broken) = records.broken() { return Err(broken) }
         let plane_id = match records.about("plane_id")? { Some(id) => id, None => { let id = superci_core::crypto::random_id(12); records.note("plane_id", &id)?; id } };
         copies::before_another_version(&said.dir, &records)?;
         // (What the sweep goes by until the first request says it.)
@@ -455,7 +455,7 @@ mod tests {
         let half = bytes.len() / 2;
         bytes[half..half + 20_000].fill(0xAA);
         std::fs::write(&file, bytes).unwrap();
-        no(&h, "Put a copy in its place");
+        no(&h, " is damaged: ");
     }
 
     /// Nobody looks after a new one; a computer let in, whoever holds the standing key, or people do.

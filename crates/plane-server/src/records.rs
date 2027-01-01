@@ -43,6 +43,13 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(Pois
 
 fn said(e: rusqlite::Error) -> String { format!("the control plane's database: {e}") }
 
+/// What is said of a file that lost part of what was in it, or never was one.
+pub const DAMAGED: &str = " is damaged: ";
+fn unopened(at: &Path, e: rusqlite::Error) -> String {
+    let damaged = matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase));
+    format!("{}{}{e}", at.display(), if damaged { DAMAGED } else { " cannot be opened: " })
+}
+
 fn layout(c: &Connection) -> rusqlite::Result<i64> { c.query_row("PRAGMA user_version", [], |r| r.get(0)) }
 
 /// A connection to it. (Two that open a new one in the same moment: SQLite tells one at once that it is locked, whatever
@@ -80,7 +87,8 @@ impl Records {
     /// A new one in this folder, sealed with this key. (What is there already is not touched.)
     pub fn make(dir: &Path, seal: Seal) -> Result<Records> {
         let at = dir.join(FILE);
-        if !at.exists() { files::new(&at)?; }
+        // (Another that comes to it in the same moment made it: that one is as good.)
+        if !at.exists() { files::new(&at).map(|_| ()).or_else(|e| if at.exists() { Ok(()) } else { Err(e) })? }
         Records::open(dir, seal)
     }
 
@@ -89,7 +97,7 @@ impl Records {
 
     fn opens(dir: &Path, seal: Seal) -> Result<Records> {
         let at = dir.join(FILE);
-        let not = |e: rusqlite::Error| format!("{} cannot be opened: {e}", at.display());
+        let not = |e| unopened(&at, e);
         let mut c = opened(&at).map_err(not)?;
         // (Two that come to an empty one at once: the second finds it made.)
         let laid = |t: rusqlite::Transaction| layout(&t).and_then(|is| if is == 0 { t.execute_batch(TABLES).and_then(|()| t.commit()).map(|()| LAYOUT) } else { Ok(is) });
@@ -102,8 +110,10 @@ impl Records {
     fn with_its_key(self) -> Result<Records> {
         let mine = self.seal.seals("about", SEALED, SEALED)?;
         // (Of two that come to a new one at once, one writes it and both go by that.)
-        self.write(|c| c.execute("INSERT INTO about (name, value) VALUES (?1, ?2) ON CONFLICT (name) DO NOTHING", params![SEALED, mine]))?;
-        let its: Kept = self.read(|c| c.query_row("SELECT value FROM about WHERE name = ?1", [SEALED], |r| r.get(0)))?;
+        let its: Kept = {
+            let c = lock(&self.writes);
+            c.execute("INSERT INTO about (name, value) VALUES (?1, ?2) ON CONFLICT (name) DO NOTHING", params![SEALED, mine]).and_then(|_| c.query_row("SELECT value FROM about WHERE name = ?1", [SEALED], |r| r.get(0))).map_err(|e| unopened(&self.at, e))?
+        };
         self.given("about", SEALED, its).map_err(|_| OTHER_KEY.to_string()).map(|_| self)
     }
 
@@ -132,7 +142,7 @@ impl Records {
     /// What is wrong with the file, if anything (a disk that lost part of it).
     pub fn broken(&self) -> Option<String> {
         let found = self.read(|c| c.query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0)));
-        match found { Ok(ok) if ok == "ok" => None, Ok(what) | Err(what) => Some(format!("{} is damaged: {what}", self.at.display())) }
+        match found { Ok(ok) if ok == "ok" => None, Ok(what) | Err(what) => Some(format!("{}{DAMAGED}{what}", self.at.display())) }
     }
 
     /// Everything written so far is put into the one file, so that the file alone is all of it once the server has stopped.
@@ -320,7 +330,7 @@ mod tests {
         assert!(open(&f).err().unwrap().contains("is from a newer SuperCI than this one"));
         let g = Folder::new();
         std::fs::write(g.0.join(FILE), "not a database, and longer than its first page's head would be: ".repeat(40)).unwrap();
-        assert!(open(&g).err().unwrap().contains("cannot be opened"));
+        assert!(open(&g).err().unwrap().contains(DAMAGED));
         // One whose pages were lost in part opens, and says so.
         let h = Folder::new();
         let s = make(&h);
@@ -387,7 +397,9 @@ mod tests {
         Connection::open(g.0.join(FILE)).unwrap().execute_batch("CREATE TABLE records (x);").unwrap();
         assert!(open(&g).err().unwrap().contains("already exists"));
         // Gone altogether: it is not made again by asking.
+        // (A connection that has it open already goes on with it, as long as the program runs.)
         let s = make(&Folder::new());
+        lock(&s.reads).clear();
         no(s.about("a").map(|_| ()));
         assert!(!s.at.exists());
     }
