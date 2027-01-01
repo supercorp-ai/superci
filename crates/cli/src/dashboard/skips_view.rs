@@ -355,7 +355,7 @@ mod tests {
         let mut v = seen_as(aws_plane("p0", NOWHERE), json!({
             "routing": { "default_queue": "standard", "order": order.iter().map(|c| json!({ "cloud": c })).collect::<Vec<_>>() }, "queues_kept": true,
             "queues": [{ "name": "standard", "order": order }, { "name": "web", "order": ["computers"] }],
-            "containers": order.contains(&"cloudflare"), "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }] }));
+            "containers": order.contains(&"cloudflare"), "launchers": order.iter().filter(|c| **c == "modal").map(|c| json!({ "cloud": c, "url": NOWHERE })).collect::<Vec<_>>(), "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }] }));
         (v.github, v.installed, v.aws) = (true, true, order.contains(&"aws"));
         with(&mut v, &json!({ "hosts": hosts, "skips": skips }));
         v
