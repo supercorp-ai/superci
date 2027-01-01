@@ -2,7 +2,7 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## 0.34.0
+## 0.34.0 — 2027-01-01
 
 Your computers say why no job comes, with a button that fixes it, and Windows PCs can join
 
