@@ -372,6 +372,30 @@ fn a_gitea_is_connected_switched_on_and_disconnected_from_the_command_line() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Gitea the one code host there is: a computer, each page that says what is left to do and the commands know that jobs
+/// come, and nothing asks for GitHub.
+#[test]
+fn with_gitea_alone_nothing_says_that_github_is_missing() {
+    let (served, key) = with_computer(|c| { (c.app, c.gitlab, c.label) = (None, None, "acmeci".into()); c.more_labels.clear(); });
+    let status: Value = serde_json::from_str(&ask(&served, "GET", "/status", Some(&served.key), json!({})).1).unwrap();
+    assert!(status["giteas"][0]["url"] == "https://gitea.com" && status["gitlabs"].as_array().is_none_or(|l| l.is_empty()), "{status}");
+    let (_, said) = ask(&served, "POST", "/hosts/hello", Some(&key), json!({ "room": { "jobs": 4, "cpus": 16, "memory_mb": 65536, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }, "running": [] }));
+    let said: Value = serde_json::from_str(&said).unwrap();
+    assert!(!said["lacks"].as_array().into_iter().flatten().any(|l| l["what"] == "github"), "{}", said["lacks"]);
+    let home = common::signed_in(&served);
+    let o = common::superci(&home, &["repositories", "update", "acme/app", "--enabled=true"]);
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("runs-on: acmeci"), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let (_child, link) = common::dashboard(&home);
+    for page in ["/", "/?p=overview", "/?p=repos", "/?p=computers", "/?p=provider&id=computers", "/?p=workflows"] {
+        let words = common::words(&common::part(&link, page).1);
+        for asks in ["Connect GitHub or GitLab", "is not connected to GitHub yet", "Connect a code host", "Run from a computer: it has no page"] { assert!(!words.contains(asks), "{page} says \"{asks}\": {words}") }
+    }
+    // What is left is a first job, by the line a workflow of Gitea's needs.
+    let words = common::words(&common::part(&link, "/").1);
+    assert!(words.contains("Gitea · gitea.com") && words.contains("Run your first job") && words.contains("runs-on: acmeci") && !words.contains("tags: ["), "{words}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// Stopping SuperCI: Gitea's webhooks and runners go.
 #[test]
 fn leaving_takes_the_webhooks_and_the_runners_out() {
