@@ -1957,6 +1957,13 @@ fn a_ci_whose_app_is_installed_nowhere_with_two_gitlabs_and_no_runner_provider_s
     let said = |args: &[&str]| { let o = superci(&home, args); (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)) };
     // (Each GitLab's token as GitLab says it: gitlab.com's last day; the other, a GitLab the test has none of, not asked.)
     assert_eq!(said(&["connections", "list"]), (Some(0), "github  acme  its App is not installed yet\ngitlab  https://gitlab.com  · Its token ends 2099-10-01\ngitlab  https://gitlab.example.com  (other)  · Its token was not looked at: GitLab answered 404 when asked of its token\n".to_string()));
+    // (GitHub not answering where it is installed: that, not that it is installed nowhere; the JSON says neither.)
+    served.github.fail("GET", "/app/installations", 502, "Bad Gateway");
+    let (code, unsaid) = said(&["connections", "list"]);
+    assert!(code == Some(0) && unsaid.starts_with("github  acme  GitHub does not say now where its App is installed\n"), "{unsaid}");
+    let v: serde_json::Value = serde_json::from_str(&said(&["connections", "list", "--json"]).1).unwrap();
+    assert_eq!((v["installations"].clone(), v["github"][0]["installed"].clone()), (serde_json::Value::Null, serde_json::Value::Null), "{v}");
+    served.github.fail_none();
     let (code, runners) = said(&["runners", "list"]);
     assert!(code == Some(0) && runners.starts_with("No runner provider yet: `superci runners create aws` (or cloudflare, or modal).\n"), "{runners}");
     let _ = std::fs::remove_dir_all(&home);

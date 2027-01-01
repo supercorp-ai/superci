@@ -6581,7 +6581,9 @@ impl Dashboard {
                 // An organization added after the first can be removed again.
                 let plain: String = owner.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
                 let remove = if n == 0 { String::new() } else { format!(r#"<form method="post" action="/github/remove" onsubmit="return confirm('Remove {plain}? Its App is uninstalled there; its jobs asking for your label then wait for runners that never come.')"><input type="hidden" name="app" value="{}"><button class="button danger sm">Remove</button></form>"#, app["id"].as_u64().unwrap_or_default()) };
-                if installs.is_empty() {
+                if installs.is_empty() && installed_unknown(app) {
+                    card("github", &title, "GitHub does not say now where its App is installed. Jobs are taken as before.", &format!("{manage}{remove}"), "", None, "")
+                } else if installs.is_empty() {
                     card("github", &title, &esc(&format!("The App {slug} exists; install it where your runners should take jobs")), &format!(r#"<a class="button primary sm" href="{}">Install</a>{remove}"#, esc(&github::install_link(app["host"].as_str(), slug))), "", None, "")
                 } else {
                     card("github", &title, &esc(&format!("{it} runners and reads job events, never your code")), &format!("{}{manage}{remove}", pill("good", "Connected")), &installs.concat(), None, "")
@@ -9217,6 +9219,9 @@ fn spend_said(p: &superci_core::plane::Pool) -> String {
 fn installs_of<'a>(st: &'a serde_json::Value, app: &serde_json::Value) -> Vec<&'a serde_json::Value> {
     st["installations"].as_array().into_iter().flatten().filter(|i| i["app"].is_null() || i["app"] == app["id"]).collect()
 }
+
+/// Whether GitHub did not say where an App is installed (a control plane from before it could be told apart says nothing).
+pub(crate) fn installed_unknown(app: &serde_json::Value) -> bool { app.get("installed").is_some_and(serde_json::Value::is_null) }
 
 /// How many of the newest jobs passed a runner service over as they name SuperCI's label without a route job.
 fn passed_for_route(v: &PlaneView, x: &'static superci_core::vendors::Vendor) -> usize {
@@ -13096,6 +13101,12 @@ mod tests {
             && html.contains(r#"<a class="button secondary sm" href="/?p=planes&inspect=github">Permissions</a><a class="button secondary sm" href="https://github.com/organizations/acme/settings/apps/superci-acme-p1" target="_blank" rel="noopener">Manage on GitHub ↗</a>"#), "{html}");
         assert!(html.contains("The App superci-beta-p1 exists; install it") && html.contains("https://github.com/apps/superci-beta-p1/installations/new"));
         assert!(html.matches(r#"action="/github/remove""#).count() == 1 && html.contains(r#"name="app" value="2""#), "only an added one can be removed");
+        // Where GitHub did not say: that, with the App's own page at GitHub; nobody is asked to install it again.
+        let mut unsaid = view.clone();
+        if let Some(st) = unsaid.status.as_mut() { st["apps"][0]["installed"] = true.into(); st["apps"][1]["installed"] = serde_json::Value::Null }
+        let html_unsaid = d.render("repos", &[unsaid], None);
+        assert!(html_unsaid.contains("GitHub does not say now where its App is installed. Jobs are taken as before.") && html_unsaid.contains("https://github.com/organizations/beta/settings/apps/superci-beta-p1") && !html_unsaid.contains("exists; install it")
+            && html_unsaid.contains(r#"<span class="rchip"><i></i>acme · all repositories</span>"#) && html_unsaid.matches(r#"action="/github/remove""#).count() == 1, "{html_unsaid}");
         // And one more can be added from Connect a code host, the way the first was.
         assert!(html.contains("Another GitHub organization") && html.contains(r#"onclick="this.closest('dialog').close();document.getElementById('gh-add').showModal()""#) && html.matches(r#"action="/github/start""#).count() == 1);
         // An organization on a GitHub Enterprise Server: its links go to that server (its Apps' pages are under /github-apps).

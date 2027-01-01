@@ -3734,8 +3734,14 @@ impl<'a> ControlPlane<'a> {
     async fn status(&self, req: &Request, who: &Asker) -> Result<Response> {
         // `light`: asked only to see a setting take (after each change): without what GitHub has to be asked for.
         let light = url::Url::parse(&req.url).is_ok_and(|u| u.query_pairs().any(|(k, v)| k == "light" && v == "1"));
-        let mut installed = vec![];
-        for app in self.config.apps().filter(|_| !light) { installed.extend(github::installations(self.http, app, self.clock.now_ms()).await.unwrap_or_default().into_iter().map(|i| (app.id, i))) }
+        // (Each App installed somewhere, or nowhere; of one GitHub does not say, neither.)
+        let (mut installed, mut told) = (vec![], BTreeMap::new());
+        for app in self.config.apps().filter(|_| !light) {
+            if let Ok(on) = github::installations(self.http, app, self.clock.now_ms()).await {
+                told.insert(app.id, !on.is_empty());
+                installed.extend(on.into_iter().map(|i| (app.id, i)));
+            }
+        }
         // (What is kept as one record each, read together: a store may be a tenth of a second away, every time.)
         let keys: Vec<String> = [BILLS.to_string(), BUDGET_STOPPED_KEY.to_string(), CLOUD_SAYS_KEY.to_string(), format!("autowould:{}", label_rows::month_of(self.clock.now_ms())), beside::BESIDE.to_string(), MINUTES_COUNTED.to_string(), gone_labels::KNOWN.to_string()].into_iter()
             .chain(installed.iter().map(|(_, i)| app_asks::later(i.id))).collect();
@@ -3747,7 +3753,7 @@ impl<'a> ControlPlane<'a> {
         let mut apps = vec![];
         for app in self.config.apps() {
             let permissions = self.app_permissions(app).await;
-            apps.push(serde_json::json!({ "id": app.id, "slug": self.app_slug(app), "owner": app.owner, "org": app.owner_is_org, "host": app.host, "permissions": permissions }));
+            apps.push(serde_json::json!({ "id": app.id, "slug": self.app_slug(app), "owner": app.owner, "org": app.owner_is_org, "host": app.host, "permissions": permissions, "installed": told.get(&app.id) }));
         }
         let mut gitlabs = vec![];
         for gl in self.config.gitlabs() {
@@ -3787,7 +3793,8 @@ impl<'a> ControlPlane<'a> {
             "plane": self.config.plane_id, "label": self.config.label, "labels": self.config.labels(), "name": self.config.name(),
             "app": self.config.app.as_ref().map(|a| serde_json::json!({ "id": a.id, "slug": self.app_slug(a), "owner": a.owner, "org": a.owner_is_org, "host": a.host })),
             "apps": apps,
-            "installations": installations,
+            // (None told of, and not because there is none: not known.)
+            "installations": if installations.is_empty() && told.len() < self.config.apps().count() { serde_json::Value::Null } else { installations.into() },
             "aws": aws,
             "aws_regions": aws.as_ref().map(|a| self.aws_regions(a)).unwrap_or_default(),
             "aws_further": self.further_aws().await?,
