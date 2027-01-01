@@ -66,5 +66,12 @@ window.superciDesign = (root) => {
   // 6. Tap targets on a phone: a control at least 24 px each way.
   // (A box or a choice is tapped through its whole label; a link in running text is part of its sentence.)
   if (W < 640) for (let i = 0; i < ctl.length; i++) { const t = ctl[i].closest('label') || ctl[i], r = t.getBoundingClientRect(); if ((Math.round(r.width) < 24 || Math.round(r.height) < 24) && !ctl[i].closest('p,li>small,.note') && ctl[i].tagName !== 'A') out.push(`too small to tap (${Math.round(r.width)}×${Math.round(r.height)}): ` + name(ctl[i])); }
+  // 7. Words squeezed into a thin column beside a control: many lines of a word or two, where the page has room below.
+  for (const e of root.querySelectorAll('*')) {
+    if (!seen(e) || ![...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) continue;
+    const all = document.createRange(); all.selectNodeContents(e);
+    const lines = new Set([...all.getClientRects()].filter(r => r.width > 1).map(r => Math.round(r.bottom / 6))).size, long = e.textContent.trim().length;
+    if (lines >= 4 && long / lines < 14) out.push(`squeezed into ${lines} lines of ${Math.round(long / lines)} letters: ` + name(e));
+  }
   return [...new Set(out)];
 };

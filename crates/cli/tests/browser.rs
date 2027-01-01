@@ -22294,9 +22294,12 @@ fn every_page_and_dialog_holds_together_at(width: u32, height: u32) {
     let (id, _) = served.github.queue("test (ubuntu-latest, 1)", "superci", served.now_ms());
     served.github.set_workflow_name(id, "Build, test and publish every package of the workspace");
     for event in [served.github.event("queued", id), served.github.start_elsewhere(id, "blacksmith-4vcpu-1"), served.github.finish(id, "success", "2026-10-15T10:00:00.0000000Z ok", served.now_ms())] { assert_eq!(served.webhook(event), 202) }
+    // (And another SuperCI that takes the same jobs: said on every page, with a page of its own to end it.)
+    let (id, queued) = served.github.queue("lint", "superci", served.now_ms());
+    for event in [queued, served.github.start_elsewhere(id, "tryci-gm8muzk538gi-163336578946"), served.github.finish(id, "success", "2026-10-15T10:00:00.0000000Z ok", served.now_ms())] { assert_eq!(served.webhook(event), 202) }
     let (mut child, link) = dashboard(&home);
     let (_, pages) = common::crawled(&link);
-    assert!(pages.len() >= 15, "too few pages read: {pages:?}");
+    assert!(pages.len() >= 15 && pages.iter().any(|p| p.contains("p=label")), "too few pages read: {pages:?}");
     let base = link.split("/?k=").next().unwrap().to_string();
     let phone = width < 768;
     b.call("Emulation.setDeviceMetricsOverride", serde_json::json!({ "width": width, "height": height, "deviceScaleFactor": 1, "mobile": phone })).unwrap();
