@@ -112,7 +112,7 @@ You choose the order, and how many jobs or dollars each one may take.
 
 ### Route jobs
 
-`runs-on: superci` sends a job to your own computers, AWS, Cloudflare, Modal, Daytona, E2B, Freestyle or Blaxel. To send jobs to GitHub's runners, Blacksmith and all the others too, add a route job:
+`runs-on: superci` sends a job to your own computers, AWS, Cloudflare, Modal, Daytona, E2B, Freestyle, Blaxel or Gaara. To send jobs to GitHub's runners, Blacksmith and all the others too, add a route job:
 
 ```yaml
 jobs:

@@ -1,9 +1,9 @@
-//! Providers reached with an API key of theirs (Daytona, E2B, Freestyle, Blaxel), from the dashboard and the command line: the
+//! Providers reached with an API key of theirs (Daytona, E2B, Freestyle, Blaxel, Gaara's sandboxes), from the dashboard and the command line: the
 //! key checked by the provider, kept in the control plane's secrets and shown nowhere, a job run there, and the key and
 //! the machines gone when it is removed.
 mod common;
 use common::{part, post, words};
-use superci_testkit::{json_error, sandboxes::KEY, serve, Served, PLANE};
+use superci_testkit::{json_error, sandboxes::{KEY, SANDBOXES_ONLY}, serve, Served, PLANE};
 
 /// A control plane in AWS with GitHub connected and no runners, this computer signed in to it.
 fn alone() -> (Served, std::path::PathBuf) {
@@ -19,7 +19,7 @@ fn kept(served: &Served, name: &str) -> Option<String> { served.aws.settings(PLA
 fn superci(home: &std::path::Path, args: &[&str], key: Option<&str>) -> (bool, String) {
     let mut c = common::command(home);
     c.args(args).env("SUPERCI_PAUSE_MS", "1");
-    for name in ["SUPERCI_FREESTYLE_KEY", "SUPERCI_E2B_KEY", "SUPERCI_DAYTONA_KEY", "SUPERCI_BLAXEL_KEY"] { match key { Some(k) => c.env(name, k), None => c.env_remove(name) }; }
+    for name in ["SUPERCI_FREESTYLE_KEY", "SUPERCI_E2B_KEY", "SUPERCI_DAYTONA_KEY", "SUPERCI_BLAXEL_KEY", "SUPERCI_GAARA_KEY"] { match key { Some(k) => c.env(name, k), None => c.env_remove(name) }; }
     let o = c.output().unwrap();
     (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr))
 }
@@ -38,7 +38,7 @@ fn a_provider_is_connected_by_its_key_runs_a_job_and_is_removed_with_its_machine
     assert!(set_up.matches("class=\"logos\"").count() == 1 && words(&set_up).contains(&format!("+{more} more")), "{more}: {}", words(&set_up));
     // Offered beside every other provider, a step to its page; the page asks for the key.
     let offered = page("/?p=providers");
-    for word in ["daytona", "e2b", "freestyle", "blaxel"] { assert!(offered.contains(&format!(r#"href="/?p=provider&id={word}">Connect"#)), "{word}: {}", words(&offered)) }
+    for word in ["daytona", "e2b", "freestyle", "blaxel", "gaara-sandboxes"] { assert!(offered.contains(&format!(r#"href="/?p=provider&id={word}">Connect"#)), "{word}: {}", words(&offered)) }
     let asks = page("/?p=provider&id=freestyle");
     assert!(asks.contains(r#"action="/runners/key""#) && asks.contains("https://dash.freestyle.sh") && words(&asks).contains("Never shown again, never given to a job."), "{}", words(&asks));
     assert!(words(&page("/?p=provider&id=daytona")).contains("write:sandboxes and delete:sandboxes") && words(&page("/?p=provider&id=e2b")).contains("about two minutes"));
@@ -100,6 +100,64 @@ fn a_provider_is_connected_by_its_key_runs_a_job_and_is_removed_with_its_machine
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Gaara's sandboxes, a row beside its CI: what its machines start from is made with the key and goes with it, its plan is
+/// read from its own answer, and a key for sandboxes alone works, its slower starts said.
+#[test]
+fn gaaras_sandboxes_start_from_a_snapshot_made_with_its_key_on_the_plan_it_says() {
+    let (served, home) = alone();
+    let boxes = &served.github.sandboxes;
+    let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0"), ("SUPERCI_PAUSE_MS", "1")]);
+    let page = |at: &str| part(&link, &format!("{at}&fragment=1")).1;
+    // Both ways of it are offered, each told from the other.
+    let offered = words(&page("/?p=providers"));
+    assert!(offered.contains("Gaara Sandboxes With your API key · 2 to 8 CPU by its plan · Linux, no Docker") && offered.contains("Gaara Through its GitHub App"), "{offered}");
+    let asks = page("/?p=provider&id=gaara-sandboxes");
+    assert!(asks.contains("https://app.gaara.sh/keys"));
+    for said in ["Open Gaara", "Pick Full access, and no end date.", "about 15 seconds", "No Docker:", "up to 2 CPU and 4 GB (4 and 8 on its Starter plan, 8 and 16 on Pro)"] { assert!(words(&asks).contains(said), "{said}: {}", words(&asks)) }
+    // A key it does not take, or an account that starts nothing now: not kept.
+    let connect = |key: &str| post(&link, "/runners/key", &[("provider", "gaara-sandboxes"), ("token", key)]);
+    let (status, _, said) = connect("wrong-key");
+    assert!(status == 400 && said.contains("Gaara Sandboxes did not accept the key") && !said.contains("wrong-key"), "{status} {}", words(&said));
+    boxes.fail("POST", "/v1/sandboxes", 503);
+    let (status, _, said) = connect(KEY);
+    assert!(status == 400 && said.contains("Gaara took the key, but started no machine for SuperCI") && said.contains("The key is not kept."), "{status} {}", words(&said));
+    boxes.fail_none();
+    assert!(kept(&served, "SANDBOX_KEY_GAARA").is_none() && boxes.gaara_kept().is_empty());
+    // For its sandboxes alone: connected, with nothing kept there, and that said.
+    let (status, to, said) = connect(SANDBOXES_ONLY);
+    assert!(status == 303 && to == "/?p=provider&id=gaara-sandboxes", "{status} {}", words(&said));
+    let its = words(&page("/?p=provider&id=gaara-sandboxes"));
+    assert!(its.contains("Its key cannot use snapshots, so each job starts some 15 seconds later"), "{its}");
+    assert!(boxes.gaara_kept().is_empty() && kept(&served, "SANDBOX_KEY_GAARA").as_deref() == Some(SANDBOXES_ONLY));
+    let plan = || serde_json::from_str::<serde_json::Value>(&served.store.0.lock().unwrap()["settings"]).unwrap()["routing"]["account_plan"]["gaara-sandboxes"].clone();
+    assert_eq!(plan(), "pro");
+    let runs = |label: &str| {
+        let (id, queued) = served.github.queue("build", label, served.now_ms());
+        assert_eq!(served.webhook(queued), 202);
+        let made = boxes.machines("gaara-sandboxes").len();
+        assert_eq!(served.webhook(served.github.start(id)), 202);
+        assert_eq!(served.webhook(served.github.finish(id, "success", "ok", served.now_ms())), 202);
+        (made, boxes.machines("gaara-sandboxes").len())
+    };
+    assert_eq!(runs("superci"), (1, 0));
+    // With a key for everything: what its machines start from is made, a job of its plan's largest size starts from it.
+    assert_eq!(connect(KEY).0, 303);
+    assert_eq!((boxes.gaara_kept(), boxes.machines("gaara-sandboxes")), (vec!["superci-runner".to_string()], vec![]));
+    assert_eq!(runs("superci/cpu=8/provider=gaara-sandboxes"), (1, 0));
+    // Made anew with the next key, its plan known already; gone with the provider.
+    assert_eq!((connect(KEY).0, boxes.gaara_kept().len(), plan()), (303, 1, "pro".into()));
+    assert!(words(&page("/?p=provider&id=gaara-sandboxes")).contains("The machines SuperCI started, and the snapshot they start from"));
+    let (status, _, said) = post(&link, "/runners/remove", &[("cloud", "gaara-sandboxes")]);
+    assert!(status == 303, "{status} {}", words(&said));
+    assert!(boxes.gaara_kept().is_empty() && kept(&served, "SANDBOX_KEY_GAARA").is_none());
+    // And from the command line, by the name of the variable its key is in.
+    let (ok, said) = superci(&home, &["runners", "create", "gaara-sandboxes"], None);
+    assert!(!ok && said.contains("SUPERCI_GAARA_KEY"), "{said}");
+    let (ok, said) = superci(&home, &["runners", "create", "gaara-sandboxes"], Some(KEY));
+    assert!(ok && said.contains("gaara-sandboxes runs jobs now.") && boxes.gaara_kept().len() == 1, "{said}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// Each provider runs a job by its key, in a machine deleted when the job is over (by the sweep, if not then); each is
 /// among what a job would take elsewhere, on the page a workflow is set up on, and a queue's runner; GitLab's jobs none
 /// of them runs yet.
@@ -108,8 +166,8 @@ fn each_provider_runs_a_job_and_is_shown_where_a_runner_is_chosen() {
     let (served, home) = alone();
     served.connect_gitlab();
     let boxes = &served.github.sandboxes;
-    let all = ["daytona", "e2b", "freestyle", "blaxel"];
-    for word in all { served.aws.put(&format!("/superci/{PLANE}/SANDBOX_KEY_{}", word.to_uppercase()), KEY) }
+    let all = ["daytona", "e2b", "freestyle", "blaxel", "gaara-sandboxes"];
+    for word in all { served.aws.put(&format!("/superci/{PLANE}/{}", superci_core::sandboxes::Sandboxes::of(word).unwrap().secret()), KEY) }
     let state = |key: String| served.store.under(&key).into_iter().next().map(|(_, j)| j).unwrap_or_default();
     // (A call refused at one provider's other addresses is no matter to these.)
     boxes.fail("POST", "/v3/templates", 500);
@@ -154,7 +212,7 @@ fn each_provider_runs_a_job_and_is_shown_where_a_runner_is_chosen() {
     // The queue's page, by its whole name; a name with what no queue's has is read without it.
     for name in ["heavy-2", "HEAVYheavy-2"] { let its = part(&link, &format!("/?p=queue&name={name}&fragment=1")).1; assert!(its.contains("heavy-2") && !its.contains("No such queue"), "{name}: {}", words(&its)) }
     let setup = part(&link, "/?p=workflows&setup=standard&fragment=1").1;
-    for name in ["Daytona", "E2B", "Freestyle", "Blaxel"] { assert!(setup.contains(name), "{name}: {}", words(&setup)) }
+    for name in ["Daytona", "E2B", "Freestyle", "Blaxel", "Gaara Sandboxes"] { assert!(setup.contains(name), "{name}: {}", words(&setup)) }
     let _ = std::fs::remove_dir_all(&home);
 }
 

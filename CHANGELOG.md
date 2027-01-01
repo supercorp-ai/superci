@@ -4,9 +4,10 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 
 ## Unreleased
 
-Gaara is one more provider
+Gaara is one more provider, by its sandboxes and by its CI
 
-- **Gaara is one more provider**: x64 Linux of 2, 4 and 8 CPUs, billed by the second, 4 CPUs at $0.0005 a minute. It needs one of its paid plans and credit bought beside it, and takes jobs of private repositories only: none from forks, and none that use Docker, services or a container. A job for 8 CPUs goes there only when its label names `gaara-8v`, which its smallest plan does not have.
+- **Gaara's sandboxes are one more provider**: a fresh x64 Linux sandbox of 2, 4 or 8 CPUs for every job, in your Gaara account, 2 CPUs at $0.009 an hour, billed for the exact time. They take jobs of any repository and need no GitHub App of Gaara's and no route job: `superci runners create gaara-sandboxes`, or Connect on the Providers page, with an API key. Connecting keeps a snapshot there with the runner in it, so a job starts in about two seconds. No Docker: a job with services or a container fails there.
+- **Gaara's CI is a row of its own**: x64 Linux of 2, 4 and 8 CPUs, billed by the second, 4 CPUs at $0.0005 a minute. It needs one of its paid plans and credit bought beside it, and takes jobs of private repositories only: none from forks, and none that use Docker, services or a container. A job for 8 CPUs goes there only when its label names `gaara-8v`, which its smallest plan does not have.
 
 ## 0.36.0 — 2027-01-01
 

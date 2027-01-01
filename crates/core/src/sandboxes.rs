@@ -64,6 +64,7 @@ const GAARA: &[(&str, u32, u32, u32)] = &[("small", 2, 4, 25), ("default", 4, 8,
 /// them (`gaara_kept`), of which one of any size starts as fast as Gaara's own (1.6 s, 2027-01-02; with nothing kept, a
 /// job waits some 15 s more for the same).
 const GAARA_KEPT: &str = "superci-runner";
+const GAARA_SNAPSHOTS: &str = "https://app.gaara.sh/v1/snapshots";
 
 /// Daytona's API, unless its key came with another address: Daytona shows one with each key.
 pub const DAYTONA_API: &str = "https://app.daytona.io/api";
@@ -322,7 +323,7 @@ impl Sandboxes {
             // (Deleted with its files at its time. Its names are 40 characters at most. Without Gaara's sign-in, which its
             // machines have unless told otherwise, and without the secrets its workspace keeps: a job is given neither.
             // It pauses when idle, which is no matter: a command it was given, here the runner, keeps it awake.)
-            Sandboxes::Gaara => (self.at(key, None), json!({ "name": a.name[a.name.len().saturating_sub(40)..].trim_start_matches('-'), "size": of, "from_snapshot": GAARA_KEPT, "labels": { "superci": a.name },
+            Sandboxes::Gaara => (self.at(key, None), json!({ "name": a.name[a.name.len().saturating_sub(40)..].trim_start_matches('-'), "size": of, "labels": { "superci": a.name },
                 "timeout": seconds, "internet": true, "gaara_sign_in": false, "secrets": [] })),
             // (Without a name it ends at its time; one with a name would be kept, asleep. The time counts from the
             // last call to it, which is the one that starts the runner.)
@@ -400,13 +401,12 @@ impl Sandboxes {
     /// not read it, from Gaara's own.)
     async fn asked_for(self, http: &dyn Http, key: &str, url: &str, mut body: Value) -> Result<(Value, Option<String>)> {
         if self == Sandboxes::Gaara {
-            return match self.ask(http, "POST", url, key, Some(body.clone())).await {
-                Err(e) if e.starts_with("Gaara Sandboxes: 404 ") || e.ends_with(NO_RIGHT) => {
-                    if let Some(b) = body.as_object_mut() { b.remove("from_snapshot"); }
-                    Ok((self.ask(http, "POST", url, key, Some(body)).await?, None))
-                }
-                answered => Ok((answered?, None)),
-            }
+            let mut from = body.clone();
+            from["from_snapshot"] = GAARA_KEPT.into();
+            return match self.ask(http, "POST", url, key, Some(from)).await {
+                Err(e) if e.starts_with("Gaara Sandboxes: 404 ") || e.ends_with(NO_RIGHT) => self.ask(http, "POST", url, key, Some(body)).await,
+                answered => answered,
+            }.map(|made| (made, None))
         }
         if self != Sandboxes::Freestyle { return Ok((self.ask(http, "POST", url, key, Some(body)).await?, None)) }
         let own = body["snapshotId"].take();
@@ -434,19 +434,25 @@ impl Sandboxes {
         }
     }
 
+    /// Waits until a machine runs, by its provider's answers about it: the last one left in `made`.
+    async fn up(self, http: &dyn Http, key: &str, made: &mut Value, id: &str, timer: &dyn Timer) -> Result<()> {
+        let mut asked = 0;
+        while !self.runs(made)? {
+            if asked == STARTS_WITHIN { return Err(format!("{}: the machine did not start in {STARTS_WITHIN} seconds", self.name())) }
+            asked += 1;
+            timer.pause(1000).await;
+            *made = self.ask(http, "GET", &self.at(key, Some(id)), key, None).await?;
+        }
+        Ok(())
+    }
+
     /// Starts a job's machine and its runner; its id. A machine whose runner could not be started is deleted.
     pub async fn start(self, http: &dyn Http, key: &str, a: &Ask, timer: &dyn Timer) -> Result<String> {
         let (url, body) = self.made(key, a).map_err(|e| format!("{}: {e}", self.name()))?;
         let (mut made, keep_as) = self.asked_for(http, key, &url, body).await?;
         let id = self.id(&made)?;
         let started = async {
-            let mut asked = 0;
-            while !self.runs(&made)? {
-                if asked == STARTS_WITHIN { return Err(format!("{}: the machine did not start in {STARTS_WITHIN} seconds", self.name())) }
-                asked += 1;
-                timer.pause(1000).await;
-                made = self.ask(http, "GET", &self.at(key, Some(&id)), key, None).await?;
-            }
+            self.up(http, key, &mut made, &id, timer).await?;
             if let Some(slug) = &keep_as { self.keep(http, key, &id, slug).await }
             let command = if self == Sandboxes::Gaara { attached(&a.script) } else { detached(&a.script) };
             self.run(http, key, &made, &id, &command, a.minutes * 60).await
@@ -513,22 +519,14 @@ pub struct GaaraKept { pub plan: Option<String>, pub kept: bool }
 /// runner and the tools put in it, its files kept, the machine deleted. Some fifteen seconds.
 pub async fn gaara_kept(http: &dyn Http, key: &str, timer: &dyn Timer) -> Result<GaaraKept> {
     let g = Sandboxes::Gaara;
-    let (url, mut body) = g.made(key, &Ask { name: "superci-runner".into(), minutes: 10, cpu: 2, ram_gb: 4, disk_gb: 20, script: String::new() })?;
-    if let Some(b) = body.as_object_mut() { b.remove("from_snapshot"); }
+    let (url, body) = g.made(key, &Ask { name: "superci-runner".into(), minutes: 10, cpu: 2, ram_gb: 4, disk_gb: 20, script: String::new() })?;
     let mut made = g.ask(http, "POST", &url, key, Some(body)).await?;
     let id = g.id(&made)?;
     let plan = made["money"]["plan"]["id"].as_str().map(str::to_string);
     let kept = async {
         // (Whether the key may keep anything, before what is to be kept is made.)
-        let snapshots = "https://app.gaara.sh/v1/snapshots";
-        let had = match g.ask(http, "GET", snapshots, key, None).await { Err(e) if e.ends_with(NO_RIGHT) => return Ok(false), had => had? };
-        let mut asked = 0;
-        while !g.runs(&made)? {
-            if asked == STARTS_WITHIN { return Err(format!("{}: the machine did not start in {STARTS_WITHIN} seconds", g.name())) }
-            asked += 1;
-            timer.pause(1000).await;
-            made = g.ask(http, "GET", &g.at(key, Some(&id)), key, None).await?;
-        }
+        let had = match g.ask(http, "GET", GAARA_SNAPSHOTS, key, None).await { Err(e) if e.ends_with(NO_RIGHT) => return Ok(false), had => had? };
+        g.up(http, key, &mut made, &id, timer).await?;
         let at = format!("{}/commands", g.at(key, Some(&id)));
         g.ask(http, "POST", &at, key, Some(json!({ "command": ["bash", "-c", format!("exec >/tmp/superci.log 2>&1; {} && {RUNNER} && rm -rf /var/lib/apt/lists/* && sync", tools!())], "command_id": "superci-tools", "root": true, "timeout": 300 }))).await?;
         // (Each asking waits ten seconds there for it to end.)
@@ -540,11 +538,8 @@ pub async fn gaara_kept(http: &dyn Http, key: &str, timer: &dyn Timer) -> Result
         }
         if ended["exit_code"] != 0 { return Err(format!("{}: the tools for the runner were not installed ({})", g.name(), ended["end_reason"].as_str().unwrap_or("out of time"))) }
         // (A name is one's alone: the one before it goes first. Jobs started in between start from Gaara's own.)
-        for old in had["snapshots"].as_array().into_iter().flatten().filter(|s| s["name"] == GAARA_KEPT) {
-            let gone = g.ask(http, "DELETE", &format!("{snapshots}/{}", id_of(&old["id"]).map_err(|e| format!("{}: {e}", g.name()))?), key, None).await;
-            // (A key that may not delete it: it stays, and is started from as before.)
-            match gone { Err(e) if e.ends_with(NO_RIGHT) => return Ok(true), gone => gone? };
-        }
+        // (A key that may not delete it: it stays, and is started from as before.)
+        match gaara_gone(http, key, &had).await { Err(e) if e.ends_with(NO_RIGHT) => return Ok(true), gone => gone? }
         match g.ask(http, "POST", &format!("{}/snapshots", g.at(key, Some(&id))), key, Some(json!({ "name": GAARA_KEPT }))).await { Err(e) if e.ends_with(NO_RIGHT) => Ok(false), kept => kept.map(|_| true) }
     }.await;
     // (Not deleted now, it is by its time.)
@@ -554,10 +549,16 @@ pub async fn gaara_kept(http: &dyn Http, key: &str, timer: &dyn Timer) -> Result
 
 /// Deletes what was kept there (`gaara_kept`), where the key may: nothing of SuperCI's stays once its key goes.
 pub async fn gaara_forgotten(http: &dyn Http, key: &str) -> Result<()> {
+    let had = Sandboxes::Gaara.ask(http, "GET", GAARA_SNAPSHOTS, key, None).await?;
+    gaara_gone(http, key, &had).await
+}
+
+/// Deletes SuperCI's own of the snapshots listed (`had`): the one of its name, where there is one.
+async fn gaara_gone(http: &dyn Http, key: &str, had: &Value) -> Result<()> {
     let g = Sandboxes::Gaara;
-    let had = g.ask(http, "GET", "https://app.gaara.sh/v1/snapshots", key, None).await?;
-    for s in had["snapshots"].as_array().into_iter().flatten().filter(|s| s["name"] == GAARA_KEPT) { g.ask(http, "DELETE", &format!("https://app.gaara.sh/v1/snapshots/{}", id_of(&s["id"])?), key, None).await?; }
-    Ok(())
+    let Some(own) = had["snapshots"].as_array().and_then(|s| s.iter().find(|s| s["name"] == GAARA_KEPT)) else { return Ok(()) };
+    let id = id_of(&own["id"]).map_err(|e| format!("{}: {e}", g.name()))?;
+    g.ask(http, "DELETE", &format!("{GAARA_SNAPSHOTS}/{id}"), key, None).await.map(|_| ())
 }
 
 /// A message as E2B's machines take one (Connect's framing: a byte of flags, four of length, the message).
@@ -666,9 +667,11 @@ mod tests {
 
     #[test]
     fn each_provider_is_known_by_its_word() {
-        for (s, word, name, secret) in [(Sandboxes::Daytona, "daytona", "Daytona", "SANDBOX_KEY_DAYTONA"), (Sandboxes::E2b, "e2b", "E2B", "SANDBOX_KEY_E2B"), (Sandboxes::Freestyle, "freestyle", "Freestyle", "SANDBOX_KEY_FREESTYLE"), (Sandboxes::Blaxel, "blaxel", "Blaxel", "SANDBOX_KEY_BLAXEL")] {
+        for (s, word, name, secret) in [(Sandboxes::Daytona, "daytona", "Daytona", "SANDBOX_KEY_DAYTONA"), (Sandboxes::E2b, "e2b", "E2B", "SANDBOX_KEY_E2B"), (Sandboxes::Freestyle, "freestyle", "Freestyle", "SANDBOX_KEY_FREESTYLE"), (Sandboxes::Blaxel, "blaxel", "Blaxel", "SANDBOX_KEY_BLAXEL"), (Sandboxes::Gaara, "gaara-sandboxes", "Gaara Sandboxes", "SANDBOX_KEY_GAARA")] {
             assert_eq!((Sandboxes::of(word), s.word(), s.name(), s.secret().as_str()), (Some(s), word, name, secret));
         }
+        // (Beside Gaara's CI, a provider of its own word: this is its sandboxes' row, its key made at Gaara.)
+        assert_eq!((Sandboxes::of("gaara"), Sandboxes::Gaara.provider_name(), Sandboxes::E2b.provider_name()), (None, "Gaara", "E2B"));
         // (Tensorlake's takes no key here, so no job goes there yet.)
         assert_eq!((Sandboxes::of("modal"), Sandboxes::of("tensorlake"), Sandboxes::Tensorlake.word(), Sandboxes::Tensorlake.name()), (None, None, "tensorlake", "Tensorlake"));
     }
@@ -677,7 +680,7 @@ mod tests {
     #[test]
     fn what_a_provider_can_run_is_what_it_starts() {
         let size = |cpu, ram_gb, disk_gb| Size { cpu, ram_gb, disk_gb, gpu: None };
-        for s in [Sandboxes::Daytona, Sandboxes::E2b, Sandboxes::Freestyle, Sandboxes::Blaxel, Sandboxes::Tensorlake] {
+        for s in [Sandboxes::Daytona, Sandboxes::E2b, Sandboxes::Freestyle, Sandboxes::Blaxel, Sandboxes::Gaara, Sandboxes::Tensorlake] {
             let c = s.capacity();
             for spec in ["superci".to_string(), format!("superci/cpu={}", c.max_cpu), format!("superci/cpu=1/ram={}", c.max_ram_gb), format!("superci/disk={}", c.max_disk_gb)] {
                 let fit = c.fit(&crate::spec::Spec::parse(&spec, "superci").unwrap().unwrap()).unwrap();
@@ -688,10 +691,15 @@ mod tests {
         }
         assert_eq!((Sandboxes::Daytona.sized(size(3, 4, 8)), Sandboxes::Freestyle.sized(size(2, 8, 16)), Sandboxes::E2b.sized(size(3, 4, 8))), (size(4, 8, 10), size(4, 8, 32), size(4, 8, 10)));
         assert_eq!((Sandboxes::E2b.longest_minutes(None), Sandboxes::E2b.longest_minutes(Some("pro")), Sandboxes::Daytona.longest_minutes(None)), (60, 1440, 1440));
-        assert_eq!(KEYED.map(Sandboxes::at_once), [5, 10, 10, 10]);
+        assert_eq!(KEYED.map(Sandboxes::at_once), [5, 10, 10, 10, 10]);
+        assert_eq!([None, Some("free"), Some("starter"), Some("pro"), Some("scale")].map(|p| Sandboxes::Gaara.longest_minutes(p)), [300, 300, 1440, 1440, 1440]);
+        // What one costs an hour: Gaara's by the machine, at its sandboxes' prices and not its CI's; the others' by CPU and GB.
+        let usd = |s, cpu, ram_gb| (crate::plane::sandbox_usd_per_hour(s, size(cpu, ram_gb, 8), 1_798_848_000_000) * 1e6).round() / 1e6;
+        assert_eq!([usd(Sandboxes::Gaara, 2, 4), usd(Sandboxes::Gaara, 3, 4), usd(Sandboxes::Gaara, 8, 16), usd(Sandboxes::Freestyle, 2, 4)], [0.009, 0.018, 0.036, 0.13224]);
         let most = |s: Sandboxes, plan| { let c = s.capacity_on(plan); (c.max_cpu, c.max_ram_gb, c.max_disk_gb) };
         assert_eq!([None, Some("free"), Some("hobby"), Some("pro")].map(|p| most(Sandboxes::Freestyle, p)), [(4, 8, 32), (4, 8, 32), (8, 16, 64), (32, 64, 128)]);
         assert_eq!([None, Some("tier-0"), Some("tier-1")].map(|p| most(Sandboxes::Blaxel, p)), [(2, 4, 10), (2, 4, 10), (4, 8, 10)]);
+        assert_eq!([None, Some("free"), Some("starter"), Some("pro"), Some("scale")].map(|p| most(Sandboxes::Gaara, p)), [(2, 4, 20), (2, 4, 20), (4, 8, 50), (8, 16, 100), (8, 16, 100)]);
         assert_eq!((most(Sandboxes::E2b, None), most(Sandboxes::Daytona, Some("pro"))), ((8, 8, 10), (4, 8, 10)));
     }
 
@@ -936,6 +944,114 @@ curl() {{ case "$1" in -fsSI) printf 'Location: https://github.com/actions/runne
         let p = provider(vec![ok(json!([row("a", "DEPLOYED"), row("b", "DELETING"), { "metadata": { "name": "c" }, "status": "DEPLOYED" }]))]);
         assert_eq!(run(Sandboxes::Blaxel.machines(&p, "k")).unwrap(), [Machine { id: "a".into(), name: Some("a".into()) }]);
         assert_eq!(p.asked().len(), 1);
+    }
+
+    /// (Its answers as a real account gave them, 2027-01-02.)
+    #[test]
+    fn gaara_starts_from_what_was_kept_and_else_from_its_own() {
+        let all = "https://app.gaara.sh/v1/sandboxes";
+        let (made, began) = (|state: &str| ok(json!({ "id": "7a31d718-be60-4738-905f-bae484999ef6", "state": state, "money": { "plan": { "id": "pro" } } })), || Ok(Response::new(202, "application/json", r#"{"command_id":"superci-runner","state":"running"}"#)));
+        let id = "7a31d718-be60-4738-905f-bae484999ef6";
+        let none = || refused(404, r#"{"code":"not_found","error":"Not found"}"#);
+        let no_right = || refused(403, r#"{"code":"key_no_right","error":"This API key isn't allowed to do that."}"#);
+        let p = provider(vec![made("starting"), made("running"), began()]);
+        assert_eq!(start(Sandboxes::Gaara, &p, &ask()).unwrap(), id);
+        assert_eq!(p.asked(), [format!("POST {all}"), format!("GET {all}/{id}"), format!("POST {all}/{id}/commands")]);
+        // No secret of the workspace's and no sign-in of Gaara's in it, and gone with its files at its time.
+        assert_eq!(p.body(0), json!({ "name": "superci-abc-1", "size": "small", "from_snapshot": "superci-runner", "labels": { "superci": "superci-abc-1" }, "timeout": 4200, "internet": true, "gaara_sign_in": false, "secrets": [] }));
+        // The runner is the command itself, as long as its job goes on: what keeps the machine awake.
+        assert_eq!(p.body(2), json!({ "command": ["bash", "-c", attached("echo hello")], "command_id": "superci-runner", "root": true, "timeout": 4200 }));
+        assert_eq!(p.header(0, "authorization").as_deref(), Some("Bearer k-secret"));
+        // Nothing kept, or a key that may not read it: the same machine from Gaara's own, in one more call.
+        for refusal in [none(), no_right()] {
+            let p = provider(vec![refusal, made("running"), began()]);
+            assert_eq!(start(Sandboxes::Gaara, &p, &ask()).unwrap(), id);
+            let mut from = p.body(0);
+            from.as_object_mut().unwrap().remove("from_snapshot");
+            assert_eq!((p.body(1), p.asked().len()), (from, 3));
+        }
+        // Refused for anything else: that is the answer, with Gaara's own word for it; an account that runs no more is told by it.
+        let p = provider(vec![refused(409, r#"{"code":"running_limit","error":"Free has 2 sandboxes. Delete one first, or pick a plan. You weren't charged."}"#)]);
+        let e = start(Sandboxes::Gaara, &p, &ask()).unwrap_err();
+        assert_eq!((e.as_str(), p.asked().len()), ("Gaara Sandboxes: 409 Free has 2 sandboxes. Delete one first, or pick a plan. You weren't charged. (running_limit)", 1));
+        assert_eq!(Sandboxes::Gaara.full(&e).as_deref(), Some("Free has 2 sandboxes. Delete one first, or pick a plan. You weren't charged."));
+        assert_eq!(Sandboxes::Gaara.full("Gaara Sandboxes: 429 Your plan starts up to 45 sandboxes in a minute. (too_many_requests)").as_deref(), Some("Your plan starts up to 45 sandboxes in a minute."));
+        for not in ["Gaara Sandboxes: 402 Today's 5 free hours are used up. (free_hours_used)", "Gaara Sandboxes: 503 All servers are full right now. (server_busy)", "Gaara Sandboxes: 500 no code", "Gaara Sandboxes: gone"] { assert_eq!(Sandboxes::Gaara.full(not), None, "{not}") }
+        // Paused or deleted before it began, or never begun: said, and deleted.
+        for state in ["paused", "deleted"] {
+            let p = provider(vec![made(state), ok(json!({ "ok": true }))]);
+            assert_eq!(start(Sandboxes::Gaara, &p, &ask()).unwrap_err(), format!("Gaara Sandboxes: the machine did not start ({state})"));
+            assert_eq!(p.asked()[1], format!("DELETE {all}/{id}"));
+        }
+        let p = provider(vec![made("running"), refused(422, r#"{"code":"not_supported","error":"This sandbox can't do that yet."}"#), ok(json!({ "ok": true }))]);
+        assert_eq!(start(Sandboxes::Gaara, &p, &ask()).unwrap_err(), "Gaara Sandboxes: 422 This sandbox can't do that yet. (not_supported)");
+        // A larger job's, and a name longer than Gaara takes: its end, the whole of it in the label it is found by.
+        let long = "superci-benchmarks-em8uqfklv5o4-159452214032-1a2b3c";
+        let (_, body) = Sandboxes::Gaara.made("k", &Ask { name: long.into(), cpu: 8, minutes: 3000, ..ask() }).unwrap();
+        assert_eq!((body["size"].as_str(), body["name"].as_str(), body["labels"]["superci"].as_str()), (Some("large"), Some("rks-em8uqfklv5o4-159452214032-1a2b3c"), Some(long)));
+        // Listed by that label, every one in one answer.
+        let p = provider(vec![ok(json!({ "sandboxes": [{ "id": "a", "state": "running", "labels": { "superci": "superci-abc-1" } }, { "id": "b", "state": "running", "labels": {} }] }))]);
+        assert_eq!(run(Sandboxes::Gaara.machines(&p, "k")).unwrap(), [Machine { id: "a".into(), name: Some("superci-abc-1".into()) }]);
+        assert_eq!(p.asked(), [format!("GET {all}?label=superci")]);
+    }
+
+    /// What its machines start from, made when its key is given, in whatever state the account is; and every way it can
+    /// fail, the machine it was made in deleted each time.
+    #[test]
+    fn gaara_keeps_a_machines_files_with_the_runner_in_them() {
+        let (all, snaps) = ("https://app.gaara.sh/v1/sandboxes", "https://app.gaara.sh/v1/snapshots");
+        let made = || ok(json!({ "id": "vm1", "state": "running", "money": { "plan": { "id": "pro" } } }));
+        let had = |v: Value| ok(json!({ "snapshots": v }));
+        let done = || ok(json!({ "state": "finished", "exit_code": 0, "end_reason": "exited" }));
+        let (fine, no_right, busy) = (|| ok(json!({ "ok": true })), || refused(403, r#"{"code":"key_no_right","error":"no"}"#), || refused(503, r#"{"code":"server_busy","error":"busy"}"#));
+        let kept = |answers| { let p = provider(answers); (run(gaara_kept(&p, "k-secret", &AtOnce)), p) };
+        let old = || had(json!([{ "id": "snap_1", "name": "before-edit" }, { "id": "snap_2", "name": "superci-runner" }]));
+        let (got, p) = kept(vec![made(), old(), fine(), ok(json!({ "state": "running" })), done(), fine(), fine(), fine()]);
+        assert_eq!(got, Ok(GaaraKept { plan: Some("pro".into()), kept: true }));
+        let asked = format!("GET {all}/vm1/commands/superci-tools?stdout=0&stderr=0&wait=10");
+        assert_eq!(p.asked(), [format!("POST {all}"), format!("GET {snaps}"), format!("POST {all}/vm1/commands"), asked.clone(), asked, format!("DELETE {snaps}/snap_2"), format!("POST {all}/vm1/snapshots"), format!("DELETE {all}/vm1")]);
+        // (From Gaara's own, never from the one before; the person's own snapshots are theirs.)
+        assert!(p.body(0)["from_snapshot"].is_null() && p.body(0)["size"] == "small" && p.body(6) == json!({ "name": "superci-runner" }), "{}", p.body(0));
+        let tools = p.body(2)["command"][2].as_str().unwrap().to_string();
+        assert!(tools.contains(RUNNER) && tools.contains("zstd") && !tools.contains("docker") && PACKAGES.contains("docker.io"), "{tools}");
+        #[cfg(unix)]
+        assert!(std::process::Command::new("bash").args(["-n", "-c", &tools]).status().unwrap().success());
+        // A key that may keep nothing (for sandboxes alone), or may not take the old one's place: known, and no fault.
+        let (got, p) = kept(vec![made(), no_right(), fine()]);
+        assert_eq!((got.unwrap().kept, p.asked().len()), (false, 3));
+        assert!(!kept(vec![made(), had(json!([])), fine(), done(), no_right(), fine()]).0.unwrap().kept);
+        assert!(kept(vec![made(), old(), fine(), done(), no_right(), fine()]).0.unwrap().kept);
+        // An account whose plan is not said.
+        assert_eq!(kept(vec![ok(json!({ "id": "vm1" })), no_right(), fine()]).0.unwrap().plan, None);
+        // Each step refused: said, and the machine deleted.
+        let said = "Gaara Sandboxes: 503 busy (server_busy)";
+        for answers in [vec![made(), busy(), fine()], vec![made(), had(json!([])), busy(), fine()], vec![made(), had(json!([])), fine(), busy(), fine()], vec![made(), old(), fine(), done(), busy(), fine()], vec![made(), had(json!([])), fine(), done(), busy(), fine()]] {
+            let (got, p) = kept(answers);
+            assert_eq!((got.unwrap_err().as_str(), p.asked().last().cloned()), (said, Some(format!("DELETE {all}/vm1"))));
+        }
+        assert_eq!((kept(vec![busy()]).0.unwrap_err().as_str(), kept(vec![ok(json!({}))]).0.unwrap_err().as_str()), (said, "Gaara Sandboxes: its answer names no machine"));
+        assert_eq!(kept(vec![ok(json!({ "id": "vm1", "state": "failed" })), had(json!([])), fine()]).0.unwrap_err(), "Gaara Sandboxes: the machine did not start (failed)");
+        assert_eq!(kept(vec![made(), had(json!([{ "name": "superci-runner", "id": "../x" }])), fine(), done(), fine()]).0.unwrap_err(), "Gaara Sandboxes: its answer names no machine");
+        // The tools not installed: an error of theirs, or not in time (asked thirty times).
+        assert_eq!(kept(vec![made(), had(json!([])), fine(), ok(json!({ "state": "finished", "exit_code": 100, "end_reason": "exited" })), fine()]).0.unwrap_err(), "Gaara Sandboxes: the tools for the runner were not installed (exited)");
+        let (got, p) = kept([vec![made(), had(json!([])), fine()], (0..30).map(|_| ok(json!({ "state": "running" }))).collect(), vec![fine()]].into_iter().flatten().collect());
+        assert_eq!((got.unwrap_err().as_str(), p.asked().len()), ("Gaara Sandboxes: the tools for the runner were not installed (out of time)", 34));
+        // Gone with its key: SuperCI's alone, where there is one.
+        let gone = |answers| { let p = provider(answers); (run(gaara_forgotten(&p, "k-secret")), p.asked()) };
+        assert_eq!(gone(vec![old(), fine()]), (Ok(()), vec![format!("GET {snaps}"), format!("DELETE {snaps}/snap_2")]));
+        assert_eq!((gone(vec![had(json!([]))]).0, gone(vec![ok(json!({}))]).0, gone(vec![busy()]).0), (Ok(()), Ok(()), Err(said.to_string())));
+    }
+
+    /// The runner's command, there, is over when the runner is, its file read by no one else and gone as it starts.
+    #[test]
+    #[cfg(unix)]
+    fn a_command_that_keeps_its_machine_awake_goes_on_as_long_as_its_script() {
+        let out = std::env::temp_dir().join(format!("superci-attached-{}", std::process::id()));
+        let script = format!("ls -l \"$0\" | cut -c1-10 > {0}; umask >> {0}; rm -f \"$0\"; exit 7", out.display());
+        let was = std::process::Command::new("bash").args(["-c", &format!("umask 022; {}", attached(&script))]).status().unwrap();
+        let said = std::fs::read_to_string(&out).unwrap();
+        std::fs::remove_file(&out).unwrap();
+        assert_eq!((was.code(), said.as_str()), (Some(7), "-rw-------\n0022\n"));
     }
 
     #[test]
