@@ -194,14 +194,18 @@ impl GitHub {
     /// Whether the App was uninstalled.
     pub fn uninstalled(&self) -> bool { self.hub.lock().unwrap().uninstalled }
 
-    /// An event delivered (`body`) to `url`, and what was answered (status 0: GitHub could not reach it), as GitHub
-    /// keeps it among the App's deliveries.
-    pub fn delivered(&self, body: &[u8], status: u16, answer: &str, url: &str, now_ms: u64) {
+    /// An event delivered (`body`) to `url`, and what was answered (502: nothing there, as GitHub writes it), as GitHub
+    /// keeps it among the App's deliveries: by a number of 19 digits, and the event's own id.
+    pub fn delivered(&self, body: &[u8], status: u16, answer: &str, url: &str, now_ms: u64) { self.delivered_as(body, None, status, answer, url, now_ms) }
+
+    /// The same of an event sent again (`again`: its id, which each delivery of it has).
+    pub fn delivered_as(&self, body: &[u8], again: Option<&str>, status: u16, answer: &str, url: &str, now_ms: u64) {
         let payload: Value = serde_json::from_slice(body).unwrap_or_default();
         let mut h = self.hub.lock().unwrap();
-        let id = 40_000_000_000 + h.deliveries.len() as u64 + 1;
-        h.deliveries.push(json!({ "id": id, "guid": format!("0b989ba4-242f-11e5-81e1-{id:012x}"), "delivered_at": iso(now_ms), "redelivery": false, "duration": 0.27,
-            "status": if status == 0 { "Invalid HTTP Response: 503".to_string() } else if status < 300 { "OK".to_string() } else { format!("Invalid HTTP Response: {status}") }, "status_code": status,
+        let n = h.deliveries.len() as u64 + 1;
+        let guid = again.map(str::to_string).unwrap_or_else(|| format!("0b989ba4-242f-11e5-81e1-{:012x}", 40_000_000_000 + n));
+        h.deliveries.push(json!({ "id": 3_862_945_000_000_000_000 + n, "guid": guid, "delivered_at": iso(now_ms), "redelivery": again.is_some(), "duration": 0.27,
+            "status": match status { 200..=299 => "OK".to_string(), 502 => "failed to connect to host".into(), 504 => "timed out".into(), _ => format!("Invalid HTTP Response: {status}") }, "status_code": status,
             "event": "workflow_job", "action": payload["action"], "installation_id": INSTALLATION, "repository_id": payload["repository"]["id"], "throttled_at": null, "url": url,
             "request": { "headers": { "X-GitHub-Event": "workflow_job", "Content-Type": "application/json" }, "payload": payload },
             "response": { "headers": { "Content-Type": "application/json" }, "payload": answer } }));
@@ -211,10 +215,8 @@ impl GitHub {
     pub fn redelivered(&self) -> Vec<u64> { self.hub.lock().unwrap().attempts.clone() }
 
     /// The deliveries asked to be sent again since this was last asked, each as GitHub sends it again (its payload,
-    /// signed): for a test to deliver, as GitHub does.
-    pub fn to_send_again(&self) -> Vec<(Vec<u8>, String)> { self.due_again().into_iter().map(|(_, event)| event).collect() }
-
-    /// The same, each with the id GitHub gave its first sending, which it is sent again under.
+    /// signed), with the id GitHub gave its first sending, which it is sent again under: for a test to deliver (see
+    /// `Served::webhooks_again`).
     pub fn due_again(&self) -> Vec<(String, (Vec<u8>, String))> {
         let mut h = self.hub.lock().unwrap();
         let asked: Vec<u64> = h.attempts[h.resent..].to_vec();
@@ -524,8 +526,28 @@ impl GitHub {
                 "permissions": permissions, "repository_selection": "all" })),
             // The App uninstalled (docs.github.com/rest/apps/apps#delete-an-installation-for-the-authenticated-app).
             ("DELETE", ["app", "installations", id]) if *id == installation.to_string() => { if app_id == APP_ID { h.uninstalled = true } else { h.others.retain(|(id, _)| *id != app_id) } Some(Response::new(204, "text/plain", "")) }
-            // The App's deliveries: newest first, each without what was sent and answered; one whole; sent again.
-            ("GET", ["app", "hook", "deliveries"]) => ok(200, Value::Array(h.deliveries.iter().rev().map(|d| { let mut d = d.clone(); let o = d.as_object_mut().unwrap(); o.remove("request"); o.remove("response"); d }).collect())),
+            // The App's deliveries: newest first, each without what was sent and answered, 30 a page unless asked (100 at
+            // most), the next page by the cursor in `Link`; the failed ones alone (400 and up) or those that went well (200
+            // to 399, a redirect too), and no other question, as GitHub was seen to on 2027-01-01; one whole; sent again.
+            ("GET", ["app", "hook", "deliveries"]) => {
+                let (mut per, mut status, mut before) = (30, None, u64::MAX);
+                for (k, v) in url.query_pairs() {
+                    match (k.as_ref(), v.as_ref()) {
+                        ("per_page", n) => per = n.parse::<usize>().ok()?.min(100),
+                        ("status", "failure" | "success") => status = Some(v.to_string()),
+                        ("cursor", c) => before = c.strip_prefix("v1_")?.parse().ok()?,
+                        _ => return ok(422, json!({ "message": format!("Invalid request.\n\n\"{k}\" is not a permitted key."), "documentation_url": "https://docs.github.com/rest/apps/webhooks#list-deliveries-for-an-app-webhook", "status": "422" })),
+                    }
+                }
+                let of = |d: &&Value| d["id"].as_u64() < Some(before) && status.as_deref().is_none_or(|s| (s == "failure") == (d["status_code"].as_u64() >= Some(400)));
+                let mut page: Vec<Value> = h.deliveries.iter().rev().filter(of).take(per + 1).cloned().collect();
+                let more = page.len() > per;
+                page.truncate(per);
+                let next = page.last().filter(|_| more).map(|d| format!("<https://api.github.com/app/hook/deliveries?per_page={per}{}&cursor=v1_{}>; rel=\"next\"", status.as_deref().map(|s| format!("&status={s}")).unwrap_or_default(), d["id"]));
+                page.iter_mut().for_each(|d| { let o = d.as_object_mut().unwrap(); o.remove("request"); o.remove("response"); });
+                let said = ok(200, Value::Array(page))?;
+                Some(match next { Some(link) => said.with_header("link", &link), None => said })
+            }
             ("GET", ["app", "hook", "deliveries", id]) => match h.deliveries.iter().find(|d| d["id"].to_string() == *id) { Some(d) => ok(200, d.clone()), None => ok(404, json!({ "message": "Not Found", "status": "404" })) },
             ("POST", ["app", "hook", "deliveries", id, "attempts"]) => { let id: u64 = id.parse().ok()?; h.attempts.push(id); ok(202, json!({})) }
             // The runner image maker's public list of builds, as GitHub served it (`fixtures/aws/public/image-list.jsonl`).

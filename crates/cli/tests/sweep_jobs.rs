@@ -27,7 +27,7 @@ fn settle(served: &Served) {
     for _ in 0..2 {
         served.later(5 * 60_000 + 1_000);
         served.try_upkeep();
-        for again in served.github.to_send_again() { served.webhook(again); }
+        served.webhooks_again();
     }
 }
 

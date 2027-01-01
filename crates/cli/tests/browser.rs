@@ -6847,7 +6847,7 @@ fn a_regions_network_is_made_and_deleted_as_aws_answers_each_step_and_the_shared
 
 /// GitHub as the control plane and the dashboard find it: an App begun for a name GitHub has none of (refused) and
 /// on a GitHub of its own whose address has digits and dashes (asked, and said not to answer from here); the
-/// deliveries that failed, asked again only those of jobs not asked again already; a job taken elsewhere whose runner
+/// deliveries that failed, asked again only those of jobs; a job taken elsewhere whose runner
 /// GitHub no longer knows (swept); runs of repositories named as GitHub names none (their cache their own); a
 /// hundred public repositories and more; the cache's entries of repositories by ids that are none.
 #[test]
@@ -6862,17 +6862,18 @@ fn github_is_asked_only_what_it_can_answer_and_its_answers_of_deliveries_runners
     let (status, _, said) = common::post(&link, "/github/start", &[("login", "acme"), ("host", "git-hub2.example.com")]);
     assert!(status == 400 && said.contains("git-hub2.example.com did not answer from this computer"), "{status} {}", common::words(&said));
     let _ = child.kill();
-    // Deliveries GitHub lists as failed: an installation's, one asked again already, a job's (asked again).
+    // Deliveries GitHub lists as failed: an installation's; a job's that someone asked GitHub for again, which failed once
+    // more; another job's (both asked for again).
     let at = superci_core::aws::amz_iso(served.now_ms() - 60_000);
     let listed = serde_json::json!([{ "id": 1, "guid": "g-1", "event": "installation", "status_code": 500, "delivered_at": at, "redelivery": false },
-        { "id": 2, "guid": "g-2", "event": "workflow_job", "status_code": 0, "delivered_at": at, "redelivery": true },
+        { "id": 2, "guid": "g-2", "event": "workflow_job", "status_code": 504, "delivered_at": at, "redelivery": true },
         { "id": 3, "guid": "g-3", "event": "workflow_job", "status_code": 502, "delivered_at": at, "redelivery": false }]);
     served.github.answer_with("GET", "/app/hook/deliveries?per_page=100", 200, &[], &listed.to_string());
     // (GitHub taking it with nothing more to say.)
     served.github.answer_with("POST", "/attempts", 202, &[], "");
     served.upkeep();
     let asked: Vec<String> = served.store.under("redelivered:").into_iter().map(|(k, _)| k).collect();
-    assert_eq!(asked, ["redelivered:g-3"]);
+    assert_eq!(asked, ["redelivered:g-2", "redelivered:g-3"]);
     assert!(served.github.asked.lock().unwrap().iter().any(|a| a.ends_with("/app/hook/deliveries/3/attempts")));
     served.github.fail_none();
     // A job another runner took and ended untold, whose runner GitHub no longer has: its machine began nothing.
@@ -13015,6 +13016,34 @@ mod github_in_browser {
         super::seen_in_browser(&served);
     }
 
+    /// Nothing reached the control plane for eleven hours (a server switched off for the night, a tunnel that ended).
+    /// Once it is back every event of that time is asked for again, however old: the jobs that still wait get their
+    /// machines, one that was cancelled meanwhile none.
+    #[test]
+    fn jobs_queued_while_nothing_reached_the_control_plane_for_hours_start_once_it_is_back() {
+        let served = serve(|_| {});
+        served.connect_github();
+        // (In use the evening before: nothing missed, and that is known.)
+        served.upkeep();
+        let lost = |(body, _): (Vec<u8>, String)| served.github.delivered(&body, 530, "", &format!("{}/webhook", served.url), served.now_ms());
+        let queue = |name: &str| { let (id, queued) = served.github.queue(name, "superci", served.now_ms()); lost(queued); id };
+        let state = |id: u64| served.store.under(&format!("job:{id}")).into_iter().next().map(|(_, j)| j["state"].clone());
+        let (cancelled, early) = (queue("cancelled"), queue("early"));
+        served.later(10 * 3_600_000);
+        lost(served.github.cancel(cancelled, served.now_ms()));
+        let late = queue("late");
+        served.later(3_600_000);
+        assert_eq!((state(early), state(late)), (None, None));
+        served.upkeep();
+        assert_eq!(served.webhooks_again(), [202; 4]);
+        assert_eq!((state(cancelled), state(early), state(late)), (None, Some("launched".into()), Some("launched".into())));
+        // Asked for once.
+        served.later(60_000);
+        served.upkeep();
+        assert_eq!(served.github.redelivered().len(), 4);
+        super::seen_in_browser(&served);
+    }
+
     /// A job's end GitHub never told of (its event lost, and in no list of failed ones): asked about once the job has
     /// run five minutes, and ended as if told, its machine with it. So is a machine that runs another job than its own;
     /// one that still runs goes on.
@@ -13806,7 +13835,7 @@ mod github_in_browser {
         assert!(String::from_utf8_lossy(&o.stdout).contains("GitHub would not say"), "{}", String::from_utf8_lossy(&o.stdout));
         // One GitHub could not deliver (the control plane was restarting): asked to be sent again, once.
         let (other, queued) = served.github.queue("lint", "superci", served.now_ms());
-        served.github.delivered(&queued.0, 0, "", &format!("{}/webhook", served.url), served.now_ms());
+        served.github.delivered(&queued.0, 502, "", &format!("{}/webhook", served.url), served.now_ms());
         // (Beside it: one the control plane refused, one that failed long ago, and one the runtime failed now: only
         // that last is asked for again too.)
         for (name, code, ago) in [("refused", 400, 0), ("long ago", 503, 3 * 86_400_000), ("runtime failed", 502, 0)] {
@@ -13823,11 +13852,9 @@ mod github_in_browser {
         let o = superci(&home, &["deliveries", "list"]);
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         let (_, listed) = json(&home, &["deliveries", "list"]);
-        let unanswered = listed[0]["deliveries"].as_array().unwrap().iter().find(|d| d["status_code"] == 0).map(|d| d["id"].as_u64().unwrap());
-        if let Some(d) = unanswered {
-            let o = superci(&home, &["deliveries", "retrieve", &d.to_string()]);
-            assert!(o.status.success() && !String::from_utf8_lossy(&o.stdout).contains("answer:"), "{}", String::from_utf8_lossy(&o.stdout));
-        }
+        let unanswered = listed[0]["deliveries"].as_array().unwrap().iter().find(|d| d["status"] == "failed to connect to host").map(|d| d["id"].as_u64().unwrap()).unwrap();
+        let o = superci(&home, &["deliveries", "retrieve", &unanswered.to_string()]);
+        assert!(o.status.success() && !String::from_utf8_lossy(&o.stdout).contains("answer:"), "{}", String::from_utf8_lossy(&o.stdout));
         super::seen_in_browser(&served);
     }
 

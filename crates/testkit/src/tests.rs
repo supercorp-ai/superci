@@ -524,16 +524,29 @@ fn ask(g: &GitHub, method: &str, url: &str, body: &[u8]) -> (u16, String) {
     (res.status, String::from_utf8_lossy(&res.body).into_owned())
 }
 
-/// An event asked for again is sent once, as it was first sent and signed anew; with its first id, where that is asked.
+/// An event asked for again is sent once, as it was first sent and signed anew, with its first id. What GitHub lists of
+/// them: the newest first, page after page, all of them or the failed ones alone.
 #[test]
 fn github_sends_again_each_event_it_is_asked_for_once() {
     let g = GitHub::default();
     let first = serde_json::json!({ "action": "queued", "workflow_job": { "id": 7 } });
     for (payload, status) in [(&first, 503), (&serde_json::json!({ "action": "completed" }), 503)] { g.delivered(payload.to_string().as_bytes(), status, "", "https://plane.example.com/webhook", 1_790_000_000_000) }
-    assert_eq!(g.to_send_again(), []);
-    let again = || ask(&g, "POST", "https://api.github.com/app/hook/deliveries/40000000001/attempts", b"").0;
-    assert_eq!((again(), g.to_send_again(), g.to_send_again()), (202, vec![g.signed(&first)], vec![]));
-    assert_eq!((again(), g.due_again()), (202, vec![("0b989ba4-242f-11e5-81e1-0009502f9001".to_string(), g.signed(&first))]));
+    assert_eq!(g.due_again(), []);
+    let again = || ask(&g, "POST", "https://api.github.com/app/hook/deliveries/3862945000000000001/attempts", b"").0;
+    let guid = "0b989ba4-242f-11e5-81e1-0009502f9001".to_string();
+    assert_eq!((again(), g.due_again(), g.due_again()), (202, vec![(guid.clone(), g.signed(&first))], vec![]));
+    g.delivered_as(first.to_string().as_bytes(), Some(&guid), 202, "", "https://plane.example.com/webhook", 1_790_000_060_000);
+    let listed = |asked: &str| {
+        let res = block_on(g.send(Request::new("GET", &format!("https://api.github.com/app/hook/deliveries{asked}")))).unwrap();
+        let said: Value = serde_json::from_slice(&res.body).unwrap();
+        (res.status, said.as_array().map(|l| l.iter().map(|d| (d["id"].as_u64().unwrap() % 10, d["status_code"].as_u64().unwrap(), d["redelivery"] == true, d["request"].is_null())).collect::<Vec<_>>()).unwrap_or_default(), res.header("link").map(str::to_string))
+    };
+    assert_eq!(listed("").1, [(3, 202, true, true), (2, 503, false, true), (1, 503, false, true)]);
+    assert_eq!((listed("?status=success&per_page=100").1, listed("?status=failure&per_page=100").1), (vec![(3, 202, true, true)], vec![(2, 503, false, true), (1, 503, false, true)]));
+    let next = "https://api.github.com/app/hook/deliveries?per_page=1&status=failure&cursor=v1_3862945000000000002";
+    assert_eq!(listed("?status=failure&per_page=1"), (200, vec![(2, 503, false, true)], Some(format!("<{next}>; rel=\"next\""))));
+    assert_eq!(listed(next.split_once("deliveries").unwrap().1), (200, vec![(1, 503, false, true)], None));
+    assert_eq!((listed("?redelivery=true").0, listed("?status=amiss").0), (422, 422));
 }
 
 #[test]
