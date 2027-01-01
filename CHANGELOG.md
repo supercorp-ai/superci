@@ -2,6 +2,16 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## Unreleased
+
+The control plane can run on a server of yours, with no cloud account
+
+- **A control plane on your own server** ([#333](https://github.com/supercorp-ai/superci/issues/333)): a program and an image of its own, `ghcr.io/supercorp-ai/superci-control-plane`, with [a Compose file](https://github.com/supercorp-ai/superci/blob/main/control-plane/compose.yaml) that puts it up with its certificate. Its log gives the command that connects your computer. It keeps everything in one file on that server, its secrets sealed, and makes a copy each day.
+- **Connected, moved and updated as the others are**: My own server is one more choice where a control plane is set up, `superci join ADDRESS --code=CODE` does the same from a terminal, and a CI moves to it or away from it with its settings, history and secrets.
+- **Keys there are renewed before they end**: a computer that opens SuperCI once in two months stays connected.
+
+Thanks to [@philzx](https://github.com/philzx) for asking for it and for working out what it needed.
+
 ## 0.36.0 — 2027-01-01
 
 Dead AWS machines are replaced in two minutes, and jobs missed in an outage start
