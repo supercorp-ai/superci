@@ -6433,8 +6433,10 @@ impl Dashboard {
         let account = format!(r#"<section class="prov-acct"><div class="sec-head"><h2>{}</h2></div>{facts}<div class="qsecs">{settings}</div></section>"#, esc(&title));
         let mut runs: Vec<serde_json::Value> = runs_of(&jobs).into_iter().filter(|r| r["job_ids"].as_array().is_some_and(|ids| mine.iter().any(|j| ids.contains(&j["job_id"]) && j["repo"] == r["repo"] && j["run_id"] == r["id"]))).collect();
         runs.truncate(5);
+        // (What connecting it said, once.)
+        let note = match &self.flash { Some(f) => format!(r#"<div class="notice">{}<span>{}</span></div>"#, icon("check"), esc(f)), None => String::new() };
         let recent = if runs.is_empty() { String::new() } else { format!(r#"<section class="ov-runs prov-runs"><div class="sec-head"><h2>Recent runs</h2><a class="button secondary sm" href="/?p=jobs&filter=runner:{}">View runs{}</a></div>{}</section>"#, esc(&word), ph("ArrowRight"), runs_view::run_list(&runs, &jobs)) };
-        format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar prov-bar">{}<h1 class="page-title">{}</h1><span class="pick-end">{state}</span></div>{strip}{cols}{account}{recent}{dialogs}{account_dialogs}"#,
+        format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar prov-bar">{}<h1 class="page-title">{}</h1><span class="pick-end">{state}</span></div>{note}{strip}{cols}{account}{recent}{dialogs}{account_dialogs}"#,
             logo(&provider, 28), esc(&title))
     }
 
