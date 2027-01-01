@@ -52,7 +52,7 @@ impl<'a> ControlPlane<'a> {
     pub(super) async fn keep_labels(&self) -> Result<()> {
         let was = self.known_labels().await?;
         let mut known = was.clone();
-        for l in self.config.labels() { known.entry(l).or_default(); }
+        self.config.labels().into_iter().for_each(|l| { known.entry(l).or_default(); });
         if known == was && self.store.get(KNOWN).await?.is_some() { return Ok(()) }
         put_json(self.store, KNOWN, &known).await
     }
@@ -114,15 +114,16 @@ impl<'a> ControlPlane<'a> {
         if kept.is_empty() { return Ok(vec![]) }
         kept.sort_by_key(|g| g.at_ms);
         let (labels, known, now) = (self.config.labels(), self.known_labels().await?, self.clock.now_ms());
-        // (Back: asked for right after the change, as a page waits for it to be taken. Those that wait are started now.)
-        if kept.iter().any(|g| labels.contains(&base(&g.label))) { self.timer.wake_in(1_000).await? }
+        // (Back: asked for right after the change, as a page waits for it to be taken. Those that wait are started now,
+        // or by the next sweep where that cannot be asked for.)
+        if kept.iter().any(|g| labels.contains(&base(&g.label))) { let _ = self.timer.wake_in(1_000).await; }
         let mut out: Vec<(String, String, u64, String)> = vec![];
-        for g in kept {
+        kept.into_iter().for_each(|g| {
             let label = base(&g.label);
             let after = if known.get(&label).is_some_and(|at| *at > 0) { ANOTHERS_MS } else { SAID_AFTER_MS };
-            if labels.contains(&label) || now.saturating_sub(g.at_ms) < after { continue }
+            if labels.contains(&label) || now.saturating_sub(g.at_ms) < after { return }
             match out.iter_mut().find(|o| (&o.0, &o.1) == (&label, &g.repo)) { Some(o) => (o.2, o.3) = (o.2 + 1, g.link), None => out.push((label, g.repo, 1, g.link)) }
-        }
+        });
         Ok(out.into_iter().map(|(label, repo, jobs, link)| serde_json::json!({ "label": label, "repo": repo, "jobs": jobs, "link": link })).collect())
     }
 

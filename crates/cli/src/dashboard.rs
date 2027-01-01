@@ -12219,6 +12219,13 @@ mod tests {
         assert_eq!(to("/?p=planes#aws-account"), "/?p=planes&w=acme#aws-account");
         assert_eq!(to("/?p=routing&w=globex"), "/?p=routing&w=globex");
         assert_eq!(to("https://github.com/settings"), "https://github.com/settings");
+        // An answer on a page of its own: its button and its ways back are this workspace's, each said once.
+        let said = |body: &str| carry(Response::new(200, "text/html; charset=utf-8", format!(r#"<a href="/">Home</a><section class="msg">{body}</section>"#)), "acme").body_text();
+        assert_eq!(said(r#"<form method="post" action="/labels"><a href="/?p=label">Back</a> <a href="/">Home</a> <a href="https://github.com/">GitHub</a>"#),
+            r#"<a href="/">Home</a><section class="msg"><form method="post" action="/labels"><input type="hidden" name="w" value="acme"><a href="/?p=label&w=acme">Back</a> <a href="/?w=acme">Home</a> <a href="https://github.com/">GitHub</a></section>"#);
+        assert!(said(r#"<a href="/?w=globex&p=label">"#).contains(r#"href="/?w=globex&p=label""#) && said(r#"<a href="/?p=label&amp;w=globex">"#).contains(r#"href="/?p=label&amp;w=globex""#));
+        // (One that ends in a `w` names no workspace.)
+        assert!(said(r#"<a href="/job?view=log">"#).contains(r#"href="/job?view=log&w=acme""#));
     }
 
     #[test]
@@ -18353,7 +18360,7 @@ mod rest_tests {
         assert!(access.contains("set-tabs") && !access.contains("NPM_TOKEN"), "{}", plain(&access));
         *lock(settings_tab()) = String::new();
         // No control plane: Usage as Overview, Providers its way to add one.
-        assert!(["usage", "images"].iter().all(|p| !d.render_page(p, &[], None).is_empty()) && !d.providers_page(None).is_empty());
+        assert!(["usage", "images", "label"].iter().all(|p| !d.render_page(p, &[], None).is_empty()) && !d.providers_page(None).is_empty());
         // An AWS row on a Cloudflare control plane whose AWS account is not said: no number.
         let mut cf = seen_as(cf_plane("p3", NOWHERE), serde_json::json!({ "jobs": [], "routing": { "order": [{ "cloud": "aws" }] } }));
         cf.aws = true;
@@ -18378,7 +18385,7 @@ mod rest_tests {
         assert!(d.workflow_setup(&queueless, "nope").contains("runs-on"), "{}", plain(&d.workflow_setup(&queueless, "nope")));
         // No control plane, signed in: Usage and Images are Overview's.
         let signed = super::tests::with_cloudflare(&[("a1", "Acme")]);
-        for page in ["usage", "images"] { assert_eq!(signed.render_page(page, &[], None), signed.render_page("overview", &[], None), "{page}") }
+        for page in ["usage", "images", "label"] { assert_eq!(signed.render_page(page, &[], None), signed.render_page("overview", &[], None), "{page}") }
         // Deployments: a runner not ready counted, two jobs waiting said as jobs.
         let waiting = |id: u64| serde_json::json!({ "job_id": id, "run_id": id, "repo": "acme/app", "state": "waiting", "at_ms": t });
         let mut busy = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [waiting(1), waiting(2)], "routing": { "order": [{ "cloud": "blacksmith" }] },
@@ -18701,7 +18708,8 @@ mod rest_tests {
         // Nobody beside: the one it has had longest is the old one.
         let html = d.label_page(&at(json!(["newci", "acmeci", "superci"]), json!([]), "", "Acme CI"));
         assert!(!html.contains("data-beside") && plain(&html).contains("both work until you remove the old.") && plain(&html).contains("3. Remove superci"), "{html}");
-        // The other one is a workspace on this computer: named.
+        // The other one is a workspace on this computer: named. (Beside it, one with no control plane yet.)
+        Store::under(&home.0, "begun").write(&Kept::default()).unwrap();
         Store::under(&home.0, "trial").write(&Kept { plane: Some(aws_plane("gm8muzk538gi", NOWHERE)), ..Default::default() }).unwrap();
         d.store = Some(Store::under(&home.0, "acme"));
         let html = d.label_page(&at(json!(["superci"]), json!([]), other, "Acme CI"));
