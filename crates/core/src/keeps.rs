@@ -96,6 +96,8 @@ pub async fn names(c: &Config) -> Result<Response> {
     Ok(Response::json(&json!({ "settings": all.into_iter().map(|(name, at)| json!({ "name": name, "set_ms": at })).collect::<Vec<_>>() })))
 }
 
+/// What is run on its server for a code (its Compose file calls it `control-plane`).
+pub const CODE: &str = "docker compose exec control-plane superci-control-plane code";
 /// How long a code is good for.
 pub const CODE_MS: u64 = 3_600_000;
 fn kept_as(code: &str) -> String { format!("pcode:{}", sha256_hex(code.as_bytes())) }

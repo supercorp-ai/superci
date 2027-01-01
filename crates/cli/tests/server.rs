@@ -111,8 +111,8 @@ fn a_server_is_looked_after_from_the_terminal() {
     assert!(did(&home, &["planes", "update", "--confirm"]).contains("Updated to"));
     assert!(refused(&home, &["planes", "delete", &server.id(), "--confirm"]).contains("in use"));
 
-    // The same code again is none; with another, the same computer is in again, in the same workspace.
-    assert!(!join(&code, &[]).0);
+    // The same code again is none for another computer; and this one is in again with another, in the same workspace.
+    assert!(refused(&computer(&served), &["join", &server.at, &format!("--code={code}"), "--no-browser"]).contains("was used already"));
     assert!(join(&server.code(), &[]).0);
     assert_eq!(std::fs::read_dir(home.join("workspaces")).unwrap().count(), 1);
 
@@ -337,9 +337,8 @@ fn a_teams_dashboard_is_let_in_at_a_server() {
     let ann = common::Visitor::of(&team);
     let link = team.link();
     assert_eq!(ann.post("/setup/open", &[("k", link.split("k=").nth(1).unwrap())]).to(), "/setup");
-    let form = ann.post("/setup/github", &[("org", "acme")]);
-    let install = ann.get(&served.github.makes(&form.body)).to().to_string();
-    ann.get(&served.github.installs(&install, "ann"));
+    // (With no CI yet, where it runs is asked first: whoever has the link connects it, and then is its first Admin.)
+    assert_eq!(ann.get("/setup").to(), "/");
     let it = ann.get("/?p=server&fragment=1");
     assert!(it.status == 200 && it.words().contains("superci-control-plane code"), "{} {}", it.status, it.words());
     let r = ann.post("/plane/server", &[("at", &server.at), ("code", &server.code())]);
@@ -347,6 +346,10 @@ fn a_teams_dashboard_is_let_in_at_a_server() {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let its = || server.asks(&folder(&home, "default"), "GET", "/keys", json!({})).1["people"].as_array().is_some_and(|k| k.iter().any(|k| k["kind"] == "server"));
     while !its() { assert!(std::time::Instant::now() < until, "it made no key of its own: {:?}", team.heard()); std::thread::sleep(std::time::Duration::from_millis(100)) }
+    let form = ann.post("/setup/github", &[("org", "acme")]);
+    assert_eq!(form.status, 200, "{}", form.words());
+    let install = ann.get(&served.github.makes(&form.body)).to().to_string();
+    assert_eq!(ann.get(&served.github.installs(&install, "ann")).to(), "/");
     let it = ann.get("/?p=planes&fragment=1");
     assert!(it.words().contains("Your server · 127.0.0.1:"), "{}", it.words());
     let r = ann.post("/secrets/add", &[("name", "NPM_TOKEN"), ("value", "theirs")]);

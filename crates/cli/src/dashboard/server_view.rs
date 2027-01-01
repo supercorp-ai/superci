@@ -96,10 +96,10 @@ impl Dashboard {
     }
 
     /// Where a control plane on a server of one's own is connected: started there, and let in from here.
-    pub(super) fn server_page(&self) -> String {
+    pub(super) fn server_page(&self, views: &[PlaneView]) -> String {
         let back = if self.planes.is_empty() { ("/", "Overview") } else { (DEPLOYMENTS, "Deployments") };
         // (One known here that takes this computer no more: its address is there already.)
-        let at = self.servers().into_iter().find(|p| !self.keyed.contains(p.plane_id())).map(|p| p.url().to_string()).unwrap_or_default();
+        let at = self.servers().into_iter().find(|p| !self.keyed.contains(p.plane_id()) || views.iter().any(|v| v.plane.plane_id() == p.plane_id() && v.online && v.status.is_none())).map(|p| p.url().to_string()).unwrap_or_default();
         format!(r#"<div class="bar crumbs"><a class="crumb" href="{}">{}{}</a></div><div class="bar"><h1 class="page-title">Your own server</h1></div>
 <div class="server-steps"><section><h2>1. Start the control plane there</h2><p class="note">It runs in Docker, from one Compose file, and needs an address with HTTPS.</p><a class="button secondary sm" href="https://superci.dev/docs/your-own-server" target="_blank" rel="noopener">Open the guide ↗</a></section>
 <section><h2>2. Connect it here</h2><p class="note">The code is in its log: <code>docker compose logs control-plane</code></p><form method="post" action="/plane/server" class="secret-form" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Connecting…'"><label>Address<input name="at" value="{}" placeholder="https://ci.acme.dev" required spellcheck="false" autocomplete="off"></label><label>Code<input name="code" required spellcheck="false" autocomplete="off"></label><button class="button primary">Connect</button></form></section>

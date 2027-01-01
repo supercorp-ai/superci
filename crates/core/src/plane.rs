@@ -3090,7 +3090,11 @@ impl<'a> ControlPlane<'a> {
         if self.dashboard(req) { return nothing_here() }
         // (A run key is a read key too: `reader` takes it.)
         if self.reader(req) { return Response::text(403, "This key reads (a run key also starts runs from a computer): what was asked needs a device's key, from the SuperCI dashboard's computer") }
-        if req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).is_some_and(|k| k.len() >= 16) { return Response::text(401, &format!("{KEY_REFUSED} (SuperCI {VERSION})")) }
+        if req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).is_some_and(|k| k.len() >= 16) {
+            // (On a server of somebody's own no cloud's sign-in hands it another: a code printed there does.)
+            let why = if self.config.keeps.is_some() { format!("This control plane does not take this computer's key: it ended, or was taken away. On its server, `{}` prints a code; then `superci join {} --code=CODE` lets this computer in again", crate::keeps::CODE, self.address(&req.url)) } else { KEY_REFUSED.to_string() };
+            return Response::text(401, &format!("{why} (SuperCI {VERSION})"))
+        }
         nothing_here()
     }
 

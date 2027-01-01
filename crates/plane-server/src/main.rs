@@ -182,6 +182,10 @@ fn does(said: &[&str], env: &dyn Fn(&str) -> Option<String>) -> Result<()> {
 }
 
 fn main() -> std::process::ExitCode {
+    // (Whatever it writes is its user's alone: keys, the database, and the copies of both.)
+    // SAFETY: it changes a number of this process's, before any thread is there.
+    #[cfg(unix)]
+    unsafe { libc::umask(0o077); }
     let said: Vec<String> = std::env::args().skip(1).collect();
     match does(&said.iter().map(String::as_str).collect::<Vec<_>>(), &|name| std::env::var(name).ok()) {
         Ok(()) => std::process::ExitCode::SUCCESS,

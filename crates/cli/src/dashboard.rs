@@ -5628,7 +5628,7 @@ mark();load()})();</script>"#;
         if section == "server" && place::here().looks_after_planes() {
             lock(side()).clear();
             lock(called()).clone_from(&self.called_as(views.get(view::in_use(views))));
-            return self.server_page()
+            return self.server_page(views)
         }
         // No cloud signed in to: whether (and where) SuperCI runs is not known yet.
         if self.cf.is_none() && self.aws.is_none() && self.modal.is_none() && views.is_empty() {

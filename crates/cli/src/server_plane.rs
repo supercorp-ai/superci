@@ -9,7 +9,7 @@ use crate::Result;
 
 /// What is run on its server (the Compose file's control plane is called `control-plane`): for a code that lets a
 /// computer in, for the token a move away takes, for a new version, and to end it.
-pub const CODE: &str = "docker compose exec control-plane superci-control-plane code";
+pub use superci_core::keeps::CODE;
 pub const LEAVE: &str = "docker compose exec control-plane superci-control-plane leave";
 pub const UPDATE: &str = "docker compose pull && docker compose up -d";
 pub const END: &str = "docker compose down --volumes";
