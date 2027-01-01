@@ -559,7 +559,7 @@ fn may_not(status: u16, text: &str) -> Option<String> { if status == 403 { serde
 /// Something the control plane looks up for the dashboard (GitLab's projects), asked with this session's key.
 pub fn plane_get(plane_url: &str, key: &str, path: &str) -> Result<Value> {
     let agent: net::Agent = net::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(40))).build().into();
-    let mut r = asking!(agent.get(&crate::aws::stand_in(&format!("{plane_url}{path}"))), key, plane_url).call().map_err(|e| e.to_string())?;
+    let mut r = asking!(agent.get(&crate::aws::stand_in(&format!("{plane_url}{path}"))), key, plane_url).call().map_err(|e| format!("the control plane did not answer ({e})"))?;
     let text = r.body_mut().read_to_string().map_err(|e| e.to_string())?;
     // (409: what it cannot do as things stand, said as it is.)
     if r.status().as_u16() == 409 { return Err(format!("{}.", text.trim_end_matches('.'))) }

@@ -489,7 +489,7 @@ fn look(d: &mut Dashboard) -> Result<(PlaneView, String)> {
     let Some((url, key)) = given_key() else {
         let v = d.current()?.ok_or(NO_PLANE)?;
         named_is(v.plane.plane_id(), v.plane.url(), &v.plane.place())?;
-        return Ok((v, d.key().to_string()))
+        return Ok((answering(v)?, d.key().to_string()))
     };
     // (Or one served on this computer, as tests serve one.)
     if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1:") { return usage("SUPERCI_PLANE is the control plane's address, starting with https:// (`superci status` says it).") }
@@ -501,6 +501,23 @@ fn look(d: &mut Dashboard) -> Result<(PlaneView, String)> {
 }
 
 fn view(d: &mut Dashboard) -> Result<PlaneView> { Ok(look(d)?.0) }
+
+/// A control plane that said what it keeps. One that did not stops the command: its silence is never taken for there
+/// being nothing, for a default, or for an older version. (Whether anything was changed is not said here: a command may
+/// read it again after its change.)
+fn answering(v: PlaneView) -> Result<PlaneView> {
+    if v.status.is_none() { return Err(format!("The control plane at {} did not answer, so what it keeps is not known. Try again in a moment: `superci status` says whether it answers.", v.plane.url()).into()) }
+    Ok(v)
+}
+
+/// What the control plane answered about one thing asked for by its id: nothing (`null`) when it has none such, or is
+/// from before it was asked so; an error when it did not answer, or could not read it.
+fn by_id(got: std::result::Result<Value, String>) -> std::result::Result<Value, String> {
+    match got {
+        Err(e) if e.starts_with("the control plane did not answer") || e.starts_with("the control plane answered 5") => Err(e),
+        got => Ok(got.unwrap_or_default()),
+    }
+}
 
 /// The images made of the CI's repositories' folders, wherever each is kept, and the control plane's time.
 fn own_images(d: &Dashboard) -> Result<(Vec<Value>, u64)> { images_said(d).map(|(all, now, _)| (all, now)) }
@@ -616,7 +633,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                 // A job is kept ninety days.)
                 None => match v.jobs().into_iter().find(|j| j["job_id"].as_u64().is_some_and(|n| n.to_string() == id)) {
                     Some(j) => j,
-                    None => crate::cloudflare::plane_get(v.plane.url(), &key, &format!("/job?id={id}")).ok().map(|got| got["job"].clone()).filter(|j| j.is_object())
+                    None => by_id(crate::cloudflare::plane_get(v.plane.url(), &key, &format!("/job?id={id}")))?["job"].as_object().cloned().map(Value::Object)
                         .ok_or("That job is not among those this control plane keeps (ids are in `superci jobs list`, older ones with --filter='created:YYYY-MM-DD'; an older control plane gives only the latest: `superci planes update`).")?,
                 },
             };
@@ -775,7 +792,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             // run's jobs are kept ninety days.)
             let latest: Vec<Value> = v.jobs().into_iter().filter(|j| j["run_id"].as_u64().is_some_and(|n| n.to_string() == id)).collect();
             let jobs: Vec<Value> = if !latest.is_empty() { latest } else {
-                crate::cloudflare::plane_get(v.plane.url(), &key, &format!("/run?id={id}")).ok().and_then(|got| got["jobs"].as_array().cloned()).unwrap_or_default()
+                by_id(crate::cloudflare::plane_get(v.plane.url(), &key, &format!("/run?id={id}")))?["jobs"].as_array().cloned().unwrap_or_default()
             };
             let jobs: Vec<Value> = jobs.iter().map(|j| with_hosts(&v, j)).collect();
             let of: Vec<Value> = runs_of(&jobs).iter().map(run_words).collect();
@@ -984,12 +1001,12 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
         }
         ("keys", "list") => {
             let mut d = signed_in();
-            let v = d.current()?.ok_or(NO_PLANE)?;
+            let v = answering(d.current()?.ok_or(NO_PLANE)?)?;
             let status = v.status.clone().unwrap_or_default();
             let runs_of = |name: &str| status["read_keys"].as_array().into_iter().flatten().find(|k| k["name"] == name).map(|k| k["runs"].clone()).filter(|r| !r.is_null());
             let keys: Vec<Value> = read_keys(&status).into_iter().map(|(name, until)| { let mut k = json!({ "name": name.to_lowercase(), "until": day_of(until / 1000) }); if let Some(r) = runs_of(&name) { k["runs"] = r } k }).collect();
             // (Those its people made, beside the ones made from a computer that looks after it.)
-            let its = crate::cloudflare::plane_get(v.plane.url(), &d.status_key_value(), "/keys").unwrap_or_default();
+            let its = by_id(crate::cloudflare::plane_get(v.plane.url(), &d.status_key_value(), "/keys"))?;
             let theirs = its["people"].as_array().cloned().unwrap_or_default();
             let said = if keys.is_empty() && !theirs.is_empty() { vec![] } else if keys.is_empty() { vec!["No read or run keys. Make one for a coding agent or a script: `superci keys create agent` (with --runs, a run key).".to_string()] }
                 else { keys.iter().map(|k| match k.get("runs") {
@@ -1038,7 +1055,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let plane = in_use(&d)?;
             if let Some(done) = dry(args, &format!("end the key named {}", w(2)), "keys", &[]) { return Ok(done) }
             // (One of its people's: one's own, or anyone's as an Admin.)
-            let theirs = crate::cloudflare::plane_get(plane.url(), &d.status_key_value(), "/keys").ok().and_then(|k| k["people"].as_array().cloned()).unwrap_or_default();
+            let theirs = by_id(crate::cloudflare::plane_get(plane.url(), &d.status_key_value(), "/keys"))?["people"].as_array().cloned().unwrap_or_default();
             if let Some(k) = people::key_named(&theirs, w(2))? {
                 return d.act("/people/key/end", &[field("id", k["id"].as_str().unwrap_or_default())])
                     .map(|_| Done { said: vec![format!("The key {} no longer works.", k["name"].as_str().unwrap_or_default())], data: json!({ "ok": true, "id": k["id"], "name": k["name"] }) }).map_err(Fail::from)
@@ -1765,8 +1782,8 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
         }
         ("runners", "delete") => {
             let cloud = w(2);
-            let further = |word: &str| view(&mut signed_in()).is_ok_and(|v| v.records().runners.iter().any(|r| r.name == word && !r.gone));
-            if !CLOUDS.contains(&cloud) && Sandboxes::of(cloud).is_none() && !further(cloud) { return usage("Say which: `superci runners delete aws --confirm` (or cloudflare, modal, daytona, e2b, freestyle, blaxel, or a further runner's word).") }
+            let further = |word: &str| view(&mut signed_in()).map(|v| v.records().runners.iter().any(|r| r.name == word && !r.gone));
+            if !CLOUDS.contains(&cloud) && Sandboxes::of(cloud).is_none() && !further(cloud)? { return usage("Say which: `superci runners delete aws --confirm` (or cloudflare, modal, daytona, e2b, freestyle, blaxel, or a further runner's word).") }
             if Sandboxes::of(cloud).is_some() && args.has("only-here") { return usage(format!("{cloud}'s machines and key go with it: `superci runners delete {cloud} --confirm`.")) }
             let would = format!("remove {cloud} as a runner provider{}", if args.has("only-here") { ", leaving what SuperCI made for it there" } else { " and delete what SuperCI made for it there" });
             confirmed(args, &would)?;
@@ -2796,6 +2813,14 @@ mod tests {
     /// How long ago, at each change of words; tests that failed as expected listed only past 30 (with 30 or fewer, each
     /// is among those that ran, listed there).
     /// A queue's lines as the CLI says them, what runs and waits in it now among them; the queue a new runner joins.
+    /// What was asked for by its id: silence and a failure are errors, "none such" and an older control plane are nothing.
+    #[test]
+    fn a_thing_asked_for_by_its_id_is_not_gone_because_nothing_answered() {
+        for e in ["the control plane did not answer (io: Connection refused)", "the control plane answered 500 Internal Server Error: its store did not answer"] { assert_eq!(by_id(Err(e.into())), Err(e.to_string())) }
+        for e in ["the control plane answered 404 Not Found: nothing here", "A read key only reads."] { assert_eq!(by_id(Err(e.into())), Ok(Value::Null)) }
+        assert_eq!(by_id(Ok(json!({ "job": null }))), Ok(json!({ "job": null })));
+    }
+
     #[test]
     fn a_queue_is_said_with_what_runs_in_it_and_a_runner_joins_one_at_its_end() {
         use superci_core::plane::Queue;

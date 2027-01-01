@@ -13,6 +13,7 @@ A job that names a label you removed no longer waits with nothing said
 - **Two SuperCIs with the same label are told apart, and the label is changed on one page.** The warning read as if their names clashed. It now says that the label is what they share, and names the other workspace if it is one of yours. "Change label" opens three steps: add a label of its own, name it in your workflows, remove the old one. Found by [@assaf](https://github.com/assaf) in [#345](https://github.com/supercorp-ai/superci/issues/345).
 - Fixed: with several workspaces on a computer, the button on a page that asks first ("Set it anyway") did nothing but ask which workspace, and its links opened the first one.
 - Setting up `superci server` goes on for as long as you are at it. It ended an hour after the link was opened, and then said "You are signed out" with a button that led nowhere. Now it ends after an hour without use, and says how to get another link.
+- While a control plane does not answer, commands say so and fail. `superci jobs list` said "No jobs yet", `superci limits retrieve` said $0.00 and `superci keys list` said there were no keys, as if they had been told so.
 
 Thanks to [@philzx](https://github.com/philzx), who asked for a control plane without a cloud account and said exactly what it needs, and to [@assaf](https://github.com/assaf), who wrote down each place where the labels and the address led them astray.
 
