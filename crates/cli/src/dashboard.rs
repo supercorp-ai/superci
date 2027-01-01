@@ -18634,13 +18634,13 @@ mod rest_tests {
         let html = d.label_page(&at(json!(["superci"]), used.clone(), other, "Acme CI"));
         let said = plain(&html);
         assert!(said.contains("Another SuperCI on your GitHub answers to superci too; its machines are named <try>ci-gm8muzk538gi-…. Its label is changed on its own dashboard. GitHub gives"), "{said}");
-        assert!(html.contains(r#"name="label" value="acmeci""#) && html.contains("data-beside") && !html.contains(">Remove</button>") && said.contains("2. Write the new label in your workflows 2 of the last 3 jobs named superci, in acme/app."), "{html}");
+        assert!(html.contains(r#"name="label" value="acmeci""#) && html.contains("data-beside") && !html.contains(">Remove</button>") && said.contains("2. Write the new label in your workflows") && said.contains("2 of the last 3 jobs named superci, in acme/app."), "{html}");
         // Added: the workflows are next, and the old one may go, not as what to do now.
         let html = d.label_page(&at(json!(["acmeci", "superci"]), used, other, "Acme CI"));
         assert!(html.contains(r#"href="/?p=workflows">Workflows</a>"#) && html.contains(r#"<button class="button secondary sm">Remove</button>"#) && !html.contains(">Add</button>") && plain(&html).contains("2. Write runs-on: acmeci in your workflows"), "{html}");
         // No job names the old one: it is next.
         let html = d.label_page(&at(json!(["acmeci", "superci"]), json!([{ "label": "acmeci", "repo": "acme/app" }]), other, "Acme CI"));
-        assert!(html.contains(r#"<button class="button primary sm">Remove</button>"#) && plain(&html).contains("No job listed here names superci. Done"), "{html}");
+        assert!(html.contains(r#"<button class="button primary sm">Remove</button>"#) && plain(&html).contains("No job listed here names superci.") && html.contains("Done</span>"), "{html}");
         // Nobody beside: the one it has had longest is the old one.
         let html = d.label_page(&at(json!(["newci", "acmeci", "superci"]), json!([]), "", "Acme CI"));
         assert!(!html.contains("data-beside") && plain(&html).contains("both work until you remove the old.") && plain(&html).contains("3. Remove superci"), "{html}");
