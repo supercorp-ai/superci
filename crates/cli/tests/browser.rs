@@ -5815,6 +5815,66 @@ fn a_ci_whose_control_plane_is_in_a_cloud_not_signed_in_to_asks_for_that_sign_in
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// A label jobs named lately is not taken out at a click: what would wait is said first, and nothing has changed until
+/// it is removed anyway. One no job named goes at once.
+#[test]
+fn a_label_that_recent_jobs_named_is_removed_only_once_what_would_wait_is_said() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    served.connect_github();
+    let home = signed_in(&served);
+    for name in ["build", "test"] {
+        let (id, queued) = served.github.queue(name, "superci/cpu=2", served.now_ms());
+        assert_eq!(served.webhook(queued), 202);
+        served.webhook(served.github.start(id));
+        served.webhook(served.github.finish(id, "success", "", served.now_ms()));
+    }
+    for label in ["spare", "acmeci"] { assert!(common::superci(&home, &["labels", "create", label]).status.success()) }
+    let labels = || served.aws.settings(PLANE).into_iter().find(|(k, _)| k == "LABELS").map(|(_, v)| v);
+    let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+    b.goto(&format!("{link}&p=settings&tab=general"));
+    b.wait(&shows("What your workspace is called"));
+    let remove = |b: &mut Browser, label: &str| {
+        b.click(r#"button[onclick*="'labels'"]"#, "Change");
+        b.wait("document.getElementById('labels').open");
+        b.click(&format!(r#"#labels form.kept-label:has(input[value="{label}"]) button"#), "Remove");
+    };
+    // One no job named.
+    remove(&mut b, "spare");
+    b.wait(&format!("!({})", shows("spare")));
+    assert_eq!(labels().as_deref(), Some(r#"["acmeci","superci"]"#));
+    // The one both did.
+    remove(&mut b, "superci");
+    b.wait(&page_shows("Jobs still use superci"));
+    let said = b.text("main");
+    assert!(said.contains("2 of the last 2 jobs named it, in acme/app") && said.contains("wait"), "{said}");
+    assert_eq!(labels().as_deref(), Some(r#"["acmeci","superci"]"#), "nothing has changed");
+    b.click("main button", "Remove it anyway");
+    b.wait(&shows("What your workspace is called"));
+    assert_eq!(labels().as_deref(), Some(r#"["acmeci"]"#));
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A button over a list of runners says what it opens.
+#[test]
+fn the_button_over_a_queues_runners_says_what_it_opens() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    served.connect_github();
+    let home = signed_in(&served);
+    let (mut child, link) = dashboard(&home);
+    b.goto(&format!("{link}&p=routing"));
+    b.wait("document.querySelector('.sec-tools button')");
+    let button = b.text(".sec-tools button");
+    b.click(".sec-tools button", "");
+    b.wait("document.querySelector('dialog[open]')");
+    let opened = b.text("dialog[open] strong");
+    assert!(opened.starts_with(&button), "the button says {button:?}, and opens {opened:?}");
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn moves_deletions_and_labels_a_control_plane_cannot_take_are_refused_and_change_nothing() {
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
@@ -12698,6 +12758,53 @@ mod github_in_browser {
         assert!(unanswered(&served).is_empty(), "{:?}", unanswered(&served));
         let _ = std::fs::remove_dir_all(&home);
         super::seen_in_browser(&served);
+    }
+
+    /// The label a workflow names taken out of the CI (a new one added first, as its own pages say to): the job GitHub
+    /// then holds is in no list, and every page and the CLI say that it waits, for which label, and what to do. The label
+    /// added back from there, the job is started, with nobody cancelling it.
+    #[test]
+    fn a_job_that_names_a_removed_label_is_said_on_every_page_and_starts_once_the_label_is_back() {
+        let served = serve(|_| {});
+        served.connect_github();
+        let home = signed_in(&served);
+        let (first, queued) = served.github.queue("test", "superci", served.now_ms());
+        assert_eq!(served.webhook(queued), 202);
+        served.webhook(served.github.start(first));
+        served.webhook(served.github.finish(first, "success", "", served.now_ms()));
+        served.upkeep();
+        for args in [&["labels", "create", "acmeci"][..], &["labels", "delete", "superci", "--confirm"]] {
+            let o = common::superci(&home, args);
+            assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        }
+        let (id, queued) = served.github.queue("deploy", "superci", served.now_ms());
+        assert_eq!(served.webhook(queued), 202);
+        served.later(60_000);
+        let said = "acme/app: 1 job waits for the label superci, which was removed. Add it back and the job starts, or name acmeci in its workflow.";
+        for of in ["status", "runs list", "jobs list"] {
+            let o = common::superci(&home, &of.split(' ').collect::<Vec<_>>());
+            let out = String::from_utf8_lossy(&o.stdout).into_owned();
+            assert!(out.contains(said), "{of}: {out}");
+        }
+        assert_eq!(json(&home, &["jobs", "list"]).1["waiting_for_labels"][0]["label"], "superci");
+        let job = || served.store.under(&format!("job:{id}"));
+        assert!(job().is_empty());
+        if let Some(mut b) = Browser::open(1300, 900) {
+            let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+            for page in ["overview", "routing", "runs", "settings"] {
+                b.goto(&format!("{link}&p={page}"));
+                b.wait("document.querySelector('.notice.warn')");
+                assert_eq!(b.eval("[...document.querySelectorAll('.notice.warn')].map(n => [n.querySelector('span').innerText, n.querySelector('button').innerText])"), serde_json::json!([[said, "Add superci back"]]), "{page}");
+            }
+            b.click(".notice.warn button", "Add superci back");
+            b.wait("!document.querySelector('.notice.warn') && !document.body.classList.contains('busy')");
+            let _ = child.kill();
+        } else { assert!(common::superci(&home, &["labels", "create", "superci"]).status.success()) }
+        served.upkeep();
+        assert!(job().len() == 1 && job()[0].1["label"] == "superci", "{:?}", job());
+        let o = common::superci(&home, &["status"]);
+        assert!(!String::from_utf8_lossy(&o.stdout).contains("which was removed"));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// A route job in a repository the organization's runner group leaves out: GitHub gives it to no runner, and its
