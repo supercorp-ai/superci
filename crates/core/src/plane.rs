@@ -9403,13 +9403,13 @@ impl<'a> ControlPlane<'a> {
             if let Some(j) = get_json::<Job>(self.store, &format!("job:{}", k.trim_start_matches("keeping:"))).await.ok().flatten() { self.stop_machine(&plane_url, &j).await; }
             let _ = self.store.delete(&k).await;
         }
-        self.redeliver_failed().await;
+        let more = self.redeliver_failed().await;
         self.over_untold(&plane_url, unsure, now).await;
         self.untold_gitlab(&plane_url, now).await;
         let moved_lately = self.untold(&plane_url, now).await;
-        // Every 20 seconds while jobs wait for room; every minute while machines are up, or just after a move here;
-        // every five otherwise (redeliveries, jobs not told of).
-        self.timer.wake_in(if waiting > 0 { 20_000 } else if active > 0 || moved_lately { 60_000 } else { 300_000 }).await?;
+        // Every 20 seconds while jobs wait for room, or events are still to be asked for again; every minute while
+        // machines are up, or just after a move here; every five otherwise (redeliveries, jobs not told of).
+        self.timer.wake_in(if waiting > 0 || more { 20_000 } else if active > 0 || moved_lately { 60_000 } else { 300_000 }).await?;
         Ok(())
     }
 
@@ -9739,22 +9739,75 @@ impl<'a> ControlPlane<'a> {
         changed
     }
 
-    /// A webhook that failed while the runtime restarted (a secret changed, a new version) would leave its job waiting
-    /// forever: GitHub does not retry. So failed deliveries from the last 30 minutes are asked for again, once each.
-    async fn redeliver_failed(&self) {
+    /// An event GitHub could not hand over (this control plane restarted, its host let nothing in, its address led
+    /// nowhere) would leave its job waiting forever: GitHub keeps it three days, and sends it again only when asked. So
+    /// each since the last look is asked for, however long that is. One that fails once more is asked for again after
+    /// GitHub got another through, `TRIES_AGAIN` times at most; while it gets none through, the newest alone is, every
+    /// five minutes, which tells when it does. Whether some are still to be asked for.
+    async fn redeliver_failed(&self) -> bool {
         let now = self.clock.now_ms();
+        let mut more = false;
         for app in self.config.apps() {
-            let Ok(failed) = github::failed_deliveries(self.http, app, now.saturating_sub(30 * 60_000), now).await else { continue };
-            // (Some side by side: a host that let nothing in for half a minute leaves a hundred.)
-            for some in failed.chunks(10) {
-                futures::future::join_all(some.iter().map(async |(id, guid)| {
-                    let key = format!("redelivered:{guid}");
-                    if matches!(self.store.put_if_absent(&key, now.to_string()).await, Ok(true)) { let _ = self.store.put_until(&key, now.to_string(), now + 86_400_000).await; let _ = github::redeliver(self.http, app, *id, now).await; }
-                })).await;
+            // Since when some may still be to be asked for. (Not known just now: the next time. None kept: half an hour.)
+            let place = format!("undelivered:{}", app.id);
+            let Ok(kept) = get_json::<u64>(self.store, &place).await else { continue };
+            let since = kept.unwrap_or(now.saturating_sub(30 * 60_000)).max(now.saturating_sub(DELIVERIES_KEPT_MS));
+            let Ok(token) = github::app_token(app, now) else { continue };
+            let Ok((failed, handed)) = github::undelivered(self.http, app, &token, since).await else { continue };
+            let marks: BTreeMap<String, String> = if failed.is_empty() { BTreeMap::new() } else {
+                let Ok(marks) = self.store.list("redelivered:").await else { continue };
+                marks.into_iter().collect()
+            };
+            // Those to ask for now, each with the mark it has and how many times it was asked for since others got in;
+            // and those that wait for GitHub to get through at all, each with when it was asked for last.
+            let (mut due, mut shut) = (vec![], vec![]);
+            for f in &failed {
+                let mark = marks.get(&format!("redelivered:{}", f.guid));
+                match mark.map(|m| m.split(' ').filter_map(|n| n.parse::<u64>().ok()).collect::<Vec<_>>()).as_deref() {
+                    None => due.push((f, mark, 0)),
+                    Some([asked, id, times]) if *id != f.id => if handed.is_none_or(|at| at <= f.at_ms) { shut.push((f, mark, *times, *asked)) } else if *times < TRIES_AGAIN { due.push((f, mark, times + 1)) },
+                    // (Asked for as it stands here: it came since, or is on its way.)
+                    _ => {}
+                }
             }
+            let mut open: Vec<u64> = shut.iter().map(|(f, ..)| f.at_ms).collect();
+            if due.is_empty() { due.extend(shut.pop().filter(|(_, _, _, asked)| now.saturating_sub(*asked) >= 5 * 60_000).map(|(f, mark, times, _)| (f, mark, times))) }
+            let later = due.split_off(due.len().min(ASKED_AGAIN));
+            open.extend(later.iter().map(|(f, ..)| f.at_ms));
+            // (Ten side by side. Once one is not taken, the others are left for the next time.)
+            let mut refused = false;
+            for some in due.chunks(10) {
+                let taken = if refused { vec![false; some.len()] } else { futures::future::join_all(some.iter().map(async |(f, mark, times)| self.ask_again(app, &token, f, mark.map(String::as_str), *times).await)).await };
+                refused |= taken.contains(&false);
+                open.extend(some.iter().zip(taken).filter(|(_, taken)| !taken).map(|((f, ..), _)| f.at_ms));
+            }
+            more |= !later.is_empty() && !refused;
+            let from = open.into_iter().min().unwrap_or(now).saturating_sub(LISTED_LATE_MS);
+            if kept.is_none_or(|k| k + LISTED_LATE_MS <= from) { let _ = put_json(self.store, &place, &from).await; }
         }
+        more
+    }
+
+    /// An event asked for again, and marked with when, by which of its deliveries, and how many times since others got in
+    /// (one that comes with a mark is looked at before it starts a machine, see `began_before`). Whether GitHub took that; if
+    /// not, its mark is as it was.
+    async fn ask_again(&self, app: &App, token: &str, f: &github::Undelivered, was: Option<&str>, times: u64) -> bool {
+        let now = self.clock.now_ms();
+        let (key, until) = (format!("redelivered:{}", f.guid), now + DELIVERIES_KEPT_MS + 86_400_000);
+        if !matches!(self.store.swap_until(&key, was, format!("{now} {} {times}", f.id), Some(until)).await, Ok(true)) { return false }
+        if github::redeliver(self.http, app, token, f.id).await.is_ok() { return true }
+        let _ = match was { Some(was) => self.store.put_until(&key, was.into(), until).await, None => self.store.delete(&key).await };
+        false
     }
 }
+
+/// How long GitHub keeps what it delivered, and how late it may list one.
+const DELIVERIES_KEPT_MS: u64 = 3 * 86_400_000;
+const LISTED_LATE_MS: u64 = 10 * 60_000;
+/// How many events one sweep asks for again at most (the next, soon after, goes on), and how many times one is that
+/// fails again while others get in.
+const ASKED_AGAIN: usize = 300;
+const TRIES_AGAIN: u64 = 3;
 
 /// Where the ref a machine's runner said is kept (before that, the code to say it with), and that a repository's jobs are
 /// to say theirs: see `ControlPlane::ref_hook`.

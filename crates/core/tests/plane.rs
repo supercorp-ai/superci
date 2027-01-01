@@ -4767,7 +4767,7 @@ fn a_github_enterprise_server_is_asked_at_its_own_address() {
             ("GET", "/app") => json(200, serde_json::json!({ "permissions": { "organization_self_hosted_runners": "write", "actions": "write", "metadata": "read" } })),
             ("GET", "/repos/corp/api/actions/jobs/32") => json(200, serde_json::json!({ "status": "completed" })),
             ("DELETE", "/orgs/corp/actions/runners/9") => Response::new(204, "application/json", ""),
-            ("GET", "/app/hook/deliveries?per_page=100") => json(200, serde_json::json!([])),
+            ("GET", "/app/hook/deliveries?per_page=100&status=failure") => json(200, serde_json::json!([])),
             _ => Response::new(404, "text/plain", format!("unexpected {} {}", r.method, r.url)),
         })
     });
@@ -7219,9 +7219,9 @@ fn a_machine_that_is_no_longer_idle_when_the_sweep_comes_to_it_is_left_alone() {
     assert_eq!((job(&store, 7)["state"].as_str(), clouds.calls.borrow().iter().filter(|c| c.2.contains("Action=TerminateInstances") || c.0 == "DELETE").count(), wakes.0.borrow().last()), (Some("cancelled"), 0, Some(&60_000)));
 }
 
-/// An event GitHub could not deliver is asked for once, and that is remembered for a day.
+/// An event GitHub could not deliver is asked for once, and that is remembered for longer than GitHub has it.
 #[test]
-fn an_event_asked_for_again_is_remembered_for_a_day() {
+fn an_event_asked_for_again_is_remembered_for_longer_than_github_has_it() {
     let t = 1_790_000_000_000;
     let listed = serde_json::json!([{ "id": 3, "guid": "g-3", "event": "workflow_job", "status_code": 502, "delivered_at": superci_core::aws::amz_iso(t - 60_000), "redelivery": false }]).to_string();
     let clouds = With(FakeClouds::default(), move |r: &Request, _: &str| match r.method.as_str() {
@@ -7236,7 +7236,7 @@ fn an_event_asked_for_again_is_remembered_for_a_day() {
     let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let asked = || clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/attempts")).count();
     block_on(plane.alarm()).unwrap();
-    assert_eq!((asked(), store.3.borrow().get("redelivered:g-3")), (1, Some(&(t + 86_400_000))));
+    assert_eq!((asked(), store.3.borrow().get("redelivered:g-3")), (1, Some(&(t + 4 * 86_400_000))));
     clock.0.set(t + 60_000);
     block_on(plane.alarm()).unwrap();
     assert_eq!(asked(), 1);
@@ -7312,7 +7312,7 @@ fn every_event_of_an_outage_is_asked_for_again_however_long_it_was() {
     hook.sent(t - 60_000, "g-0", 202, false);
     assert_eq!(looked(t), (vec![], Some(300_000)));
     // Five hours in which nothing reaches it. (An App's other events, and what it refused itself, are not asked for.)
-    for n in 1..=350 { hook.sent(t + n * 50_000, &format!("g-{n}"), [502, 504, 530, 404, 403, 503, 429, 408, 0][n as usize % 9], false) }
+    for n in 1..=350 { hook.sent(t + n * 50_000, &format!("g-{n}"), [502, 504, 530, 404, 403, 503, 429, 408][n as usize % 8], false) }
     hook.sent(t + 351 * 50_000, "i-1", 502, false);
     hook.sent(t + 352 * 50_000, "g-refused", 401, false);
     let back = t + 5 * 3_600_000;
@@ -7324,7 +7324,9 @@ fn every_event_of_an_outage_is_asked_for_again_however_long_it_was() {
     // got in: kept for as long as GitHub has the event, and a day.
     assert_eq!(store.0.borrow()["redelivered:g-1"].split(' ').collect::<Vec<_>>(), [&back.to_string(), "3862945000000000003", "0"]);
     assert_eq!(store.3.borrow().get("redelivered:g-1"), Some(&(back + 4 * 86_400_000)));
-    assert_eq!(clouds.0.calls.borrow().iter().filter(|c| c.1.contains("/app/hook/deliveries?")).count(), 1 + (4 + 1) + (4 + 1) + 1);
+    // (What a look costs: a page for each hundred that failed since the oldest still to be asked for, and where there are
+    // any, one to see whether others came.)
+    assert_eq!(clouds.0.calls.borrow().iter().filter(|c| c.1.contains("/app/hook/deliveries?")).count(), 1 + (4 + 1) + (1 + 1) + (1 + 1));
 }
 
 /// One that fails again is not given up, and not asked for all the time: while GitHub gets nothing through, the newest
@@ -7401,8 +7403,9 @@ fn missed_events_are_asked_for_at_a_github_of_ones_own_and_for_an_app_whose_key_
     let hook = Hook::new(&clock);
     hook.sifts.set(false);
     let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        let answer = hook.answer(r)?;
         assert!(r.url.starts_with("https://github.acme.example/api/v3/") && r.header("authorization").is_none() && r.header("x-superci-app") == Some("99"), "{} {:?}", r.url, r.headers);
-        hook.answer(r)
+        Some(answer)
     });
     let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
     let mut config = Config::new(PLANE_ID.into());
@@ -17844,7 +17847,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         an_event_sent_again_asks_github_whether_its_job_still_waits_and_one_sent_once_does_not,
         ends_github_did_not_tell_are_asked_for_twenty_at_a_time_by_turns_for_half_an_hour,
         a_machine_that_is_no_longer_idle_when_the_sweep_comes_to_it_is_left_alone,
-        an_event_asked_for_again_is_remembered_for_a_day,
+        an_event_asked_for_again_is_remembered_for_longer_than_github_has_it,
         every_event_of_an_outage_is_asked_for_again_however_long_it_was,
         an_event_that_fails_again_is_asked_for_again_once_github_gets_through,
         an_event_github_does_not_send_again_just_now_is_asked_for_at_the_next_look,

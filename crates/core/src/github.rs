@@ -128,6 +128,15 @@ fn gh_said(path: &str, r: &crate::io::Response) -> Result<serde_json::Value> {
 
 /// GitHub asked, and its answer whole; a refusal is an error.
 async fn gh_sent(http: &dyn Http, api: &str, method: &str, path: &str, token: &str, body: Option<serde_json::Value>) -> Result<crate::io::Response> {
+    let r = gh_answer(http, api, method, path, token, body).await?;
+    if r.status >= 300 { return Err(gh_refused(method, path, &r)) }
+    Ok(r)
+}
+
+fn gh_refused(method: &str, path: &str, r: &crate::io::Response) -> String { format!("GitHub {method} {path}: {} {}", r.status, r.body_text().chars().take(300).collect::<String>()) }
+
+/// GitHub asked, and its answer as it is, a refusal too.
+async fn gh_answer(http: &dyn Http, api: &str, method: &str, path: &str, token: &str, body: Option<serde_json::Value>) -> Result<crate::io::Response> {
     let mut req = Request::new(method, &format!("{api}{path}"))
         .with_header("accept", "application/vnd.github+json")
         .with_header("user-agent", "superci-plane")
@@ -135,16 +144,25 @@ async fn gh_sent(http: &dyn Http, api: &str, method: &str, path: &str, token: &s
     // (None: the App's own call, its key kept by the runtime, see `App::pem`.)
     if !token.is_empty() { req = req.with_header("authorization", &format!("Bearer {token}")); }
     if let Some(b) = body { req = req.with_header("content-type", "application/json").with_body(b.to_string()); }
-    let r = http.send(req).await?;
-    if r.status >= 300 { return Err(format!("GitHub {method} {path}: {} {}", r.status, r.body_text().chars().take(300).collect::<String>())); }
-    Ok(r)
+    http.send(req).await
 }
 
 /// A call made with the App's own key (a JWT of it, good for minutes).
 async fn as_app(http: &dyn Http, app: &App, method: &str, path: &str, now_ms: u64, body: Option<serde_json::Value>) -> Result<serde_json::Value> {
-    if !app.pem.is_empty() { return gh(http, &app.api(), method, path, &app_jwt(app, now_ms)?, body).await }
+    let r = with_app_token(http, app, &app_token(app, now_ms)?, method, path, body).await?;
+    if r.status >= 300 { return Err(gh_refused(method, path, &r)) }
+    gh_said(path, &r)
+}
+
+/// What the App's own calls say that they are its: a JWT of its key, good for minutes (signing one is slow: many calls one
+/// after the other share it); nothing where the runtime keeps the key.
+pub fn app_token(app: &App, now_ms: u64) -> Result<String> { if app.pem.is_empty() { Ok(String::new()) } else { app_jwt(app, now_ms) } }
+
+/// A call of the App's with that, and GitHub's answer as it is.
+async fn with_app_token(http: &dyn Http, app: &App, token: &str, method: &str, path: &str, body: Option<serde_json::Value>) -> Result<crate::io::Response> {
+    if !token.is_empty() { return gh_answer(http, &app.api(), method, path, token, body).await }
     // (Unsigned, it says which App it is: a control plane may have several at the same GitHub.)
-    gh(&Named(http, app.id), &app.api(), method, path, "", body).await
+    gh_answer(&Named(http, app.id), &app.api(), method, path, "", body).await
 }
 
 /// Requests of an App whose key the runtime keeps, each with the App's id for whoever signs it.
@@ -341,32 +359,49 @@ pub async fn jit_config(http: &dyn Http, api: &str, token: &str, owner: &Owner, 
     Ok((r["encoded_jit_config"].as_str().ok_or("no runner config")?.to_string(), r["runner"]["id"].as_u64().unwrap_or_default()))
 }
 
-/// How many pages of deliveries are read at most, and how new a whole page is for the one before it to be read too: a
-/// sweep comes each minute while jobs run, and many jobs at once are more than a page of events between two sweeps.
-const DELIVERY_PAGES: usize = 5;
-const DELIVERIES_BUSY_MS: u64 = 120_000;
+/// How many pages of deliveries one look reads at most: the newest five thousand.
+const DELIVERY_PAGES: usize = 50;
 
-/// Whether what a host answered for a control plane says that it never had the event: nothing, or an error of its own
-/// (5xx); 408, as Modal answers while its containers get no requests; 429, as AWS does past the account's functions at
-/// once. (A control plane answers none of these to an event itself.)
-fn not_let_in(status: u64) -> bool { matches!(status, 0 | 408 | 429 | 500..) }
+/// An event GitHub could not hand to the control plane, as its last delivery was: that one's id (it is asked for again
+/// by it), the event's own (each delivery of it has the same), and when that was.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Undelivered { pub id: u64, pub guid: String, pub at_ms: u64 }
 
-/// Webhook deliveries that failed recently (the runtime was restarting, timed out, or was not let to by its host) and
-/// were not sent again: their ids, for redelivery, the oldest first (a job's events in the order they were).
-pub async fn failed_deliveries(http: &dyn Http, app: &App, since_ms: u64, now_ms: u64) -> Result<Vec<(u64, String)>> {
-    let (mut all, mut cursor) = (vec![], String::new());
+/// Whether what GitHub got for an answer says that the control plane never had the event. GitHub writes 502 where nothing
+/// answers at the address, 504 where no answer comes in ten seconds; a host answers with its own errors (5xx, 408 as
+/// Modal while its containers get no requests, 429 as AWS past the account's functions at once), a proxy with 404 while
+/// nothing is behind it, a firewall with 403. A control plane refuses an event itself with 400 or 401, and no other.
+fn not_let_in(status: u64) -> bool { matches!(status, 0 | 402..) }
+
+/// The events of jobs GitHub could not hand to the control plane since a time (it restarted, its host let nothing in,
+/// its address led nowhere), each as its last delivery was, the oldest first; and, where there are any, when GitHub last
+/// handed it one. GitHub keeps deliveries three days. It is asked for the failed ones alone: a look that finds none costs
+/// one call, however many events came. A GitHub Enterprise Server that cannot be asked so says 422, and is asked for all.
+pub async fn undelivered(http: &dyn Http, app: &App, token: &str, since_ms: u64) -> Result<(Vec<Undelivered>, Option<u64>)> {
     let at = |d: &serde_json::Value| d["delivered_at"].as_str().and_then(crate::aws::parse_iso_ms).unwrap_or(0);
+    let handed = |page: &[serde_json::Value]| page.iter().find(|d| matches!(d["status_code"].as_u64(), Some(200..=299))).map(at);
+    let (mut all, mut cursor, mut only) = (vec![], String::new(), "&status=failure");
     for _ in 0..DELIVERY_PAGES {
-        let path = format!("/app/hook/deliveries?per_page=100{cursor}");
-        let r = gh_sent(http, &app.api(), "GET", &path, &app_jwt(app, now_ms)?, None).await?;
+        let path = format!("/app/hook/deliveries?per_page=100{only}{cursor}");
+        let r = with_app_token(http, app, token, "GET", &path, None).await?;
+        if r.status == 422 && !only.is_empty() { only = ""; continue }
+        if r.status >= 300 { return Err(gh_refused("GET", &path, &r)) }
         let page = gh_said(&path, &r)?.as_array().cloned().unwrap_or_default();
-        let busy = page.last().is_some_and(|d| at(d) + DELIVERIES_BUSY_MS >= now_ms);
+        let older = page.last().is_none_or(|d| at(d) < since_ms);
         all.extend(page);
-        match next_cursor(r.header("link")).filter(|_| busy) { Some(next) => cursor = format!("&cursor={next}"), None => break }
+        match next_cursor(r.header("link")).filter(|_| !older) { Some(next) => cursor = format!("&cursor={next}"), None => break }
     }
-    let again: std::collections::HashSet<&str> = all.iter().filter(|d| d["redelivery"] == true).filter_map(|d| d["guid"].as_str()).collect();
-    Ok(all.iter().rev().filter(|d| d["event"] == "workflow_job" && not_let_in(d["status_code"].as_u64().unwrap_or(0)) && d["redelivery"] != true && at(d) >= since_ms)
-        .filter_map(|d| Some((d["id"].as_u64()?, d["guid"].as_str().filter(|g| !again.contains(g))?.to_string()))).collect())
+    // (The newest first, so the first of an event here is its last delivery.)
+    let mut seen = std::collections::HashSet::new();
+    let mut failed: Vec<Undelivered> = all.iter().filter(|d| d["event"] == "workflow_job" && at(d) >= since_ms).filter(|d| seen.insert(d["guid"].as_str()))
+        .filter(|d| not_let_in(d["status_code"].as_u64().unwrap_or(0))).filter_map(|d| Some(Undelivered { id: d["id"].as_u64()?, guid: d["guid"].as_str()?.into(), at_ms: at(d) })).collect();
+    failed.reverse();
+    if failed.is_empty() || only.is_empty() { return Ok((failed, handed(&all))) }
+    // (GitHub lists a redirect among those that went well, and follows none.)
+    let path = "/app/hook/deliveries?per_page=10&status=success";
+    let r = with_app_token(http, app, token, "GET", path, None).await?;
+    if r.status >= 300 { return Err(gh_refused("GET", path, &r)) }
+    Ok((failed, handed(gh_said(path, &r)?.as_array().map(Vec::as_slice).unwrap_or_default())))
 }
 
 /// The next page's cursor, from an answer's `Link` header (docs.github.com/rest/apps/webhooks#list-deliveries-for-an-app-webhook).
@@ -423,8 +458,14 @@ pub async fn delete_installation(http: &dyn Http, app: &App, installation_id: u6
     as_app(http, app, "DELETE", &format!("/app/installations/{installation_id}"), now_ms, None).await.map(|_| ())
 }
 
-pub async fn redeliver(http: &dyn Http, app: &App, delivery_id: u64, now_ms: u64) -> Result<()> {
-    as_app(http, app, "POST", &format!("/app/hook/deliveries/{delivery_id}/attempts"), now_ms, None).await.map(|_| ())
+/// Asks GitHub to hand over an event once more. An error: it did not take that just now (no answer, an error of its own,
+/// too many requests, which it also says with 403). One it no longer has (404), or will not send, is none: asked again,
+/// it would say the same.
+pub async fn redeliver(http: &dyn Http, app: &App, token: &str, delivery_id: u64) -> Result<()> {
+    let path = format!("/app/hook/deliveries/{delivery_id}/attempts");
+    let r = with_app_token(http, app, token, "POST", &path, None).await?;
+    if matches!(r.status, 403 | 408 | 429 | 500..) { return Err(gh_refused("POST", &path, &r)) }
+    Ok(())
 }
 
 /// A workflow run's status at GitHub ("queued", "in_progress", "completed"), its conclusion once completed
@@ -751,35 +792,37 @@ mod tests {
         assert!(run(installations(&Answers(|_| Ok(crate::io::Response::new(200, "application/json", "not json"))), &real, 1_790_000_000_000)).unwrap_err().starts_with("GitHub /app/installations: "));
         assert_eq!(run(installation_token(&Answers(|_| answer(201, serde_json::json!({}))), &real, 42, 1_790_000_000_000)).unwrap_err(), "installation token missing");
         // Deliveries without their ids are passed over.
-        let failed = run(failed_deliveries(&Answers(|_| answer(200, serde_json::json!([{ "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" }, { "id": 5, "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" },
-            { "id": 6, "guid": "g-6", "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" }]))), &real, 0, 1_790_000_000_000)).unwrap();
-        assert_eq!(failed, [(6, "g-6".to_string())]);
-        assert!(run(failed_deliveries(&Answers(|_| answer(200, serde_json::json!([]))), &app("not a key".into()), 0, 1_790_000_000_000)).is_err());
-        assert!(run(failed_deliveries(&Answers(|_| answer(502, serde_json::json!({ "message": "Server Error" }))), &real, 0, 1_790_000_000_000)).unwrap_err().contains("502"));
-        assert!(run(failed_deliveries(&Answers(|_| Ok(crate::io::Response::new(200, "application/json", "not json"))), &real, 0, 1_790_000_000_000)).unwrap_err().starts_with("GitHub /app/hook/deliveries?per_page=100: "));
+        let failed = |http: &dyn Http, since: u64| run(undelivered(http, &real, "jwt", since));
+        let of = |id: u64| Undelivered { id, guid: format!("g-{id}"), at_ms: 1_789_948_800_000 };
+        assert_eq!(failed(&Answers(|r| answer(200, if r.url.ends_with("=success") { serde_json::json!([{ "status_code": 302, "delivered_at": "2026-09-21T00:00:02Z" }, { "status_code": 202, "delivered_at": "2026-09-21T00:00:01Z" }]) } else {
+            serde_json::json!([{ "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" }, { "id": 5, "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" },
+                { "id": 6, "guid": "g-6", "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" }]) })), 0).unwrap(), (vec![of(6)], Some(1_789_948_801_000)));
+        assert!(app_token(&app("not a key".into()), 1_790_000_000_000).is_err() && app_token(&app(String::new()), 1_790_000_000_000) == Ok(String::new()));
+        assert!(failed(&Answers(|_| answer(502, serde_json::json!({ "message": "Server Error" }))), 0).unwrap_err().contains("502"));
+        assert!(failed(&Answers(|_| Ok(crate::io::Response::new(200, "application/json", "not json"))), 0).unwrap_err().starts_with("GitHub /app/hook/deliveries?per_page=100&status=failure: "));
+        // Whether others came, not said: not known, as where GitHub answers nothing at all.
+        for amiss in [Answers(|r| if r.url.ends_with("=success") { answer(500, serde_json::json!({})) } else { answer(200, serde_json::json!([{ "id": 6, "guid": "g-6", "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" }])) }),
+            Answers(|r| if r.url.ends_with("=success") { Ok(crate::io::Response::new(200, "application/json", "not json")) } else { answer(200, serde_json::json!([{ "id": 6, "guid": "g-6", "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" }])) })] {
+            assert!(failed(&amiss, 0).unwrap_err().contains("per_page=10&status=success"));
+        }
         // An answer with nothing in it is nothing, whichever way GitHub says that it did what was asked.
         for (status, body) in [(204, ""), (202, ""), (204, "\n")] {
             assert_eq!(gh_said("/x", &crate::io::Response::new(status, "application/json", body)), Ok(serde_json::Value::Null), "{status}");
         }
-        // Many events at once: page after page while each is of the last two minutes, five at most; the oldest first.
-        // What the control plane's host did not let in is asked for (nothing, 408, 429, its own errors), what it refused
-        // itself is not, nor what was sent again already.
-        let busy = Answers(|r| {
+        // Many events at once: page after page until one is from before the time asked about, fifty at most; the oldest
+        // first, each event once, as its last delivery was. What the control plane refused itself is not among them.
+        let many = Answers(|r| {
+            if r.url.ends_with("=success") { return answer(200, serde_json::json!([])) }
             let n: u64 = r.url.split("cursor=v1_").nth(1).map_or(0, |c| c.parse().unwrap());
-            let d = |id: u64, status: u64, again: bool, at: &str| serde_json::json!({ "id": id, "guid": format!("g-{}", id % 100), "event": "workflow_job", "status_code": status, "redelivery": again, "delivered_at": at });
-            // (Asked at 14:15:20: a page whose last is two minutes old to the second, then one a second older.)
-            let (first, last) = ("2026-09-21T14:14:00Z", if r.url.starts_with("https://busy.") { "2026-09-21T14:13:20Z" } else { "2026-09-21T14:13:19Z" });
-            let mut said = answer(200, serde_json::json!([d(n * 100 + 7, 408, false, first), d(n * 100 + 6, 202, false, first), d(n * 100 + 5, 400, false, first), d(900 + n, 502, true, first), d(n * 100 + n, 429, false, last)]))?;
-            said.headers.push(("link".into(), format!("<https://api.github.com/x?per_page=100&cursor=v1_9&x=1>; rel=\"prev\", <https://api.github.com/x?per_page=100&cursor=v1_{}>; rel=\"next\"", n + 1)));
+            let d = |id: u64, guid: u64, status: u64, at_s: u64| serde_json::json!({ "id": id, "guid": format!("g-{guid}"), "event": "workflow_job", "status_code": status, "delivered_at": crate::aws::amz_iso((1_790_000_000 - at_s) * 1000) });
+            let mut said = answer(200, serde_json::json!([d(n * 10 + 1, n * 10 + 1, 408, n * 60), d(n * 10 + 2, n * 10 + 2, 401, n * 60), d(n * 10 + 3, n * 10 + 3, 400, n * 60), d(n * 10 + 4, 1, 502, n * 60 + 59)]))?;
+            said.headers.push(("link".into(), format!("<https://api.github.com/x?per_page=100&status=failure&cursor=v1_9&x=1>; rel=\"prev\", <https://api.github.com/x?per_page=100&status=failure&cursor=v1_{}>; rel=\"next\"", n + 1)));
             Ok(said)
         });
-        let now = 1_790_000_120_000;
-        assert_eq!(crate::aws::parse_iso_ms("2026-09-21T14:15:20Z"), Some(now));
-        let of = |host: &str, since: u64| run(failed_deliveries(&busy, &App { host: Some(host.into()), ..real.clone() }, since, now)).unwrap().into_iter().map(|(id, _)| id).collect::<Vec<_>>();
-        assert_eq!(of("quiet.example.com", 0), [7]);
-        assert_eq!(of("busy.example.com", 0), [407, 307, 207, 107, 7]);
-        assert_eq!((of("quiet.example.com", now - 80_000), of("quiet.example.com", now - 79_999)), (vec![7], vec![]));
-        assert_eq!([0, 200, 202, 400, 407, 408, 409, 428, 429, 430, 499, 500, 503].map(not_let_in), [true, false, false, false, false, true, false, false, true, false, false, true, true]);
+        let ids = |since_s: u64| failed(&many, (1_790_000_000 - since_s) * 1000).unwrap().0.into_iter().map(|u| u.id).collect::<Vec<_>>();
+        assert_eq!((ids(58), ids(59), ids(119)), (vec![1], vec![1], vec![11, 1]));
+        assert_eq!(ids(1_000_000), (0..50).rev().map(|n| n * 10 + 1).collect::<Vec<_>>());
+        assert_eq!([0, 200, 202, 302, 400, 401, 402, 403, 404, 408, 429, 500, 502, 504, 530].map(not_let_in), [true, false, false, false, false, false, true, true, true, true, true, true, true, true, true]);
         assert_eq!([None, Some("<https://a/x?cursor=v1_1>; rel=\"prev\""), Some("<https://a/x?page=2>; rel=\"next\""), Some("<https://a/x?cursor=v1_2>; rel=\"next\"")].map(next_cursor), [None, None, None, Some("v1_2")]);
         // What GitHub says of its deliveries, one and all; the App's webhook moved, an installation removed, a
         // delivery sent again.
@@ -789,7 +832,7 @@ mod tests {
         let fine = Answers(|_| answer(200, serde_json::json!({})));
         run(set_webhook_url(&fine, &real, "https://p/webhook", 1_790_000_000_000)).unwrap();
         run(delete_installation(&fine, &real, 42, 1_790_000_000_000)).unwrap();
-        run(redeliver(&fine, &real, 6, 1_790_000_000_000)).unwrap();
+        run(redeliver(&fine, &real, "jwt", 6)).unwrap();
         // A job's log: not reached, none yet, refused, or moved without saying where.
         let gone = |r: fn(&Request) -> Result<crate::io::Response>| run(job_log(&Answers(r), API, "t", "acme/app", 7));
         assert!(gone(|_| Err("connection reset".into())).is_err());
