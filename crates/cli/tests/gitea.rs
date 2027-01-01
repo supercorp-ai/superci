@@ -372,6 +372,67 @@ fn a_gitea_is_connected_switched_on_and_disconnected_from_the_command_line() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// In the browser: connected under Repositories with a token made there, a repository turned on and off on its page, a new
+/// token given, and disconnected.
+#[test]
+fn a_gitea_is_connected_and_a_repository_switched_on_and_off_in_the_browser() {
+    let Some(mut b) = superci_testkit::Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    let home = common::signed_in(&served);
+    let (_child, link) = common::dashboard(&home);
+    let shows = |words: &str| format!("document.querySelector('main') && document.querySelector('main').innerText.includes({})", json!(words));
+    let until = |what: &str, holds: &dyn Fn() -> bool| { let end = std::time::Instant::now() + std::time::Duration::from_secs(15); while !holds() { assert!(std::time::Instant::now() < end, "{what}"); std::thread::sleep(std::time::Duration::from_millis(200)) } };
+    let secret = || served.aws.settings(PLANE).into_iter().find(|(k, _)| k == "GITEA").and_then(|(_, v)| serde_json::from_str::<Value>(&v).ok()).and_then(|g| g["hook_secret"].as_str().map(str::to_string));
+    b.goto(&format!("{link}&p=repos&open=gt-add"));
+    b.wait("document.getElementById('gt-add') && document.getElementById('gt-add').open");
+    // The link to where tokens are made follows the address typed, and is there for an address alone.
+    assert_eq!(b.eval("document.querySelector('#gt-add [data-make]').parentNode.hidden"), true);
+    b.fill("#gt-add input[name=url]", "https://gitea.com/");
+    b.wait("document.querySelector('#gt-add [data-make]').href === 'https://gitea.com/user/settings/applications' && !document.querySelector('#gt-add [data-make]').parentNode.hidden");
+    b.fill("#gt-add input[name=token]", gitea::TOKEN);
+    b.eval("document.querySelector('#gt-add form').requestSubmit()");
+    // Its page: each repository off until turned on.
+    b.wait(&shows("acme/app"));
+    b.wait(&shows("No events from Gitea yet"));
+    let press = |b: &mut superci_testkit::Browser, words: &str| {
+        b.wait(&format!(r#"[...document.querySelectorAll('main form[action="/gitea/repo"] button')].some(x => x.textContent === {0}) && !document.body.classList.contains('busy')"#, json!(words)));
+        b.eval(&format!(r#"[...document.querySelectorAll('main form[action="/gitea/repo"] button')].find(x => x.textContent === {0}).click()"#, json!(words)));
+    };
+    press(&mut b, "Turn on");
+    until("the repository on", &|| served.gitea.hooks().len() == 1);
+    b.wait(&shows("Its jobs with your label run here"));
+    // An event come since: said on its page.
+    let (_, event) = served.gitea.queue("tests", &["superci"], served.now_ms());
+    assert_eq!(served.gitea_webhook(event), 200);
+    until("its last event", &|| common::words(&common::part(&link, "/?p=gitea&g=").1).contains("1 on · Last event from Gitea"));
+    press(&mut b, "Turn off");
+    until("the repository off", &|| served.gitea.hooks().is_empty());
+    // A new token, given on its page: the same connection, its webhooks' secret a new one.
+    let before = secret().unwrap();
+    b.wait("!document.body.classList.contains('busy') && document.getElementById('gt-token')");
+    b.eval("document.getElementById('gt-token').showModal()");
+    b.fill("#gt-token input[name=token]", gitea::TOKEN);
+    b.eval("document.querySelector('#gt-token form').requestSubmit()");
+    until("the new token kept", &|| secret().is_some_and(|s| s != before));
+    // Among the code hosts, with the way to its page; another can be added.
+    let hosts = common::part(&link, "/?p=repos&manage=1").1;
+    assert!(hosts.contains(r#"href="/?p=gitea&amp;g=""#) && common::words(&hosts).contains("gitea.com · jobs from the repositories you turn on") && hosts.contains("<strong>Another Gitea</strong>"), "{}", common::words(&hosts));
+    // Gitea not answering, and one that is not connected: said.
+    let page = || common::words(&common::part(&link, "/?p=gitea&g=").1);
+    served.gitea.fail("GET", "/hooks", 500);
+    assert!(page().contains("Gitea did not say whether its jobs come here"), "{}", page());
+    served.gitea.fail("GET", "/user/repos", 500);
+    assert!(page().contains("Gitea did not answer"), "{}", page());
+    served.gitea.fail_none();
+    b.goto(&format!("{link}&p=gitea&g=other"));
+    b.wait(&shows("Gitea is not connected"));
+    b.goto(&format!("{link}&p=gitea"));
+    b.wait("document.querySelector('main form[action=\"/gitea/disconnect\"] button')");
+    b.eval("document.querySelector('main form[action=\"/gitea/disconnect\"] button').click()");
+    until("disconnected", &|| secret().is_none());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// Gitea the one code host there is: a computer, each page that says what is left to do and the commands know that jobs
 /// come, and nothing asks for GitHub.
 #[test]

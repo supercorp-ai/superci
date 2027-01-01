@@ -3842,12 +3842,13 @@ impl Dashboard {
                 if have.iter().any(|(id, _)| *id == g.id) { cloudflare::plane_post(plane.url(), &self.status_key, "/gitea/repos", &serde_json::json!({ "refresh": true, "gitea": g.id }))?; }
                 eprintln!("Gitea connected as {me}");
                 self.views = None;
-                Ok(Response::redirect("/?p=repos"))
+                // (Its repositories are next.)
+                Ok(Response::redirect(&format!("/?p=gitea&g={}", g.id)))
             }
             ("POST", "/gitea/repo") => {
                 let plane = self.plane()?;
                 cloudflare::plane_post(plane.url(), &self.status_key, "/gitea/repos", &serde_json::json!({ "gitea": field("gitea"), "repo": field("repo"), "enabled": field("enabled") == "true" }))?;
-                Ok(Response::redirect("/?p=repos"))
+                Ok(Response::redirect(&format!("/?p=gitea&g={}", safe_id(&field("gitea")))))
             }
             // Its repositories stop sending jobs here (their webhooks go), then its token is forgotten.
             ("POST", "/gitea/disconnect") => {
@@ -5726,6 +5727,7 @@ mark();load()})();</script>"#;
             "share" if place::here().workspaces() => (share_view::page(current), false),
             "repos" => (self.repos_page(current), false),
             "gitlab" => (self.gitlab_page(current), false),
+            "gitea" => (gitea_view::page(current, &self.gitlab_shown, &self.status_key), false),
             _ => self.overview_page(current),
         };
         let updating = lock(&self.updating);
@@ -5757,7 +5759,7 @@ mark();load()})();</script>"#;
 
     fn sidebar_with(section: &str, search: &str) -> String {
         use superci_core::icons::icon;
-        let current = match section { "plane" | "move" => "planes", "queue" => "routing", "provider" => "providers", "gitlab" => "repos", "share" | "label" => "settings", "jobs" | "job" | "run" => "runs", s => s };
+        let current = match section { "plane" | "move" => "planes", "queue" => "routing", "provider" => "providers", "gitlab" | "gitea" => "repos", "share" | "label" => "settings", "jobs" | "job" | "run" => "runs", s => s };
         // (Named also as a label: in the narrow rail only the mark shows, its name on hover.)
         // (A dot beside it while something there needs somebody: the page's live part says where, see `marks`.)
         let link = |id: &str, label: &str, glyph: &str, after: &str| format!(r#"<a href="/?p={id}" aria-current="{}" aria-label="{label}">{}<span>{label}</span>{after}<i class="nav-dot" hidden></i></a>"#, current == id, icon(glyph, current == id));
@@ -5986,8 +5988,9 @@ mark();load()})();</script>"#;
         // What is there is on the way a job takes, lit as far as it is joined up; under it, what is next, with one button
         // to the page where it is done.
         let gh_done = v.github && v.installed;
-        let connected: Vec<String> = [v.app_owner().filter(|_| gh_done).map(|o| format!("GitHub · {o}")), v.gitlab_url().map(|u| format!("GitLab · {}", u.trim_start_matches("https://")))].into_iter().flatten().collect();
-        let from = gh_done || v.gitlab;
+        let connected: Vec<String> = [v.app_owner().filter(|_| gh_done).map(|o| format!("GitHub · {o}")), v.gitlab_url().map(|u| format!("GitLab · {}", u.trim_start_matches("https://")))].into_iter().flatten()
+            .chain(v.giteas().into_iter().flatten().map(|(_, u)| format!("Gitea · {}", u.trim_start_matches("https://")))).collect();
+        let from = v.has_code_host();
         let runners: Vec<(String, String)> = v.order().iter().filter(|p| !p.off).map(|p| { let (key, name, _) = pool_text(v, p); (key, name) }).collect();
         let now = if !from {
             format!("<h3>Connect GitHub or GitLab</h3>{}", if self.github_on_its_way(now_ms()) {
@@ -5997,13 +6000,14 @@ mark();load()})();</script>"#;
                 // The App exists and is installed nowhere yet: that is done on GitHub, from Repositories.
                 r#"<p>Your GitHub App is made; it still has to be installed where your runners should take jobs.</p><div class="do"><a class="button primary" href="/?p=repos">Finish on Repositories</a></div>"#.to_string()
             } else {
-                r#"<p>Where your jobs come from; one is enough, both work.</p><div class="do"><a class="button primary" href="/?p=repos&open=gh-add">Connect GitHub</a><a class="button secondary" href="/?p=repos&open=gl-add">Connect GitLab</a></div>"#.to_string()
+                format!(r#"<p>Where your jobs come from; one is enough, and several work.</p><div class="do"><a class="button primary" href="/?p=repos&open=gh-add">Connect GitHub</a><a class="button secondary" href="/?p=repos&open=gl-add">Connect GitLab</a>{}</div>"#,
+                    if v.giteas().is_some() { r#"<a class="button secondary" href="/?p=repos&open=gt-add">Connect Gitea</a>"# } else { "" })
             })
         } else if !v.runners {
             format!(r#"<h3>Add runners</h3><p>Where jobs run. Add one or more providers; the control plane picks per job.</p>{}<div class="do"><a class="button primary" href="/?p=providers">Add runners</a></div>"#, runner_kinds())
         } else { format!("<h3>Run your first job</h3>{}", first_job(v, default_arm_only(v, &self.status_key))) };
         let now = format!("{now}{}", if gh_done { place::here().after_github() } else { String::new() });
-        let card = SetUp { done: 1 + usize::from(from) + usize::from(v.runners), repos: from.then(|| (if gh_done { "github" } else { "gitlab" }.to_string(), connected.join(", "))), plane: Some(v.plane.place()),
+        let card = SetUp { done: 1 + usize::from(from) + usize::from(v.runners), repos: from.then(|| (if gh_done { "github" } else if v.gitlab { "gitlab" } else { "gitea" }.to_string(), connected.join(", "))), plane: Some(v.plane.place()),
             runners: v.runners.then(|| (runners.first().map(|r| r.0.clone()).unwrap_or_default(), runners.into_iter().map(|r| r.1).collect::<Vec<_>>().join(", "))), now }.card();
         (card, v.github && !v.installed)
     }
@@ -6580,11 +6584,14 @@ impl Dashboard {
         // GitHub: an App of the organization's own, made in a dialog; or what this place connects with one button.
         let (github_is, github_button) = (place::here().github_is(), place::here().github_button());
         // Nothing connected yet: the code hosts to pick from, each opening its dialog.
-        if !v.github && !on_its_way && gls.is_empty() {
+        let gts = v.giteas().unwrap_or_default();
+        if !v.github && !on_its_way && gls.is_empty() && gts.is_empty() {
             let row = |key: &str, title: &str, what: &str, end: &str| format!(r#"<div class="pick act">{}<span><strong>{}</strong><small>{}</small></span><span class="pick-end">{end}</span></div>"#, logo(key, 36), esc(title), esc(what));
-            let sources = format!(r#"<section class="card"><div class="card-head"><h2>Where jobs come from</h2></div><p class="note">Your code hosts send their jobs to your control plane; the ones that ask for your label run on your runners (<a href="/?p=workflows">in your workflows</a>).</p><div class="picks">{}{}<span id="gitlab"></span>{}{}{}</div></section>"#,
+            let sources = format!(r#"<section class="card"><div class="card-head"><h2>Where jobs come from</h2></div><p class="note">Your code hosts send their jobs to your control plane; the ones that ask for your label run on your runners (<a href="/?p=workflows">in your workflows</a>).</p><div class="picks">{}{}<span id="gitlab"></span>{}{}{}{}</div></section>"#,
                 row("github", "GitHub", github_is, &github_button.clone().unwrap_or_else(|| opens("gh-add", "Connect"))), if github_button.is_none() { github_dialog(false, &v.plane.place()) } else { String::new() },
-                row("gitlab", "GitLab", "gitlab.com or your own GitLab: jobs from the projects you turn on", &opens("gl-add", "Connect")), gitlab_dialog(false), more_rows("More code hosts", &soon(|c| c.code_host)));
+                row("gitlab", "GitLab", "gitlab.com or your own GitLab: jobs from the projects you turn on", &opens("gl-add", "Connect")), gitlab_dialog(false),
+                // (A control plane from before there could be one offers none.)
+                if v.giteas().is_some() { format!("{}{}", row("gitea", "Gitea", gitea_view::IS, &opens("gt-add", "Connect")), gitea_view::dialog(false)) } else { String::new() }, more_rows("More code hosts", &soon(|c| c.code_host)));
             return format!(r#"{bar}{note}<div class="cards">{sources}</div>"#)
         }
         // Connected: a card for each App and each GitLab, as Providers shows its accounts; one button to connect another.
@@ -6639,6 +6646,7 @@ impl Dashboard {
             };
             card("gitlab", &title, &what, &format!("{state}{chev}"), "", Some(format!("/?p=gitlab&g={id}")), if n == 0 { r#" id="gitlab""# } else { "" })
         }).collect::<String>();
+        let gitea = gts.iter().map(|(id, url)| card("gitea", &gitea_view::title(url, gts.len() > 1), &gitea_view::what(url), &format!("{}{chev}", pill("good", "Connected")), "", Some(format!("/?p=gitea&g={id}")), "")).collect::<String>();
         // Connect another: GitHub (the first, or another organization's App) or GitLab (the first, or another), in one dialog.
         let gh_old = v.github && view::older(v.version.as_deref(), "0.9.31");
         let gl_old = !gls.is_empty() && view::older(v.version.as_deref(), "0.9.37");
@@ -6657,14 +6665,18 @@ impl Dashboard {
             if gls.is_empty() { pick("gitlab", "GitLab", "gitlab.com or your own GitLab: jobs from the projects you turn on", Some("gl-add")) }
             else if gl_old { pick("gitlab", "Another GitLab", "Update the control plane first: several GitLabs need 0.9.37 or newer", None) }
             else { pick("gitlab", "Another GitLab", "Another server, or another account's token: its jobs run on the same runners", Some("gl-add")) },
+            if v.giteas().is_none() { pick("gitea", "Gitea", "Update the control plane first: this one is from before Gitea could be connected", None) }
+            else if gts.is_empty() { pick("gitea", "Gitea", gitea_view::IS, Some("gt-add")) }
+            else { pick("gitea", "Another Gitea", "Another server: its jobs run on the same runners", Some("gt-add")) },
         ].concat();
         let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
-        let dialog = format!(r#"<dialog class="dlg" id="connect-host" style="width:min(620px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Connect a code host</strong><small>Its jobs that ask for your label run on your runners</small></span>{close}</div><div class="picks">{picks}{}</div></div></dialog>{}{}"#,
-            more_rows("More code hosts", &soon(|c| c.code_host)), if gh_old || github_button.is_some() { String::new() } else { github_dialog(v.github, &v.plane.place()) }, if gl_old { String::new() } else { gitlab_dialog(!gls.is_empty()) });
+        let dialog = format!(r#"<dialog class="dlg" id="connect-host" style="width:min(620px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Connect a code host</strong><small>Its jobs that ask for your label run on your runners</small></span>{close}</div><div class="picks">{picks}{}</div></div></dialog>{}{}{}"#,
+            more_rows("More code hosts", &soon(|c| c.code_host)), if gh_old || github_button.is_some() { String::new() } else { github_dialog(v.github, &v.plane.place()) }, if gl_old { String::new() } else { gitlab_dialog(!gls.is_empty()) }, if v.giteas().is_none() { String::new() } else { gitea_view::dialog(!gts.is_empty()) });
         if !*lock(repos_manage()) { return format!("{note}{}{dialog}", repos_overview(v)) }
-        format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=repos">{}Repositories</a></div><div class="bar"><h1 class="page-title">Code hosts</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-host').showModal()">{ICON_PLUS} Connect a code host</button></span></div>{note}<div class="set-page hosts">{}{}{}</div>{dialog}"#, superci_core::icons::icon("ArrowLeft", false),
+        format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=repos">{}Repositories</a></div><div class="bar"><h1 class="page-title">Code hosts</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-host').showModal()">{ICON_PLUS} Connect a code host</button></span></div>{note}<div class="set-page hosts">{}{}{}{}</div>{dialog}"#, superci_core::icons::icon("ArrowLeft", false),
             if github.is_empty() { String::new() } else { format!(r#"<h2 class="list-title set-h top">GitHub App</h2><div class="set-rows">{github}</div>"#) },
-            if gitlab.is_empty() { String::new() } else { format!(r#"<h2 class="list-title set-h">GitLab</h2><div class="set-rows">{gitlab}</div>"#) }, self.repo_rows(v))
+            if gitlab.is_empty() { String::new() } else { format!(r#"<h2 class="list-title set-h">GitLab</h2><div class="set-rows">{gitlab}</div>"#) },
+            if gitea.is_empty() { String::new() } else { format!(r#"<h2 class="list-title set-h">Gitea</h2><div class="set-rows">{gitea}</div>"#) }, self.repo_rows(v))
     }
 
     /// GitHub's repositories as rows: each one whose jobs came here (how many, the last when), and each public one
@@ -7789,7 +7801,7 @@ jobs:
         let running = from.jobs().iter().filter(|j| ["launching", "launched", "running"].contains(&j["state"].as_str().unwrap_or_default())).count();
         let ok = |t: &str| format!(r#"<span class="mv-ok">{}{t}</span>"#, superci_core::icons::icon("CheckCircle", true));
         let row = |title: &str, sub: &str, end: String| format!(r#"<div class="mv-row"><span><strong>{}</strong><small>{}</small></span><span class="pick-end">{end}</span></div>"#, esc(title), esc(sub), );
-        let mut rows = vec![row("Code hosts and routing", &format!("{}{} · queues, runner order, limits and the default machine{}", "GitHub App", if from.gitlab { ", GitLab and its webhooks" } else { "" }, if jobs > 0 { format!(" · {jobs} job records") } else { String::new() }), ok("Transfer"))];
+        let mut rows = vec![row("Code hosts and routing", &format!("{}{} · queues, runner order, limits and the default machine{}", "GitHub App", match (from.gitlab, from.gitea) { (true, true) => ", GitLab, Gitea and their webhooks", (true, false) => ", GitLab and its webhooks", (false, true) => ", Gitea and its webhooks", _ => "" }, if jobs > 0 { format!(" · {jobs} job records") } else { String::new() }), ok("Transfer"))];
         let mut needs = vec![];
         for c in &plan {
             match c {
@@ -7817,6 +7829,7 @@ jobs:
         let jobs = from.status.as_ref().and_then(|s| s["jobs"].as_array().map(|a| a.len())).unwrap_or(0);
         let mut comes = vec!["Your GitHub App and its installations".to_string()];
         if from.gitlab { comes.push("GitLab and its projects' webhooks".into()) }
+        if from.gitea { comes.push("Gitea and its repositories' webhooks".into()) }
         comes.push("The order of your runner providers, their limits and the default machine".into());
         if jobs > 0 { comes.push("Job history".into()) }
         let mut needs = vec![];
@@ -8262,6 +8275,7 @@ mod between;
 pub mod given;
 mod keys_view;
 mod github_view;
+mod gitea_view;
 pub(crate) mod joined;
 pub(crate) mod people_view;
 mod share_view;
@@ -8512,7 +8526,7 @@ fn skeleton(section: &str, title: &str) -> String {
         "planes" => format!(r#"<div class="sk hero-sk"></div>{LOADING}{}{}"#, sec(rows(4, 2)), sec(rows(3, 2))),
         "workflows" => format!("{}{}", tools("wide"), rows(6, 4)),
         "images" => format!("{LOADING}{}{}", rows(4, 5), sec(rows(2, 5))),
-        "repos" | "gitlab" => format!("{LOADING}{}{}", sec(rows(2, 2)), sec(rows(4, 2))),
+        "repos" | "gitlab" | "gitea" => format!("{LOADING}{}{}", sec(rows(2, 2)), sec(rows(4, 2))),
         "changes" => format!(r#"<div class="sk hero-sk"></div>{LOADING}{}"#, rows(8, 3)),
         "providers" | "plane" => format!("{LOADING}{}", rows(5, 4)),
         _ => format!("{LOADING}{}", rows(6, 3)),
@@ -8533,7 +8547,7 @@ const DEPLOYMENTS: &str = "/?p=planes&inspect=deployments";
 
 fn section_name(section: &str) -> &str {
     match section {
-        s if ["plane", "planes", "move", "all", "changes", "routing", "providers", "provider", "queue", "workflows", "images", "settings", "share", "label", "jobs", "job", "runs", "run", "usage", "repos", "gitlab"].contains(&s) => s,
+        s if ["plane", "planes", "move", "all", "changes", "routing", "providers", "provider", "queue", "workflows", "images", "settings", "share", "label", "jobs", "job", "runs", "run", "usage", "repos", "gitlab", "gitea"].contains(&s) => s,
         _ => "overview",
     }
 }
@@ -8561,11 +8575,11 @@ fn last_good_ms() -> u64 {
 }
 
 /// Each section's title (any other: the overview).
-const SECTION_TITLES: [(&str, &str); 21] = [
+const SECTION_TITLES: [(&str, &str); 22] = [
     ("label", "Change label"),
     ("images", "Images"), ("queue", "Queue"), ("move", "Move the control plane"),
     ("plane", "Set up a control plane"), ("planes", "Control plane"), ("changes", "Changelog"), ("usage", "Usage"), ("providers", "Providers"), ("provider", "Provider"), ("routing", "Routing"),
-    ("workflows", "Workflows"), ("settings", "Settings"), ("share", "Share with your team"), ("all", "Control planes"), ("jobs", "Runs"), ("runs", "Runs"), ("job", "Job"), ("run", "Run"), ("repos", "Repositories"), ("gitlab", "GitLab"),
+    ("workflows", "Workflows"), ("settings", "Settings"), ("share", "Share with your team"), ("all", "Control planes"), ("jobs", "Runs"), ("runs", "Runs"), ("job", "Job"), ("run", "Run"), ("repos", "Repositories"), ("gitlab", "GitLab"), ("gitea", "Gitea"),
 ];
 
 fn section_title(section: &str) -> &'static str { SECTION_TITLES.iter().find(|(k, _)| *k == section).map_or("Overview", |(_, title)| *title) }
@@ -10826,10 +10840,12 @@ fn first_job(v: &PlaneView, arm: bool) -> String {
     let (label, why) = (if arm { format!("{}/arch=arm64", v.label()) } else { v.label() }, route_why(v));
     let swap = |was: &str, is: String| format!(r#"<div class="swap"><pre class="snippet">{}<span class="add">{is}</span></pre><button type="button" class="button secondary sm" data-copy="{is}" onclick="var b=this;navigator.clipboard.writeText(b.dataset.copy).then(function(){{b.textContent='Copied'}},function(){{}})">Copy</button></div>"#, if was.is_empty() { String::new() } else { format!("<span class=\"del\">{was}</span>\n") });
     let says = if why.is_empty() {
-        format!("<p>Change one line in any workflow, and its jobs run here.{}</p>{}{}", if arm { ARM_ONLY } else { "" }, if v.github { swap("runs-on: ubuntu-latest", format!("runs-on: {}", esc(&label))) } else { String::new() }, if v.gitlab { swap("", format!("tags: [{}]", esc(&label))) } else { String::new() })
+        format!("<p>Change one line in any workflow, and its jobs run here.{}</p>{}{}", if arm { ARM_ONLY } else { "" }, if v.github || v.gitea { swap("runs-on: ubuntu-latest", format!("runs-on: {}", esc(&label))) } else { String::new() }, if v.gitlab { swap("", format!("tags: [{}]", esc(&label))) } else { String::new() })
     } else { format!("<p>{why}</p>") };
     let (switch, prompt) = agent_switch((v, v.github, v.gitlab_url().is_some()), arm, "Use a coding agent");
-    format!(r#"{says}<div class="do"><a class="button primary" href="/?p=workflows&setup=1">Set up workflow</a>{switch}<span class="waiting-for"><span class="mini-spin"></span>Waiting for your first job</span></div>{prompt}"#)
+    // (Gitea's workflows are written there: none is set up from here yet.)
+    let set_up = if v.github || v.gitlab { r#"<a class="button primary" href="/?p=workflows&setup=1">Set up workflow</a>"# } else { "" };
+    format!(r#"{says}<div class="do">{set_up}{switch}<span class="waiting-for"><span class="mini-spin"></span>Waiting for your first job</span></div>{prompt}"#)
 }
 
 /// The button that opens a prompt for a coding agent, which changes the workflows, and the dialog it opens. (Neither
@@ -11032,7 +11048,7 @@ fn repos_overview(v: &PlaneView) -> String {
         None => look,
     };
     // (None ran yet: with a code host connected, the next step is a workflow; else connecting one.)
-    let connected = (v.github && v.installed) || v.gitlab;
+    let connected = v.has_code_host();
     let body = if repos.is_empty() && connected { empty_state(&icon("play"), "No repository ran jobs here yet", "Set up a workflow: its runs show here.", r#"<a class="button primary" href="/?p=workflows&setup=1">Set up workflow</a>"#) }
         else if repos.is_empty() { empty_state(&icon("play"), "No repository ran jobs here yet", "Connect a code host, then set up a workflow.", r#"<a class="button primary" href="/?p=repos&manage=1">Code hosts</a>"#) }
         else { format!(r#"<div class="rp-table"><div class="rp-row rp-top"><span>Repository</span><span>Workflows</span><span>Runs</span><span>Recent runs</span><span>Latest</span><span></span></div>{rows}</div>"#) };
@@ -17672,7 +17688,7 @@ mod rest_tests {
     fn each_page_loads_in_its_own_shapes() {
         let body = |section: &str| { let page = skeleton(section, "T"); page[page.find("</h1></div>").unwrap()..].to_string() };
         let plain_rows = body("nowhere");
-        for section in ["routing", "job", "run", "jobs", "runs", "settings", "planes", "workflows", "repos", "gitlab", "changes", "providers", "plane"] {
+        for section in ["routing", "job", "run", "jobs", "runs", "settings", "planes", "workflows", "repos", "gitlab", "gitea", "changes", "providers", "plane"] {
             assert_ne!(body(section), plain_rows, "{section}");
         }
         assert!(body("job").contains(&format!(r#"<div class="log-steps">{}</div>"#, sk_steps())) && !body("run").contains("log-steps"));

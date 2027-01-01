@@ -46,7 +46,7 @@ impl ControlPlane<'_> {
     async fn kinds(&self) -> Result<(Vec<(String, Option<bool>)>, bool)> {
         let jobs: Vec<Job> = self.newest_jobs(LATELY).await?.into_iter().filter(|j| j.provider != "local").collect();
         let mut out: Vec<(String, Option<bool>)> = [Some(false), Some(true), None].into_iter().filter_map(|k| Some((jobs.iter().find(|j| j.sized_public() == k)?.repo.clone(), k))).collect();
-        if jobs.is_empty() { out.push((String::new(), self.config.gitlabs().next().is_none().then_some(false))) }
+        if jobs.is_empty() { out.push((String::new(), (self.config.gitlabs().next().is_none() && self.config.giteas().next().is_none()).then_some(false))) }
         Ok((out, !jobs.is_empty()))
     }
 
@@ -115,7 +115,7 @@ impl ControlPlane<'_> {
         };
         let mut out = vec![];
         // (Where a job was, one is connected. GitHub not saying just now is no news.)
-        if self.config.gitlabs().next().is_none() && (self.config.app.is_none() || !any && self.installed_since(3_600_000).await == Some(false)) {
+        if self.config.gitlabs().next().is_none() && self.config.giteas().next().is_none() && (self.config.app.is_none() || !any && self.installed_since(3_600_000).await == Some(false)) {
             out.push(lack("github", format!("{name} is not connected to GitHub yet"), "No jobs can come until it is.".into(), "Connect GitHub", To::CodeHost));
         }
         // (The first queue it is in: the default one, where it is in that.)

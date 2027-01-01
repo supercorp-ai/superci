@@ -10,7 +10,7 @@ pub enum Came {
     Needs(&'static str),
     /// It can go on, and was only looked at: what the CI is called and where its own control plane is, how many jobs run
     /// now, whose runners come along, and what else is connected.
-    Can { name: String, place: String, running: usize, comes: Vec<String>, aws: bool, github: bool, gitlab: bool },
+    Can { name: String, place: String, running: usize, comes: Vec<String>, aws: bool, github: bool, gitlab: bool, gitea: bool },
     /// Moved: what stayed behind, in words. (Moved before: nothing more to do, and nothing to say.)
     Moved(Vec<String>),
 }
@@ -65,7 +65,7 @@ fn moves(d: &mut Dashboard, other: Given, comes: bool, go: Option<&dyn Fn(usize)
         return Ok(Came::Can {
             name: from.name(), place: own.place(), running: from.jobs().iter().filter(|j| ["launching", "launched", "running"].contains(&j["state"].as_str().unwrap_or_default())).count(),
             comes: plan.iter().map(|c| { let (Carry::Comes(p) | Carry::NeedsSignIn(p) | Carry::Cannot(p, _)) = c; cloud_name(p).to_string() }).collect(),
-            aws: from.aws, github: from.github, gitlab: from.gitlab,
+            aws: from.aws, github: from.github, gitlab: from.gitlab, gitea: from.gitea,
         })
     };
     move_plane(&w, &key, &from.plane, &to.plane, old, &plan, cf_account, None, step).map(Came::Moved)

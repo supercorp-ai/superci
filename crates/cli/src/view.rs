@@ -36,7 +36,9 @@ impl PlaneView {
     pub fn is_before(&self, version: &str) -> bool { self.online && older(self.version.as_deref(), version) }
     pub fn version_name(&self) -> String { self.version.clone().unwrap_or_default() }
     /// Jobs can come (GitHub's App installed, or GitLab connected) and run (a runner provider).
-    pub fn ready(&self) -> bool { self.online && ((self.github && self.installed) || self.gitlab || self.gitea) && self.runners }
+    pub fn ready(&self) -> bool { self.online && self.has_code_host() && self.runners }
+    /// Whether jobs can come from somewhere: GitHub with its App installed, a GitLab or a Gitea.
+    pub fn has_code_host(&self) -> bool { (self.github && self.installed) || self.gitlab || self.gitea }
     /// Where GitLab is, when connected.
     pub fn gitlab_url(&self) -> Option<String> { self.status.as_ref().and_then(|s| s["gitlab"]["url"].as_str().map(str::to_string)) }
     /// Every GitLab connection, the first first: its name (nothing for the first), where it is, its token's scopes

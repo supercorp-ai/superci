@@ -1626,9 +1626,9 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             if !superci_core::gitea::repo_path(repo) { return usage("Say which: `superci repositories update OWNER/NAME --enabled=true` (they are in `superci repositories list`).") }
             let mut d = ready_to_set()?;
             in_use(&d)?;
-            let which = gitea_of(&view(&mut d)?, args.get("gitea"))?;
+            let (which, label) = { let v = view(&mut d)?; (gitea_of(&v, args.get("gitea"))?, v.label()) };
             apply!(d, args, format!("{} {repo}'s jobs here", if enabled { "send" } else { "stop sending" }), "/gitea/repo", &[field("gitea", which), field("repo", repo), field("enabled", if enabled { "true" } else { "false" })]);
-            Ok(Done::said(if enabled { "Its jobs come here now (runs-on: superci)." } else { "Its jobs no longer come here." }))
+            Ok(Done::said(if enabled { format!("Its jobs come here now (runs-on: {label}).") } else { "Its jobs no longer come here.".into() }))
         }
         ("repositories", "update") => {
             let root = crate::local_run::checkout_root("it adds .github/workflows/superci.yml")?;

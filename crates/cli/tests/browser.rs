@@ -22310,8 +22310,11 @@ fn every_page_and_dialog_holds_together_at(width: u32, height: u32) {
     // (And another SuperCI that takes the same jobs: said on every page, with a page of its own to end it.)
     let (id, queued) = served.github.queue("lint", "superci", served.now_ms());
     for event in [queued, served.github.start_elsewhere(id, "tryci-gm8muzk538gi-163336578946"), served.github.finish(id, "success", "2026-10-15T10:00:00.0000000Z ok", served.now_ms())] { assert_eq!(served.webhook(event), 202) }
+    // (And a Gitea, whose page lists its repositories.)
+    served.connect_gitea();
     let (mut child, link) = dashboard(&home);
     let (_, pages) = common::crawled(&link);
+    assert!(pages.iter().any(|p| p.contains("p=gitea")), "Gitea's page: {pages:?}");
     assert!(pages.len() >= 15 && pages.iter().any(|p| p.contains("p=label")), "too few pages read: {pages:?}");
     let base = link.split("/?k=").next().unwrap().to_string();
     let phone = width < 768;
