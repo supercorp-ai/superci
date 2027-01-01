@@ -3640,6 +3640,7 @@ fn jobs_a_computer_gives_too_little_are_said_and_wait_for_it_or_are_counted() {
     more.records.runners.push(superci_core::plane::RunnerRecord { name: "lab".into(), account: "lab".into(), gone: false, on_demand: false, function: false });
     more.records.queues = vec![superci_core::plane::Queue { name: "standard".into(), order: vec!["computers".into()], allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() }];
     let went = serde_json::json!({ "version": "x64", "went": { "20717": 3 }, "last_ms": 1_790_000_000_000u64 }).to_string();
+    more.routing.order.push(Pool { off: true, ..Pool::of("lab") });
     for (k, v) in [("arch:lab:size", went.as_str()), ("arch:computers:x64", &went), ("arch:odd", &went), ("arch:computers:size", "{")] { store.0.borrow_mut().insert(k.into(), v.into()); }
     assert_eq!(skips(&more), serde_json::json!([first]));
     store.0.borrow_mut().retain(|k, _| !k.starts_with("arch:"));

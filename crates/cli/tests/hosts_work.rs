@@ -319,11 +319,11 @@ fn a_job_waits_while_the_computers_are_off_or_busy_and_fails_when_none_could_run
     served.upkeep();
     assert_eq!(job(&served, id)["cloud"], "computers");
 
-    // Larger than any of its computers gives a job, and one has that much: it waits for that one to give it, saying so. Larger
-    // than any has: it fails, saying that.
+    // Larger than any of its computers gives a job, and one has that much: it fails (Cloudflare, connected though turned off,
+    // ends it at GitHub), saying which one could give it more. Larger than any has: it fails, saying that.
     for (label, asks) in [("superci/cpu=8", "8 CPUs"), ("superci/ram=64", "16 CPUs and 64 GB")] {
         let j = job(&served, queued(&served, label));
-        assert_eq!((j["state"].as_str(), j["error"].as_str()), (Some("waiting"), Some(format!("waiting: build-box gives a job at most 4 CPUs and 16 GB of memory, and this one asks for {asks}: give a job more on build-box (SuperCI's Resources, or superci-host's --cpus and --memory-gb)").as_str())), "{j}");
+        assert!(j["state"] == "failed" && j["error"].as_str().unwrap().ends_with(&format!(": Cloudflare is turned off; build-box gives a job at most 4 CPUs and 16 GB of memory, and this one asks for {asks}: give a job more on build-box (SuperCI's Resources, or superci-host's --cpus and --memory-gb)")), "{j}");
     }
     for (label, why) in [("superci/cpu=32", "computers runs at most 4 CPU"), ("superci/ram=128", "computers runs at most 16 GB memory")] {
         let j = job(&served, queued(&served, label));
