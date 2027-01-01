@@ -153,6 +153,18 @@ func usable(_ name: String) {
     picture(name + "-clicked")
 }
 
+/// A row of its menu, by its words: where it is. (Its window says the same words elsewhere.)
+func inMenu(_ words: String) -> CGRect? {
+    guard let m = menu(), let p = running() else { return nil }
+    func look(_ e: AXUIElement, _ depth: Int) -> CGRect? {
+        if value(e, kAXRoleAttribute) as? String == kAXMenuBarRole { return nil }
+        if let f = frame(e), m.frame.contains(CGPoint(x: f.midX, y: f.midY)), f.height < 60, [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].contains(where: { (value(e, $0) as? String)?.hasPrefix(words) ?? false }) { return f }
+        guard depth < 14 else { return nil }
+        for k in value(e, kAXChildrenAttribute) as? [AXUIElement] ?? [] { if let f = look(k, depth + 1) { return f } }
+        return nil
+    }
+    return extra().flatMap { look($0, 0) } ?? look(AXUIElementCreateApplication(p), 0)
+}
 /// Another app, its window over the whole screen, as somebody at work has one: clicked, it is the one in front.
 let other = Process()
 func atWork() {
@@ -217,7 +229,7 @@ for n in 1...3 {
     must("its menu shows (\(n))", wait { menu() != nil })
     rest(0.8)
     must("the menu is over the other app (\(n))", wait(2) { menu().map { whole($0) && hangs($0) } ?? false })
-    if let row = find("Settings").flatMap(frame) { click(CGPoint(x: row.midX, y: row.midY)) } else { must("its Settings are found", false) }
+    if let row = inMenu("Settings") { click(CGPoint(x: row.midX, y: row.midY)) } else { must("its Settings are found", false) }
     inFront("settings-over-\(n)")
     told()
 }
@@ -225,10 +237,22 @@ quit()
 
 // (As menu bar managers of macOS 27 do it: an icon switched off is pressed where it is, or switched on for the press and
 // off again, with its menu open.)
-say("Its icon switched off, pressed from elsewhere")
+say("Its icon clicked, another app in front")
 open(signIn: true)
 _ = wait { icon() != nil }
 rest(2)
+for n in 1...2 {
+    atWork()
+    if let i = icon() { click(CGPoint(x: i.midX, y: i.midY)) }
+    must("its menu hangs under it (\(n))", wait { if let m = menu(), let i = icon() { return m.frame.minX < i.midX && i.midX < m.frame.maxX && whole(m) && hangs(m) }; return false })
+    rest(0.5)
+    must("and stays there (\(n))", menu().map { whole($0) && hangs($0) } ?? false)
+    picture("clicked-\(n)")
+    told()
+    atWork()
+    must("a click elsewhere closes it (\(n))", wait(4) { menu() == nil })
+}
+say("Its icon switched off, pressed from elsewhere")
 if let was = icon(), allow(false) {
     print("       (its icon was at \(was))")
     rest(3)
@@ -243,7 +267,7 @@ if let was = icon(), allow(false) {
         picture("off-\(n)")
         must("where the pointer is (\(n): \(p))", menu().map { $0.frame.minX <= p.x && p.x <= $0.frame.maxX && whole($0) && hangs($0) } ?? false)
         if let m = menu() { print("       (the menu at \(m.frame))") }
-        if let row = find("Settings").flatMap(frame) { click(CGPoint(x: row.midX, y: row.midY)) } else { must("its Settings are found", false) }
+        if let row = inMenu("Settings") { click(CGPoint(x: row.midX, y: row.midY)) } else { must("its Settings are found", false) }
         inFront("off-settings-\(n)")
         told()
     }
@@ -265,7 +289,7 @@ if let was = icon(), allow(false) {
         must("and stays, usable (\(n))", menu().map { whole($0) && hangs($0) } ?? false)
         if let m = menu() { print("       (the menu at \(m.frame))") }
         picture("lent-off-\(n)")
-        if let row = find("Settings").flatMap(frame) { click(CGPoint(x: row.midX, y: row.midY)); inFront("lent-settings-\(n)") }
+        if let row = inMenu("Settings") { click(CGPoint(x: row.midX, y: row.midY)); inFront("lent-settings-\(n)") }
         told()
     }
     _ = allow(true)

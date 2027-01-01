@@ -150,6 +150,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let screens = MenuPlace.screens()
         if let b = item.button?.window { // PROBE
             probe("frame \(b.frame) visible \(b.isVisible) occluded \(!b.occlusionState.contains(.visible)) item \(item.isVisible) screen \(b.screen?.frame.debugDescription ?? "none") seen \(MenuPlace.seen(b.frame, screens)) pointer \(NSEvent.mouseLocation) active \(NSApp.isActive) level \(b.level.rawValue) alpha \(b.alphaValue)")
+            let e = NSApp.currentEvent
+            probe("  event \(e.map { "\($0.type.rawValue) in \($0.windowNumber) age \(ProcessInfo.processInfo.systemUptime - $0.timestamp)" } ?? "none") its \(b.windowNumber) onActiveSpace \(b.isOnActiveSpace)")
+            let top = NSScreen.screens.first?.frame.maxY ?? 0, r = CGRect(x: b.frame.minX, y: top - b.frame.maxY, width: b.frame.width, height: b.frame.height)
+            for x in CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? [] {
+                let bounds = (x[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } ?? .zero, layer = x[kCGWindowLayer as String] as? Int ?? 0
+                if x[kCGWindowNumber as String] as? Int == b.windowNumber || (layer > 20 && layer < 1000 && bounds.intersects(r)) { probe("  window \(x[kCGWindowNumber as String] ?? 0) of \(x[kCGWindowOwnerName as String] ?? "?") layer \(layer) on \(x[kCGWindowIsOnscreen as String] ?? "no") alpha \(x[kCGWindowAlpha as String] ?? "?") memory \(x[kCGWindowMemoryUsage as String] ?? "?") \(bounds)") }
+            }
         }
         if let button = item.button, MenuPlace.seen(button.window?.frame, screens) {
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -162,6 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // where it is still there as that begins, and from then on it opened there, where nobody sees it. It stands still.)
         popover.contentViewController?.view.window?.collectionBehavior.insert(.stationary)
         popover.contentViewController?.view.window?.makeKey()
+        if let w = popover.contentViewController?.view.window { staysHung(w) }
         let folder = hostFolder.appendingPathComponent("logs")
         // Reading up to 20 VM logs must never delay opening it.
         Task { @MainActor in
@@ -169,7 +177,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
-    func popoverDidClose(_ note: Notification) { if peg.isVisible { peg.orderOut(nil) } }
+    func popoverDidClose(_ note: Notification) {
+        if peg.isVisible { peg.orderOut(nil) }
+        if let hung { NotificationCenter.default.removeObserver(hung); self.hung = nil }
+    }
+
+    /// What is in the menu gets shorter and longer while it is open, and at once as it opens (what was read since it was
+    /// last drawn). macOS 26 then keeps its lower edge where it was, and the menu hung in the air, far below the menu bar.
+    func staysHung(_ w: NSWindow) {
+        let top = w.frame.maxY
+        probe("menu opens at \(w.frame)") // PROBE
+        hung = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: w, queue: nil) { [weak w] _ in
+            guard let w else { return }
+            probe("menu is \(w.frame)") // PROBE
+            if w.frame.maxY != top { w.setFrameOrigin(NSPoint(x: w.frame.minX, y: top - w.frame.height)) }
+        }
+    }
+    var hung: NSObjectProtocol?
 
     func refresh() {
         model.refresh()
