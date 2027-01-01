@@ -135,6 +135,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if popover.isShown { popover.performClose(nil); return }
         refresh()
         let screens = MenuPlace.screens()
+        if let b = item.button?.window { // PROBE
+            let s = "frame \(b.frame) visible \(b.isVisible) occluded \(!b.occlusionState.contains(.visible)) item \(item.isVisible) screen \(b.screen?.frame.debugDescription ?? "none") seen \(MenuPlace.seen(b.frame, screens)) pointer \(NSEvent.mouseLocation) active \(NSApp.isActive) level \(b.level.rawValue) alpha \(b.alphaValue)\n"
+            let at = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SUPERCI_HOME"] ?? "/tmp").appendingPathComponent("menu.txt")
+            try? ((try? String(contentsOf: at, encoding: .utf8)) ?? "").appending(s).write(to: at, atomically: true, encoding: .utf8)
+        }
         if let button = item.button, MenuPlace.seen(button.window?.frame, screens) {
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         } else if let at = MenuPlace.peg(NSEvent.mouseLocation, screens), let from = peg.contentView {
