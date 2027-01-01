@@ -13,6 +13,10 @@ on:
 permissions:
   contents: read
 
+# (A control plane in a debug build needs more than a thread's usual stack, as in test.yml.)
+env:
+  RUST_MIN_STACK: "16777216"
+
 concurrency:
   group: gitea-${{ github.ref }}
   cancel-in-progress: true
