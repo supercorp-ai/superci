@@ -6909,9 +6909,10 @@ fn github_is_asked_only_what_it_can_answer_and_its_answers_of_deliveries_runners
     let (_, listed) = common::json(&home, &["caches", "list"]);
     assert!(listed["repos"].as_array().is_some_and(|r| r.len() >= 2), "{listed}");
     assert!(!served.github.asked.lock().unwrap().iter().any(|a| a.contains("/repositories/x") || a.ends_with("/repositories/")), "no id to ask by");
-    // An App on a GitHub Enterprise Server of its own, installed nowhere it says: installed from that server's own page.
+    // An App on a GitHub Enterprise Server of its own, installed nowhere, as that server says: installed from its own page.
     let mut app = superci_testkit::GitHub::app();
     app["host"] = "ghe.acme.test".into();
+    served.github.answer_with("GET", "https://ghe.acme.test/api/v3/app/installations", 200, &[], "[]");
     served.aws.put(&format!("/superci/{PLANE}/GITHUB_APP"), &app.to_string());
     let (mut child, link) = dashboard(&home);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
