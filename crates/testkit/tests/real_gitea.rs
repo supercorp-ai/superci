@@ -47,7 +47,7 @@ impl Lab {
         let version = std::env::var("SUPERCI_REAL_GITEA").unwrap_or_else(|_| "29.0.0".into());
         let _ = Command::new("docker").args(["rm", "-f", "-v", NAME]).output();
         let mut c = Command::new("docker");
-        c.args(["run", "-d", "--name", NAME, "--network", "host"]);
+        c.args(["run", "-d", "--name", NAME, "--network", "host", "-e", "SSH_LISTEN_PORT=2222"]);
         for set in ["security__INSTALL_LOCK=true", "database__DB_TYPE=sqlite3", "server__HTTP_ADDR=127.0.0.1", "server__HTTP_PORT=3000", "server__ROOT_URL=http://127.0.0.1:3000/", "server__SSH_LISTEN_PORT=2222", "webhook__ALLOWED_HOST_LIST=loopback", "actions__ENABLED=true"] { c.args(["-e", &format!("GITEA__{set}")]); }
         said(c.arg(format!("docker.io/gitea/gitea:{version}")));
         until("Gitea", || (ask_quiet(&format!("{AT}/api/v1/version"))?["version"] == version.as_str()).then_some(()));
@@ -117,9 +117,9 @@ fn hello(url: &str, key: &str, running: &[&str]) -> Vec<Value> {
 }
 
 /// The next machine's own part of its script, run here as root as its machine would, until its runner ends: whether
-/// there was a gate before Docker, and what it said.
-fn machine(served: &Served, key: &str) -> (bool, String) {
-    let work = until("a job for the computer", || hello(&served.url, key, &[]).first().cloned());
+/// there was a gate before Docker, and what it said. `given`: the jobs the computer was given meanwhile, run next.
+fn machine(served: &Served, key: &str, given: &mut Vec<Value>) -> (bool, String) {
+    let work = until("a job for the computer", || { if given.is_empty() { given.extend(hello(&served.url, key, &[])) } (!given.is_empty()).then(|| given.remove(0)) });
     let (name, whole) = (work["name"].as_str().unwrap(), work["work"]["script"].as_str().unwrap());
     let (start, end) = (whole.find(superci_core::gitea::START).expect("Gitea's runner in it"), "is not the one it should be\";fi\n");
     let script = &whole[start..whole.find(end).expect("the end of Gitea's part") + end.len()];
@@ -129,14 +129,17 @@ fn machine(served: &Served, key: &str) -> (bool, String) {
     let end = Instant::now() + Duration::from_secs(15 * 60);
     while child.try_wait().unwrap().is_none() {
         assert!(Instant::now() < end, "its runner has not ended: {}", std::fs::read_to_string(&log).unwrap_or_default());
-        hello(&served.url, key, &[name]);
+        let names: Vec<String> = given.iter().chain([&work]).map(|w| w["name"].as_str().unwrap().to_string()).collect();
+        given.extend(hello(&served.url, key, &names.iter().map(String::as_str).collect::<Vec<_>>()));
         std::thread::sleep(Duration::from_secs(1));
     }
     // (A machine is gone after its job; here, what it left is taken away.)
     let _ = Command::new("sudo").args(["pkill", "-f", "gate.py"]).output();
     let gate = Command::new("sudo").args(["cat", "/var/log/superci-gate.log"]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
     said(Command::new("sudo").args(["rm", "-rf", "/var/lib/superci-gitea", "/run/superci-docker.sock", "/var/log/superci-gate.log"]));
-    hello(&served.url, key, &[]);
+    let names: Vec<&str> = given.iter().map(|w| w["name"].as_str().unwrap()).collect();
+    let more = hello(&served.url, key, &names);
+    given.extend(more);
     (script.contains("gate.py"), format!("{}\n{gate}", std::fs::read_to_string(&log).unwrap_or_default()))
 }
 
@@ -156,12 +159,12 @@ fn a_gitea_that_is_one_has_its_jobs_run() {
     println!("Gitea {}", lab.version);
 
     // A queue that takes every run: no gate; the job's runner is registered, runs it and is gone.
-    let (served, key) = plane(&lab, "app", false);
+    let ((served, key), mut given) = (plane(&lab, "app", false), vec![]);
     lab.commit("app", ".gitea/workflows/ci.yml", &workflow("hello"), json!({ "branch": "main" }));
     let first = until("its job", || jobs(&served).into_iter().find(|j| j["state"] == "launched"));
     assert!(first["repo"] == "acme/app" && first["branch"] == "main" && first["workflow"] == ".gitea/workflows/ci.yml", "{first}");
     assert_eq!(lab.runners("app"), 1);
-    let (gated, log) = machine(&served, &key);
+    let (gated, log) = machine(&served, &key, &mut given);
     assert!(!gated);
     let done = until("its end", || jobs(&served).into_iter().find(|j| j["state"] == "done"));
     assert_eq!(done["conclusion"], "success", "{done}\n{log}");
@@ -178,7 +181,7 @@ fn a_gitea_that_is_one_has_its_jobs_run() {
     assert!(status < 300, "{status} {v}");
     let again = until("the job run again", || jobs(&served).into_iter().find(|j| j["state"] == "launched"));
     println!("run again: job {id} is now {} (again: {})", again["job_id"], again["gitea_again"]);
-    let (_, log) = machine(&served, &key);
+    let (_, log) = machine(&served, &key, &mut given);
     until("its end", || (jobs(&served).iter().filter(|j| j["state"] == "done" && j["conclusion"] == "success").count() == 2).then_some(())) ;
     assert_eq!(jobs(&served).len(), 2, "{log}");
     drop(served);
@@ -196,7 +199,7 @@ fn a_gitea_that_is_one_has_its_jobs_run() {
     lab.commit("lib", ".gitea/workflows/ci.yml", &workflow("hello"), json!({ "branch": "main" }));
     let (mut ran, mut logs) = (0, String::new());
     let main = loop {
-        let (gated, log) = machine(&served, &key);
+        let (gated, log) = machine(&served, &key, &mut given);
         assert!(gated);
         (ran, logs) = (ran + 1, logs + &log);
         let main = until("how main's job stands", || jobs(&served).into_iter().find(|j| j["branch"] == "main" && (j["state"] == "done" || j["state"] == "launched")));
