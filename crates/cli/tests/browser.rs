@@ -5493,7 +5493,7 @@ fn another_superci_that_takes_these_jobs_is_said_until_this_one_has_a_label_of_i
         id
     };
     let (passed, failed) = (ran("lint", "tryci-gm8muzk538gi-163336578946", "success"), ran("test", "tryci-gm8muzk538gi-163336578947-x", "failure"));
-    let one = "Another SuperCI on your GitHub answers to the label superci too. Its machines, named tryci-gm8muzk538gi-…, took a job in acme/app. Give this one a label of its own; its name can stay.";
+    let one = "Another SuperCI on your GitHub answers to the label superci too. Its machines, named tryci-gm8muzk538gi-…, took a job in acme/app. If you no longer use it, uninstall its GitHub App. If you do, give this one a label of its own; its name can stay.";
     let status = || String::from_utf8_lossy(&common::superci(&home, &["status"]).stdout).into_owned();
     assert!(status().contains(&format!("Two SuperCIs  {one} Add it with `superci labels create NAME`, name it in your workflows, then `superci labels delete superci --confirm`.")), "{}", status());
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
@@ -5501,7 +5501,7 @@ fn another_superci_that_takes_these_jobs_is_said_until_this_one_has_a_label_of_i
     for page in ["overview", "runs"] {
         b.goto(&format!("{link}&p={page}"));
         b.wait(READ);
-        assert_eq!(notices(&mut b), serde_json::json!([[format!("Two SuperCIs take the same jobs. {one}"), "Change label", "?p=label"]]), "{page}");
+        assert_eq!(notices(&mut b), serde_json::json!([[format!("Two SuperCIs take the same jobs. {one}"), "See how", "?p=label"]]), "{page}");
     }
     // Each as it ended, and where it ran: a failed one says it at once, a passed one among its details.
     b.goto(&format!("{link}&p=job&id={failed}"));
@@ -5511,9 +5511,9 @@ fn another_superci_that_takes_these_jobs_is_said_until_this_one_has_a_label_of_i
     b.wait(&opened_shows("Ran on Another SuperCI's machine, tryci-gm8muzk538gi-163336578946"));
     // At the labels in Settings it is said too, and not above them; from there to where it is changed, step by step.
     b.goto(&format!("{link}&p=settings&tab=general"));
-    let here = reads("Another SuperCI answers to superci too. Give this one its own");
+    let here = reads("Another SuperCI answers to superci too. See how to end that");
     b.wait(&format!("{here} && !document.querySelector('.notice.warn')"));
-    b.click("[data-beside] a", "Give this one its own");
+    b.click("[data-beside] a", "See how to end that");
     b.wait(&format!("location.search.includes('p=label') && {} && !document.querySelector('.notice.warn')", reads("Another SuperCI on your GitHub answers to superci too; its machines are named tryci-gm8muzk538gi-…")));
     b.fill(".mv-rows input[name=label]:not([type=hidden])", "acmeci");
     b.click(".mv-rows button", "Add");

@@ -1345,7 +1345,7 @@ pub fn label_in_use(status: &serde_json::Value, label: &str) -> Option<String> {
 pub fn taken_beside(status: &serde_json::Value) -> Option<(String, String)> {
     let s = |k: &str| status["beside"][k].as_str();
     let label = s("label")?;
-    Some((label.to_string(), format!("Another SuperCI on your GitHub answers to the label {label} too. Its machines, named {}-…, took a job in {}. Give this one a label of its own; its name can stay.", s("runners").unwrap_or_default(), s("repo").unwrap_or_default())))
+    Some((label.to_string(), format!("Another SuperCI on your GitHub answers to the label {label} too. Its machines, named {}-…, took a job in {}. If you no longer use it, uninstall its GitHub App. If you do, give this one a label of its own; its name can stay.", s("runners").unwrap_or_default(), s("repo").unwrap_or_default())))
 }
 
 /// A label to offer a CI that shares its own: made of its name. None when that is no label, is one it has, or is how the
@@ -1355,12 +1355,12 @@ fn label_offered(v: &PlaneView, runners: &str) -> Option<String> {
     (made != "superci" && superci_core::spec::valid_label(&made).is_ok() && !v.labels().contains(&made) && !runners.starts_with(&format!("{made}-"))).then_some(made)
 }
 
-/// On every page, while another SuperCI takes this one's jobs, to where this one is given a label of its own (which
-/// says it itself: `data-beside`).
+/// On every page, while another SuperCI takes this one's jobs, to where either is ended (which says it itself:
+/// `data-beside`).
 fn taken_beside_notice(views: &[PlaneView], page: &str) -> String {
     let Some((_, said)) = views.get(view::in_use(views)).and_then(|v| taken_beside(v.status.as_ref()?)) else { return String::new() };
     if place::here().says_beside() || page.contains("data-beside") { return String::new() }
-    format!(r#"<div class="notice warn"><span><b>Two SuperCIs take the same jobs.</b> {}</span><a class="button secondary sm" href="/?p=label">Change label</a></div>"#, esc(&said))
+    format!(r#"<div class="notice warn"><span><b>Two SuperCIs take the same jobs.</b> {}</span><a class="button secondary sm" href="/?p=label">See how</a></div>"#, esc(&said))
 }
 
 /// The computers that asked to join and wait for an approval (said to who may give it).
@@ -7692,7 +7692,8 @@ jobs:
     /// what stays), then Move.
     /// A label changed for another, step by step: one of its own added, named in the workflows, the old one removed. Which
     /// are done is read from the control plane each time, so the page can be left and come back to. (The old one: what
-    /// another SuperCI answers to as well, or else the one it has had longest.)
+    /// another SuperCI answers to as well, or else the one it has had longest.) Beside another SuperCI, first the other way
+    /// to end it: that one's App taken off GitHub, by who no longer uses it.
     fn label_page(&self, v: &PlaneView) -> String {
         let crumb = format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=settings&tab=general">{}Settings</a></div>"#, superci_core::icons::icon("ArrowLeft", false));
         let status = v.status.clone().unwrap_or_default();
@@ -7701,14 +7702,27 @@ jobs:
         let new = labels.iter().find(|l| **l != old);
         let runners = status["beside"]["runners"].as_str().unwrap_or_default();
         // (The other one may be a workspace on this computer: named, as that says at once whose it is.)
-        let known = self.store.as_ref().and_then(|s| s.root()).filter(|_| place::here().workspaces()).into_iter().flat_map(|root| crate::store::listed(&root, None))
-            .find(|l| !l.plane_id.is_empty() && runners.ends_with(&format!("-{}", l.plane_id))).map_or(" Its label is changed on its own dashboard.".to_string(), |l| format!(r#" That is your workspace <a href="/?w={}&p=label">{}</a>."#, esc(&l.id), esc(l.title())));
+        let own = self.store.as_ref().and_then(|s| s.root()).filter(|_| place::here().workspaces()).into_iter().flat_map(|root| crate::store::listed(&root, None))
+            .find(|l| !l.plane_id.is_empty() && runners.ends_with(&format!("-{}", l.plane_id)));
+        let known = own.as_ref().map_or(" Its label is changed on its own dashboard.".to_string(), |l| format!(r#" That is your workspace <a href="/?w={}&p=label">{}</a>."#, esc(&l.id), esc(l.title())));
         let why = match &shared {
-            Some(l) => format!(r#"<p class="lede" data-beside>Another SuperCI on your GitHub answers to <code>{}</code> too; its machines are named <code>{}-…</code>.{known} GitHub gives a job to whichever asks first, and one without a provider for it fails it. A label only this one has ends that. (A label is a workspace's: the computers in it have none of their own.)</p>"#, esc(l), esc(runners)),
+            Some(l) => format!(r#"<p class="lede" data-beside>Another SuperCI on your GitHub answers to <code>{}</code> too; its machines are named <code>{}-…</code>.{known} GitHub gives a job to whichever asks first, and one without a provider for it fails it.</p>"#, esc(l), esc(runners)),
             None => r#"<p class="lede">Workflows say which SuperCI runs a job by its label. Add the new one first: both work until you remove the old.</p>"#.to_string(),
         };
         let done = |t: &str| format!(r#"<span class="mv-ok">{}{t}</span>"#, superci_core::icons::icon("CheckCircle", true));
         let row = |title: &str, sub: &str, end: String| format!(r#"<div class="mv-row"><span><strong>{title}</strong><small>{sub}</small></span><span class="pick-end">{end}</span></div>"#);
+        // (Another's App is never ours to take off, nor known by its name here: this one's is said, which stays. A
+        // workspace on this computer is ended whole where its control plane is: its App goes with it.)
+        let other = shared.as_ref().map(|_| {
+            if let Some(l) = &own {
+                let title = esc(l.title());
+                return format!(r#"<h2 class="list-title">If you no longer use {title}</h2><div class="mv-rows">{}</div><h2 class="list-title">If you use both</h2>"#, row(&format!("Delete {title}"), "Stop using SuperCI, in the menu beside its control plane, uninstalls its GitHub App and deletes what it runs on.", format!(r#"<a class="button secondary sm" href="{DEPLOYMENTS}&w={}">Its control plane</a>"#, esc(&l.id))));
+            }
+            let owner = status["beside"]["repo"].as_str().and_then(|r| r.split('/').next()).unwrap_or_default();
+            let (link, keep) = github_view::beside_others(&status, owner).map_or_else(Default::default, |(at, slug)| (format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Installed Apps ↗</a>"#, esc(&at)), format!("Keep this one's, <code>{}</code>. ", esc(&slug))));
+            format!(r#"<h2 class="list-title">If you no longer use the other one</h2><div class="mv-rows">{}</div><h2 class="list-title">If you use both</h2>"#,
+                row("Uninstall its GitHub App", &format!("{keep}Jobs then come only here, and the warning goes within a day."), link))
+        }).unwrap_or_default();
         let add = match new {
             Some(n) => done(&format!("<code>{}</code>", esc(n))),
             None => format!(r#"<form method="post" action="/labels" class="limit-do"><input type="hidden" name="from" value="label"><input name="label" value="{}" placeholder="acmeci" aria-label="The new label" pattern="[a-z][a-z0-9]{{1,23}}" required spellcheck="false" autocomplete="off"><button class="button primary sm">Add</button></form>"#, esc(&label_offered(v, runners).unwrap_or_default())),
@@ -7718,8 +7732,8 @@ jobs:
         let lately = used.as_ref().map_or(format!("No job listed here names <code>{}</code>.", esc(&old)), |u| esc(&u.replacen("named it", &format!("named {old}"), 1)));
         let workflows = match (new, &used) { (None, _) => String::new(), (_, None) => done("Done"), _ => r#"<a class="button secondary sm" href="/?p=workflows">Workflows</a>"#.to_string() };
         let remove = new.map(|_| format!(r#"<form method="post" action="/labels"><input type="hidden" name="from" value="label"><input type="hidden" name="action" value="remove"><input type="hidden" name="label" value="{}"><button class="button {} sm">Remove</button></form>"#, esc(&old), if used.is_none() { "primary" } else { "secondary" })).unwrap_or_default();
-        format!(r#"{crumb}<div class="bar"><h1 class="page-title">Change label</h1></div>{why}<div class="mv-rows">{}{}{}</div>"#,
-            row("1. Add a label of its own", "Both work until the old one is removed.", add),
+        format!(r#"{crumb}<div class="bar"><h1 class="page-title">{}</h1></div>{why}{other}<div class="mv-rows">{}{}{}</div>"#, if shared.is_some() { "Two SuperCIs take the same jobs" } else { "Change label" },
+            row("1. Add a label of its own", if shared.is_some() { "It is the workspace's: the computers in it need none. Both labels work until the old one is removed." } else { "Both work until the old one is removed." }, add),
             row(&format!("2. Write {named} in your workflows"), &lately, workflows),
             row(&format!("3. Remove <code>{}</code>", esc(&old)), "Once no workflow names it.", remove))
     }
@@ -10304,7 +10318,7 @@ fn called_card(v: &PlaneView) -> String {
         if labels.len() > 1 { r#"<button class="button secondary sm">Remove</button>"# } else { "" }, l = esc(l))).collect::<String>();
     let label_dialog = format!(r#"<dialog class="dlg" id="labels" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head">{}<span><strong>Labels</strong><small>A workflow may name any of them {named_in}.</small></span>{close}</div><div class="kept-labels">{kept}</div><form method="post" action="/labels" class="limit-do"><input name="label" placeholder="acmeci" aria-label="A label to add" pattern="[a-z][a-z0-9]{{1,23}}" required spellcheck="false" autocomplete="off"><button class="button primary sm">Add</button></form></div></dialog>"#, logo(ICON_TAG));
     // (Another SuperCI has one of them too: what to do about it, here where it is done.)
-    let shared = v.status.as_ref().and_then(taken_beside).map(|(l, _)| format!(r#"<span data-beside> Another SuperCI answers to <code>{l}</code> too. <a href="/?p=label">Give this one its own</a></span>"#, l = esc(&l))).unwrap_or_default();
+    let shared = v.status.as_ref().and_then(taken_beside).map(|(l, _)| format!(r#"<span data-beside> Another SuperCI answers to <code>{l}</code> too. <a href="/?p=label">See how to end that</a></span>"#, l = esc(&l))).unwrap_or_default();
     let label_row = format!(r#"<div class="default-machine">{}<span class="dm-main"><strong>Labels</strong><small>What workflows name {named_in}.{shared}</small></span><span class="dm-spec">{}</span><button type="button" class="button secondary sm" onclick="document.getElementById('labels').showModal()">Change</button></div>"#,
         logo(ICON_TAG), labels.iter().map(|l| format!(r#"<span class="lim">{}</span>"#, esc(l))).collect::<String>());
     // Its name: what it is called in the dashboard and on GitHub.
@@ -18660,9 +18674,9 @@ mod rest_tests {
         let took = |runners: &str| seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [], "beside": { "runners": runners, "label": "superci", "repo": "acme/app", "job_id": 7, "at_ms": 1 } }));
         let v = took("<try>ci-gm8muzk538gi");
         let notice = taken_beside_notice(&[v.clone()], "<p>Runs</p>");
-        assert_eq!(notice, r#"<div class="notice warn"><span><b>Two SuperCIs take the same jobs.</b> Another SuperCI on your GitHub answers to the label superci too. Its machines, named &lt;try&gt;ci-gm8muzk538gi-…, took a job in acme/app. Give this one a label of its own; its name can stay.</span><a class="button secondary sm" href="/?p=label">Change label</a></div>"#);
+        assert_eq!(notice, r#"<div class="notice warn"><span><b>Two SuperCIs take the same jobs.</b> Another SuperCI on your GitHub answers to the label superci too. Its machines, named &lt;try&gt;ci-gm8muzk538gi-…, took a job in acme/app. If you no longer use it, uninstall its GitHub App. If you do, give this one a label of its own; its name can stay.</span><a class="button secondary sm" href="/?p=label">See how</a></div>"#);
         let row = called_card(&v);
-        assert!(plain(&row).contains("What workflows name in runs-on. Another SuperCI answers to superci too. Give this one its own"), "{row}");
+        assert!(plain(&row).contains("What workflows name in runs-on. Another SuperCI answers to superci too. See how to end that"), "{row}");
         assert_eq!(taken_beside_notice(&[v.clone()], &row), "");
         place::OF_THIS_TEST.with(|p| p.set(Some(&Says)));
         let there = taken_beside_notice(&[v.clone()], "");
@@ -18697,6 +18711,14 @@ mod rest_tests {
         let said = plain(&html);
         assert!(said.contains("Another SuperCI on your GitHub answers to superci too; its machines are named <try>ci-gm8muzk538gi-…. Its label is changed on its own dashboard. GitHub gives"), "{said}");
         assert!(html.contains(r#"name="label" value="acmeci""#) && html.contains("data-beside") && !html.contains(">Remove</button>") && said.contains("2. Write the new label in your workflows") && said.contains("2 of the last 3 jobs named superci, in acme/app."), "{html}");
+        // The other way first: its App taken off, where the account of the job it took looks after its Apps; this one's
+        // named, to be kept. With this one's not known to be there, no link, and nothing named.
+        assert!(said.starts_with("Settings Two SuperCIs take the same jobs") && said.contains("If you no longer use the other one Uninstall its GitHub App Jobs then come only here, and the warning goes within a day. If you use both 1. Add a label of its own It is the workspace's: the computers in it need none."), "{said}");
+        let with = |app: serde_json::Value| { let mut v = at(json!(["superci"]), json!([]), other, "Acme CI"); let s = v.status.as_mut().unwrap(); s["apps"] = json!([app]); s["installations"] = json!([{ "id": 42, "account": "Acme", "app_id": app["id"] }]); d.label_page(&v) };
+        let of_org = with(json!({ "id": 9, "slug": "superci-acme", "owner": "acme", "org": true }));
+        assert!(plain(&of_org).contains("Uninstall its GitHub App Keep this one's, superci-acme. Jobs then come only here") && of_org.contains(r#"href="https://github.com/organizations/acme/settings/installations" target="_blank" rel="noopener">Installed Apps ↗</a>"#), "{of_org}");
+        let of_person = with(json!({ "id": 9, "slug": "superci-acme", "owner": "acme", "org": false, "host": "ghe.acme.example" }));
+        assert!(of_person.contains(r#"href="https://ghe.acme.example/settings/installations""#), "{of_person}");
         // Added: the workflows are next, and the old one may go, not as what to do now.
         let html = d.label_page(&at(json!(["acmeci", "superci"]), used, other, "Acme CI"));
         assert!(html.contains(r#"href="/?p=workflows">Workflows</a>"#) && html.contains(r#"<button class="button secondary sm">Remove</button>"#) && !html.contains(">Add</button>") && plain(&html).contains("2. Write runs-on: acmeci in your workflows"), "{html}");
@@ -18705,13 +18727,14 @@ mod rest_tests {
         assert!(html.contains(r#"<button class="button primary sm">Remove</button>"#) && plain(&html).contains("No job listed here names superci.") && html.contains("Done</span>"), "{html}");
         // Nobody beside: the one it has had longest is the old one.
         let html = d.label_page(&at(json!(["newci", "acmeci", "superci"]), json!([]), "", "Acme CI"));
-        assert!(!html.contains("data-beside") && plain(&html).contains("both work until you remove the old.") && plain(&html).contains("3. Remove superci"), "{html}");
+        assert!(!html.contains("data-beside") && plain(&html).contains("Change label Workflows say") && !html.contains("Uninstall") && plain(&html).contains("both work until you remove the old.") && plain(&html).contains("3. Remove superci"), "{html}");
         // The other one is a workspace on this computer: named. (Beside it, one with no control plane yet.)
         Store::under(&home.0, "begun").write(&Kept::default()).unwrap();
         Store::under(&home.0, "trial").write(&Kept { plane: Some(aws_plane("gm8muzk538gi", NOWHERE)), ..Default::default() }).unwrap();
         d.store = Some(Store::under(&home.0, "acme"));
         let html = d.label_page(&at(json!(["superci"]), json!([]), other, "Acme CI"));
         assert!(html.contains(r#"That is your workspace <a href="/?w=trial&p=label">trial</a>. GitHub gives"#), "{html}");
+        assert!(plain(&html).contains("If you no longer use trial Delete trial Stop using SuperCI, in the menu beside its control plane, uninstalls its GitHub App and deletes what it runs on. Its control plane If you use both 1. Add a label") && html.contains(&format!(r#"href="{DEPLOYMENTS}&w=trial""#)) && !html.contains("Installed Apps"), "{html}");
         // What is offered: its name as a label, unless that is none, is one it has, or the other one is named the same.
         let offers = |name: &str, labels: serde_json::Value, runners: &str| label_offered(&at(labels, json!([]), runners, name), runners);
         assert_eq!(offers("Acme CI", json!(["superci"]), other).as_deref(), Some("acmeci"));

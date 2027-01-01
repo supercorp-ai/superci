@@ -78,6 +78,14 @@ pub(super) fn installed_at(host: Option<&str>, org: bool, i: &serde_json::Value)
     if org { format!("{web}/organizations/{}/settings/installations/{}", i["account"].as_str().unwrap_or_default(), i["id"]) } else { format!("{web}/settings/installations/{}", i["id"]) }
 }
 
+/// Where an account looks after every App it has, to take another SuperCI's off; and which of them is this control
+/// plane's, which stays. None while it is not known to be on that account.
+pub(super) fn beside_others(st: &serde_json::Value, account: &str) -> Option<(String, String)> {
+    let here = apps(st).into_iter().find(|a| a.on.is_some_and(|i| i["account"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(account))))?;
+    let web = github::web_base(here.host());
+    Some((if here.org() { format!("{web}/organizations/{account}/settings/installations") } else { format!("{web}/settings/installations") }, here.app["slug"].as_str().unwrap_or_default().to_string()))
+}
+
 /// Where an owner accepts what an App asks for anew.
 fn accepted_at(host: Option<&str>, org: bool, i: &serde_json::Value) -> String { format!("{}/permissions/update", installed_at(host, org, i)) }
 
