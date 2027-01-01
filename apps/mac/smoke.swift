@@ -165,6 +165,12 @@ func inMenu(_ words: String) -> CGRect? {
     }
     return extra().flatMap { look($0, 0) } ?? look(AXUIElementCreateApplication(p), 0)
 }
+/// Ends a program of this test's own, and whatever it started.
+func ends(_ p: Process, _ file: String) {
+    p.terminate()
+    let k = Process(); k.executableURL = URL(fileURLWithPath: "/usr/bin/pkill"); k.arguments = ["-f", file]
+    try? k.run(); k.waitUntilExit()
+}
 /// Another app, its window over the whole screen, as somebody at work has one: clicked, it is the one in front.
 let other = Process()
 func atWork() {
@@ -327,6 +333,8 @@ open(signIn: true)
 _ = wait { icon() != nil }
 rest(1)
 let shown = icon()
+// (No hand near it: as somebody works by the keyboard. Just under the menu bar the pointer says where it was pressed.)
+if let s = screens().first { move(CGPoint(x: s.midX, y: s.midY)) }
 must("it takes the press", press())
 must("its menu hangs under it", wait { if let m = menu(), let i = shown ?? icon() { return m.frame.minX < i.midX && i.midX < m.frame.maxX && whole(m) && hangs(m) }; return false })
 if let s = screens().first { click(CGPoint(x: s.midX, y: s.midY)) }
@@ -358,57 +366,6 @@ for n in 1...4 {
 }
 _ = press()
 usable("wallpaper-clicked")
-quit()
-
-// (Issue 337: macOS 27's switch, and the menu bar managers that turn it. The icon can still be pressed.)
-say("Its icon switched off in macOS's own list")
-open(signIn: true)
-_ = wait { icon() != nil }
-rest(2)
-if allow(false) {
-    rest(3)
-    if let s = screens().first { move(CGPoint(x: s.midX, y: 60)) }
-    must("it takes the press", press())
-    usable("switched-off")
-    quit()
-    say("Its icon switched off before SuperCI starts")
-    open(signIn: true)
-    _ = wait { extra() != nil }
-    rest(3)
-    if let s = screens().first { move(CGPoint(x: s.midX, y: 60)) }
-    must("it takes the press", press())
-    usable("off-from-the-start")
-    if allow(true) { must("switched on again, it is back", wait(8) { icon() != nil }) }
-} else { print("  (This macOS keeps no such list.)") }
-quit()
-
-// (Its item said to be hidden, as macOS keeps it for one dragged out of the menu bar: it has no place on any screen.)
-say("Its icon kept out of the menu bar")
-UserDefaults(suiteName: id)?.set(false, forKey: "NSStatusItem Visible Item-0")
-CFPreferencesAppSynchronize(id as CFString)
-if let s = screens().first { move(CGPoint(x: s.maxX - 180, y: 90)) }
-open(signIn: true, ["SUPERCI_APP_OPEN": "menu"])
-usable("hidden")
-quit()
-UserDefaults(suiteName: id)?.removeObject(forKey: "NSStatusItem Visible Item-0")
-CFPreferencesAppSynchronize(id as CFString)
-
-// (An item so wide that those left of it have no room: how Hidden Bar, Dozer and Ice hide icons, and what a full menu
-// bar or a notch does.)
-say("Its icon pushed off the screen")
-let wide = Process()
-wide.executableURL = URL(fileURLWithPath: "/usr/bin/swift")
-let code = home.appendingPathComponent("wide.swift")
-try? "import AppKit\nlet a = NSApplication.shared; a.setActivationPolicy(.accessory)\nlet i = NSStatusBar.system.statusItem(withLength: 4000); i.button?.title = \"|\"\na.run()\n".write(to: code, atomically: true, encoding: .utf8)
-wide.arguments = [code.path]
-try? wide.run()
-rest(8)
-open(signIn: true)
-_ = wait(6) { running() != nil }
-rest(3)
-must("it is on no screen", icon() == nil)
-if press() { usable("pushed-off") } else { print("  (This macOS gives an icon with no room no place at all: nothing to press.)") }
-wide.terminate()
 quit()
 
 // (Issue 337: its window was there, behind the app in front, until somebody went to it with Command-Tab.)
@@ -497,7 +454,62 @@ if let was = icon(), allow(false) {
     _ = allow(true)
 } else { print("  (This macOS keeps no such list.)") }
 quit()
-other.terminate()
+ends(other, "other.swift")
+rest(2)
+
+// (Issue 337: macOS 27's switch, and the menu bar managers that turn it. The icon can still be pressed.)
+say("Its icon switched off in macOS's own list")
+open(signIn: true)
+_ = wait { icon() != nil }
+rest(2)
+if allow(false) {
+    rest(3)
+    if let s = screens().first { move(CGPoint(x: s.midX, y: 60)) }
+    must("it takes the press", press())
+    usable("switched-off")
+    quit()
+    say("Its icon switched off before SuperCI starts")
+    open(signIn: true)
+    _ = wait { extra() != nil }
+    rest(3)
+    if let s = screens().first { move(CGPoint(x: s.midX, y: 60)) }
+    must("it takes the press", press())
+    usable("off-from-the-start")
+    if allow(true) { must("switched on again, it is back", wait(8) { icon() != nil }) }
+} else { print("  (This macOS keeps no such list.)") }
+quit()
+
+// (Its item said to be hidden, as macOS keeps it for one dragged out of the menu bar: it has no place on any screen.)
+say("Its icon kept out of the menu bar")
+UserDefaults(suiteName: id)?.set(false, forKey: "NSStatusItem Visible Item-0")
+CFPreferencesAppSynchronize(id as CFString)
+if let s = screens().first { move(CGPoint(x: s.maxX - 180, y: 90)) }
+open(signIn: true, ["SUPERCI_APP_OPEN": "menu"])
+usable("hidden")
+quit()
+UserDefaults(suiteName: id)?.removeObject(forKey: "NSStatusItem Visible Item-0")
+CFPreferencesAppSynchronize(id as CFString)
+
+// (An item so wide that those left of it have no room: how Hidden Bar, Dozer and Ice hide icons, and what a full menu
+// bar or a notch does.)
+say("Its icon pushed off the screen")
+let wide = Process()
+wide.executableURL = URL(fileURLWithPath: "/usr/bin/swift")
+let code = home.appendingPathComponent("wide.swift")
+try? "import AppKit\nlet a = NSApplication.shared; a.setActivationPolicy(.accessory)\nlet i = NSStatusBar.system.statusItem(withLength: 4000); i.button?.title = \"|\"\na.run()\n".write(to: code, atomically: true, encoding: .utf8)
+wide.arguments = [code.path]
+try? wide.run()
+rest(8)
+open(signIn: true)
+_ = wait(6) { running() != nil }
+rest(3)
+must("it is on no screen", icon() == nil)
+if press() { usable("pushed-off") } else { print("  (This macOS gives an icon with no room no place at all: nothing to press.)") }
+// (`swift` runs it as a program of its own: ended by name, else it goes on and the menu bar stays full.)
+ends(wide, "wide.swift")
+quit()
+rest(3)
+
 
 try? FileManager.default.removeItem(at: home)
 print("\n\(failed.isEmpty ? "SuperCI for Mac opened every time, and its menu could be used every time." : "\(failed.count) not as it must be:\n  " + failed.joined(separator: "\n  "))")
