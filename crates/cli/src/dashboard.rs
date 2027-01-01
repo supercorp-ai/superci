@@ -4173,7 +4173,8 @@ impl Dashboard {
                     _ => String::new(),
                 };
                 let more = left.iter().map(|l| format!("<li>{}</li>", esc(l))).collect::<String>();
-                let (heading, said) = if another_ci { ("That control plane is stopped", format!("{} and what was made for it are deleted.", esc(&used.place()))) }
+                let (heading, said) = if matches!(used, Plane::Server { .. }) { (if another_ci { "That control plane takes no more jobs" } else { "SuperCI is stopped" }, "It takes no more jobs, and what was made for it at providers is deleted. Its program is yours to end:".to_string()) }
+                    else if another_ci { ("That control plane is stopped", format!("{} and what was made for it are deleted.", esc(&used.place()))) }
                     else { ("SuperCI is stopped", "Its control planes and what was made for them are deleted from your clouds.".to_string()) };
                 // Workflows change back only where it served any: all of them when SuperCI is stopped, those of its
                 // own repositories when another control plane goes on.
@@ -7340,7 +7341,7 @@ jobs:
             // (Its program and its data are its server's to end: what it has with providers goes, and this computer's key.)
             Plane::Server { url, .. } => {
                 let _ = server_plane::set(url, &self.status_key.folder, &self.status_secret, None);
-                left.push(format!("its program and its data, on its server: `{}` there ends both.", server_plane::END));
+                left.push(format!("Its program and its data are on its server: `{}` there ends both.", server_plane::END));
             }
             Plane::Seen { .. } | Plane::Given { .. } => return Err("Sign in where this control plane runs to delete it.".into()),
         }

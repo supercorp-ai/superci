@@ -291,6 +291,20 @@ fn a_servers_pages_say_how_it_is_connected_moved_and_updated() {
     assert!(get(&link, "/?p=server&fragment=1").2.contains(&format!(r#"value="{}""#, server.at)));
 }
 
+/// SuperCI is stopped from here; the program on its server is not, and how that is ended is said.
+#[test]
+fn stopping_superci_leaves_its_servers_program_to_be_ended_there() {
+    let served = serve(|_| {});
+    let (server, home) = (Server::started(&served), computer(&served));
+    did(&home, &["join", &server.at, &format!("--code={}", server.code()), "--workspace=default", "--no-browser"]);
+    let mine = folder(&home, "default");
+    let (_open, link) = dashboard(&home);
+    let (status, _, said) = post(&link, "/plane/leave", &[("confirm", "superci")]);
+    let said = words(&said);
+    assert!(status == 200 && said.contains("SuperCI is stopped") && said.contains("docker compose down --volumes") && !said.contains("from your clouds"), "{status} {said}");
+    assert_eq!(server.asks(&mine, "GET", "/config", json!({})).0, 401);
+}
+
 /// An older one is updated where it runs: nothing here pretends to do it.
 #[test]
 fn an_older_server_says_how_it_is_updated() {
