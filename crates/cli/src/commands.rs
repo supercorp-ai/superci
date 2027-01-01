@@ -1286,8 +1286,12 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let mut d = signed_in();
             let (account, who, look, creds) = d.look_at_aws(args.get("account").unwrap_or_default())?;
             let mut said = aws_look_lines(&account, &who, &look);
-            // (And what SuperCI lets it spend, when its control plane is the one in use here.)
-            let plane = d.current().ok().flatten().filter(|v| v.status.as_ref().is_some_and(|s| s["aws"]["account_id"].as_str() == Some(account.as_str())));
+            // (And what SuperCI lets it spend, when its control plane is the one in use here. One that does not answer is said:
+            // there may well be limits.)
+            let here = d.current().ok().flatten();
+            let silent = here.as_ref().filter(|v| v.status.is_none()).map(|v| format!("the control plane at {} did not answer", v.plane.url()));
+            if let Some(why) = &silent { said.extend([String::new(), format!("What SuperCI lets it spend is not known now: {why}.")]) }
+            let plane = here.filter(|v| v.status.as_ref().is_some_and(|s| s["aws"]["account_id"].as_str() == Some(account.as_str())));
             let mut limits = plane.as_ref().map(|v| { let (lines, data) = other_limits(v); said.push(String::new()); said.extend(lines.into_iter().filter(|l| !l.contains("superci runners update"))); data["aws_account"].clone() });
             // Its budget in AWS counts AWS's own bill, hours behind SuperCI's estimate: its emails follow that count.
             if let (Some(v), Some(l)) = (plane.as_ref(), limits.as_mut().filter(|l| !l["aws_budget"].is_null())) {
@@ -1296,7 +1300,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                     l["aws_counted_usd"] = json!(found.spent);
                 }
             }
-            Ok(Done { said, data: json!({ "cloud": "aws", "id": account, "signed_in_as": who, "kind": look.kind(), "allowed_regions": look.allowed_regions(), "organization": look.organization().map(|r| json!({ "management_account": r.management_account(), "policy": r.policy_id() })), "allows": look, "limits": limits }) })
+            Ok(Done { said, data: json!({ "cloud": "aws", "id": account, "signed_in_as": who, "kind": look.kind(), "allowed_regions": look.allowed_regions(), "organization": look.organization().map(|r| json!({ "management_account": r.management_account(), "policy": r.policy_id() })), "allows": look, "limits": silent.map_or(json!(limits), |why| json!({ "error": why })) }) })
         }
         ("images", "retrieve") => {
             let name = w(2);

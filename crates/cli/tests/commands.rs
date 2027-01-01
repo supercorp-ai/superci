@@ -3926,16 +3926,17 @@ fn signing_out_of_cloudflare_is_refused_where_the_control_plane_runs_and_said_as
 
 /// What a control plane keeps, asked while it does not answer: each command says that it did not and fails, and none takes
 /// its silence for there being nothing (no jobs yet, no keys, nothing spent), for the default, or for an older version.
-/// (`status` and `planes list` say of each control plane how it is: they end well.)
+/// (`status` and `planes list` say of each control plane how it is, and `accounts retrieve aws` what AWS allows: they end
+/// well, and say that it did not answer.)
 #[test]
 fn no_command_takes_a_control_plane_that_does_not_answer_for_an_empty_one() {
     let served = serve(|_| {});
-    let home = home(&served);
+    let home = common::signed_in(&served);
     assert_eq!(json(&home, &["jobs", "list"]).0, 0);
     served.down.store(true, std::sync::atomic::Ordering::SeqCst);
     let wrong: Vec<String> = [
         "jobs list", "jobs retrieve 1", "jobs retrieve --run=1 --job=tests", "runs list", "runs retrieve 1", "usage retrieve", "runners list", "queues list", "queues retrieve standard", "labels list", "name retrieve",
-        "machine retrieve", "limits retrieve", "hosts list", "public_repos list", "runner_images list", "keys list", "people list", "connections list", "deliveries list", "caches list", "secrets list", "accounts retrieve aws",
+        "machine retrieve", "limits retrieve", "hosts list", "public_repos list", "runner_images list", "keys list", "people list", "connections list", "deliveries list", "caches list", "secrets list",
         "labels delete superci --dry-run --confirm", "limits update --monthly-usd=5 --dry-run", "runners order aws --dry-run", "runners delete further --confirm",
     ].iter().filter_map(|line| {
         let o = superci(&home, &line.split(' ').collect::<Vec<_>>());
@@ -3949,5 +3950,9 @@ fn no_command_takes_a_control_plane_that_does_not_answer_for_an_empty_one() {
     assert!(code == 1 && v["jobs"].is_null() && v["error"].as_str().is_some_and(|e| e.contains("did not answer")), "{v}");
     let said = String::from_utf8_lossy(&superci(&home, &["status"]).stdout).into_owned();
     assert!(said.contains("not answering"), "{said}");
+    let said = String::from_utf8_lossy(&superci(&home, &["accounts", "retrieve", "aws"]).stdout).into_owned();
+    assert!(said.contains(&format!("What SuperCI lets it spend is not known now: the control plane at {} did not answer.", served.url)), "{said}");
+    let (code, v) = json(&home, &["accounts", "retrieve", "aws"]);
+    assert!(code == 0 && v["id"] == "111111111111" && v["limits"]["error"].as_str().is_some_and(|e| e.contains("did not answer")), "{v}");
     let _ = std::fs::remove_dir_all(&home);
 }
