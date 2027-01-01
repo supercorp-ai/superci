@@ -3748,6 +3748,7 @@ impl<'a> ControlPlane<'a> {
         let mut kept = self.store.get_many(&keys).await?.into_iter();
         let [bills, budget_stopped, cloud_says, auto_would, beside, minutes_counted, labels_known] = std::array::from_fn(|_| kept.next().flatten());
         let read = |kept: Option<String>| kept.and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok());
+        self.keep_new_label(labels_known.as_deref()).await;
         let installations: Vec<serde_json::Value> = installed.into_iter().zip(kept).map(|((app, i), later)| serde_json::json!({ "account": i.account, "repositories": i.selection, "id": i.id, "permissions": i.permissions, "app": app, "later": read(later).unwrap_or_else(|| serde_json::json!([])) })).collect();
         // Each App (one per organization), with what it asks GitHub for.
         let mut apps = vec![];

@@ -57,6 +57,13 @@ impl<'a> ControlPlane<'a> {
         put_json(self.store, KNOWN, &known).await
     }
 
+    /// The same when the status is read, where one is new since the last sweep (five minutes ago, in an idle control
+    /// plane): it could be taken out again before the next, and its jobs would be nobody's.
+    pub(super) async fn keep_new_label(&self, known: Option<&str>) {
+        let known: BTreeMap<String, u64> = known.and_then(|k| serde_json::from_str(k).ok()).unwrap_or_default();
+        if self.config.labels().iter().any(|l| !known.contains_key(l)) { let _ = self.keep_labels().await; }
+    }
+
     /// Those of them answered to no more.
     async fn gone_labels(&self) -> Result<Vec<String>> {
         let now = self.config.labels();
