@@ -1324,7 +1324,8 @@ pub fn label_in_use(status: &serde_json::Value, label: &str) -> Option<String> {
     let repos: std::collections::BTreeSet<&str> = named.iter().filter_map(|j| j["repo"].as_str()).collect();
     let shown: Vec<&str> = repos.iter().take(3).copied().collect();
     let more = repos.len() - shown.len();
-    (!named.is_empty()).then(|| format!("{} of the last {} named it, in {}{}.", named.len(), if jobs.len() == 1 { "job".to_string() } else { format!("{} jobs", jobs.len()) }, shown.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() }))
+    let which = if jobs.len() == 1 { "The last job".to_string() } else { format!("{} of the last {} jobs", named.len(), jobs.len()) };
+    (!named.is_empty()).then(|| format!("{which} named it, in {}{}.", shown.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() }))
 }
 
 /// Another SuperCI whose machines take jobs labelled for this one, as a control plane's status has it (one from before
@@ -12780,6 +12781,21 @@ mod tests {
         assert_eq!(routes_waiting_notice(&[waits(serde_json::json!([1, 2]), "https://github.com/group".into())]), notice("2 runs wait at their", "https://github.com/group", "Open runner group"));
         assert_eq!(routes_waiting_notice(&[waits(serde_json::json!([2]), serde_json::Value::Null)]), notice("1 run waits at its", "https://github.com/acme/app/actions/runs/2", "Open run"));
         for none in [vec![], vec![view(None)], vec![view(Some(serde_json::json!({})))]] { assert_eq!(routes_waiting_notice(&none), "") }
+    }
+
+    /// Jobs that wait for a label taken out, and what would wait were one: in words, one and many, and none.
+    #[test]
+    fn jobs_that_wait_for_a_removed_label_and_those_that_would_are_said_in_words() {
+        let gone = |jobs: u64, more: serde_json::Value| { let mut s = serde_json::json!({ "labels_gone": [{ "label": "superci", "repo": "acme/app", "jobs": jobs }] }); s.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); labels_gone(&s)[0].0.clone() };
+        assert_eq!(gone(1, serde_json::json!({ "labels": ["acmeci", "ci"] })), "acme/app: 1 job waits for the label superci, which was removed. Add it back and the job starts, or name acmeci in its workflow.");
+        assert_eq!(gone(3, serde_json::json!({ "label": "ci" })), "acme/app: 3 jobs wait for the label superci, which was removed. Add it back and they start, or name ci in its workflow.");
+        assert!(labels_gone(&serde_json::json!({})).is_empty());
+        let job = |repo: &str, label: &str| serde_json::json!({ "repo": repo, "label": label });
+        let used = |jobs: Vec<serde_json::Value>| label_in_use(&serde_json::json!({ "jobs": jobs }), "superci");
+        assert_eq!(used(vec![job("acme/app", "SuperCI/cpu=8")]).as_deref(), Some("The last job named it, in acme/app."));
+        assert_eq!(used(vec![job("acme/web", "superci"), job("acme/app", "superci/route"), job("acme/app", "supercii"), job("acme/app", "superci")]).as_deref(), Some("3 of the last 4 jobs named it, in acme/app, acme/web."));
+        assert_eq!(used(["a", "b", "c", "d", "e"].map(|r| job(&format!("acme/{r}"), "superci")).to_vec()).as_deref(), Some("5 of the last 5 jobs named it, in acme/a, acme/b, acme/c and 2 more."));
+        assert_eq!((used(vec![job("acme/app", "ubuntu-24.04")]), used(vec![]), label_in_use(&serde_json::json!({}), "superci")), (None, None, None));
     }
 
     #[test]

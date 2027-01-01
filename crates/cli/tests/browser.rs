@@ -12776,6 +12776,9 @@ mod github_in_browser {
         for args in [&["labels", "create", "acmeci"][..], &["labels", "delete", "superci", "--confirm"]] {
             let o = common::superci(&home, args);
             assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+            // (Taken out by a command, which asks by --confirm alone: it says what may wait now.)
+            let said = String::from_utf8_lossy(&o.stdout).contains("The last job named it, in acme/app. A job that still names superci waits until its workflow names acmeci, or `superci labels create superci` adds it back.");
+            assert_eq!(said, args[1] == "delete", "{}", String::from_utf8_lossy(&o.stdout));
         }
         let (id, queued) = served.github.queue("deploy", "superci", served.now_ms());
         assert_eq!(served.webhook(queued), 202);
@@ -12804,6 +12807,8 @@ mod github_in_browser {
         assert!(job().len() == 1 && job()[0].1["label"] == "superci", "{:?}", job());
         let o = common::superci(&home, &["status"]);
         assert!(!String::from_utf8_lossy(&o.stdout).contains("which was removed"));
+        // (The one workflows are shown stays the new one.)
+        assert_eq!(json(&home, &["labels", "list"]).1["labels"][0], "acmeci");
         let _ = std::fs::remove_dir_all(&home);
     }
 

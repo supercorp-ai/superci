@@ -15397,6 +15397,56 @@ fn a_job_that_names_a_label_taken_out_of_this_ci_is_said_to_wait_and_starts_once
     assert_eq!(waiting(&dropped), none);
 }
 
+/// Many that waited are started a few in each sweep, the next a second later; one GitHub does not answer for is asked
+/// after again in the next; one of an App or a GitLab that is connected no more is let go. Where the runtime goes on
+/// after an answer, each is left to be started then.
+#[test]
+fn jobs_that_waited_for_a_label_are_started_a_few_at_a_time_and_none_is_lost() {
+    let down = std::cell::Cell::new(false);
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        let id = r.url.rsplit_once("/actions/jobs/").filter(|_| r.method == "GET")?.1.parse::<u64>().ok()?;
+        Some(if down.get() { Response::new(502, "application/json", "{}".to_string()) } else { Response::new(200, "application/json", serde_json::json!({ "id": id, "status": "queued", "runner_name": null }).to_string()) })
+    });
+    let (store, wakes, after, cache, clock) = (Mem::default(), Wakes::default(), Afterwards::default(), Cache::default(), MovingClock(std::cell::Cell::new(1_790_000_000_000)));
+    let mut both = Config::new(PLANE_ID.into());
+    both.app = Some(app());
+    both.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    (both.label, both.more_labels) = ("acmeci".into(), vec!["superci".into()]);
+    (both.aws_own, both.aws_own_creds) = own_aws();
+    let dropped = Config { more_labels: vec![], ..both.clone() };
+    let sweep = |config: &Config, timer: &dyn Timer| { let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer, config, cache: &cache, containers: None }.alarm()); };
+    let started = || store.0.borrow().keys().filter(|k| k.starts_with("job:")).count();
+    let kept = || store.0.borrow().keys().filter(|k| k.starts_with("gone-label:")).count();
+    sweep(&both, &wakes);
+    let queue = |id: u64| assert_eq!(block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &dropped, cache: &cache, containers: None }.handle(job_event("queued", id, "acme/app", None))).status, 202);
+    for id in 101..=112 { queue(id) }
+    // (Told of twice: since when it waits stays.)
+    clock.0.set(clock.0.get() + 30_000);
+    queue(101);
+    assert!(store.0.borrow()["gone-label:101"].contains("1790000000000"));
+    // GitHub not answering: none is started, and none is let go.
+    down.set(true);
+    sweep(&both, &wakes);
+    assert_eq!((started(), kept()), (0, 12));
+    down.set(false);
+    sweep(&both, &wakes);
+    assert_eq!((started(), kept()), (10, 2));
+    sweep(&both, &wakes);
+    assert_eq!((started(), kept()), (12, 0));
+    // Of an App, and of a GitLab, connected no more.
+    let of = |more: serde_json::Value| { let mut g = serde_json::json!({ "label": "superci", "repo": "acme/app", "link": "", "at_ms": clock.0.get() }); g.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); g.to_string() };
+    store.0.borrow_mut().insert("gone-label:201".into(), of(serde_json::json!({ "app_id": 999, "github": {} })));
+    store.0.borrow_mut().insert("gone-label:glgone-202".into(), of(serde_json::json!({ "gitlab": ["gone", { "job_id": 202, "status": "pending", "project_id": 1, "project": "acme/app", "pipeline_id": 2, "name": "test", "stage": "", "runner_id": null, "git_ref": null, "tag": false, "default_branch": null }] })));
+    sweep(&both, &wakes);
+    assert_eq!((started(), kept()), (12, 0));
+    // Left for after the answer, where that can be; done once, though it is asked for twice.
+    queue(113);
+    sweep(&both, &after);
+    assert_eq!((started(), after.1.borrow().iter().filter(|w| *w == "label gone-label:113").count()), (12, 1));
+    for _ in 0..2 { block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &after, config: &both, cache: &cache, containers: None }.later(&format!("{PLANE_URL}/webhook"), "label gone-label:113")).unwrap() }
+    assert_eq!((started(), kept()), (13, 0));
+}
+
 /// A label taken out while jobs of it are under way: they are this CI's all the same. One that waits for its machine
 /// gets it, its beginning and its end are heard of, and so is a route job's.
 #[test]
@@ -17204,6 +17254,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         another_superci_that_takes_jobs_labelled_for_this_one_is_said_until_it_does_no_more,
         a_job_that_names_a_label_taken_out_of_this_ci_is_said_to_wait_and_starts_once_it_is_back,
         a_job_taken_before_its_label_was_removed_goes_on_to_its_end,
+        jobs_that_waited_for_a_label_are_started_a_few_at_a_time_and_none_is_lost,
         a_label_taken_out_before_an_update_is_known_by_the_jobs_it_ran,
         a_gitlab_job_that_names_a_label_taken_out_of_this_ci_is_said_to_wait_and_starts_once_it_is_back,
         a_runner_service_known_not_to_be_on_the_organization_gets_no_job_until_it_is,
