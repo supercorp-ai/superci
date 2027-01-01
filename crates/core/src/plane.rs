@@ -4308,11 +4308,15 @@ impl<'a> ControlPlane<'a> {
         Ok(Response::text(202, "ok"))
     }
 
-    /// Whether a queued job's event is one sent again (see `redeliver_failed`) for a job that waits no more: meanwhile it
-    /// began on another job's machine, or ended. A machine for it would wait for nothing. Not known: it waits.
+    /// Whether a queued job's event is one sent again (see `redeliver_failed`), or come long after its job was made
+    /// (GitHub was behind with its events, someone pressed Redeliver on its page), for a job that waits no more: meanwhile
+    /// it began on another job's machine, or ended. A machine for it would wait for nothing. Not known: it waits.
     async fn began_before(&self, req: &Request, ev: &github::JobEvent, app: &App) -> bool {
-        let Some(guid) = req.header("x-github-delivery") else { return false };
-        if !matches!(self.store.get(&format!("redelivered:{guid}")).await, Ok(Some(_))) { return false }
+        // (A job GitHub held back till now, for an approval, is made long before as well: one question more, and it waits.)
+        if ev.created_ms.is_none_or(|at| self.clock.now_ms().saturating_sub(at) <= TOLD_LATE_MS) {
+            let Some(guid) = req.header("x-github-delivery") else { return false };
+            if !matches!(self.store.get(&format!("redelivered:{guid}")).await, Ok(Some(_))) { return false }
+        }
         let Ok(token) = self.installation_token(app, ev.installation_id).await else { return false };
         github::job_status(self.http, &app.api(), &token, &ev.repo, ev.job_id).await.is_ok_and(|s| matches!(s.as_str(), "in_progress" | "completed"))
     }
@@ -9802,6 +9806,8 @@ impl<'a> ControlPlane<'a> {
     }
 }
 
+/// How long after a job was made its event is late: its job is asked after before a machine is started for it.
+const TOLD_LATE_MS: u64 = 10 * 60_000;
 /// How long GitHub keeps what it delivered, and how late it may list one.
 const DELIVERIES_KEPT_MS: u64 = 3 * 86_400_000;
 const LISTED_LATE_MS: u64 = 10 * 60_000;
