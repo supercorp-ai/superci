@@ -1296,6 +1296,37 @@ fn routes_waiting_notice(views: &[PlaneView]) -> String {
     }).collect()
 }
 
+/// The jobs that wait for a label this CI answers to no more, as a control plane's status has them (one from before it
+/// said so: none): each repository's in a sentence, and the label.
+pub fn labels_gone(status: &serde_json::Value) -> Vec<(String, serde_json::Value)> {
+    let now = status["labels"][0].as_str().or(status["label"].as_str()).unwrap_or("superci");
+    status["labels_gone"].as_array().into_iter().flatten().map(|w| {
+        let (jobs, label) = (w["jobs"].as_u64().unwrap_or(1), w["label"].as_str().unwrap_or_default());
+        let (wait, then) = if jobs == 1 { ("1 job waits".to_string(), "the job starts") } else { (format!("{jobs} jobs wait"), "they start") };
+        (format!("{}: {wait} for the label {label}, which was removed. Add it back and {then}, or name {now} in its workflow.", w["repo"].as_str().unwrap_or_default()), w.clone())
+    }).collect()
+}
+
+/// On every page, while jobs wait so: which, with the button that adds the label back. (They are in no list here: none
+/// is this CI's until then.)
+fn labels_gone_notice(views: &[PlaneView]) -> String {
+    let Some(status) = views.get(view::in_use(views)).and_then(|v| v.status.as_ref()) else { return String::new() };
+    labels_gone(status).iter().map(|(said, w)| {
+        let label = esc(w["label"].as_str().unwrap_or_default());
+        format!(r#"<div class="notice warn"><span>{}</span><form method="post" action="/labels"><input type="hidden" name="label" value="{label}"><button class="button secondary sm">Add {label} back</button></form></div>"#, esc(said))
+    }).collect()
+}
+
+/// What would wait, were a label taken out: how many of the latest jobs named it, and where. None: none did.
+pub fn label_in_use(status: &serde_json::Value, label: &str) -> Option<String> {
+    let jobs = status["jobs"].as_array()?;
+    let named: Vec<&serde_json::Value> = jobs.iter().filter(|j| j["label"].as_str().and_then(|l| l.split('/').next()).is_some_and(|l| l.eq_ignore_ascii_case(label))).collect();
+    let repos: std::collections::BTreeSet<&str> = named.iter().filter_map(|j| j["repo"].as_str()).collect();
+    let shown: Vec<&str> = repos.iter().take(3).copied().collect();
+    let more = repos.len() - shown.len();
+    (!named.is_empty()).then(|| format!("{} of the last {} named it, in {}{}.", named.len(), if jobs.len() == 1 { "job".to_string() } else { format!("{} jobs", jobs.len()) }, shown.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() }))
+}
+
 /// Another SuperCI whose machines take jobs labelled for this one, as a control plane's status has it (one from before
 /// it said so: none): the label they share, and that in a sentence.
 pub fn taken_beside(status: &serde_json::Value) -> Option<(String, String)> {
@@ -4513,10 +4544,18 @@ impl Dashboard {
                     if !labels.contains(&label) { return Ok(message(400, "It does not answer to that label", "")) }
                     if labels.len() == 1 { return Ok(message(409, "This is its only label", "Add another first: a control plane answers to at least one.")) }
                     labels.retain(|l| *l != label);
+                    // (Jobs named it lately: what would wait is said before it goes. A command said so itself.)
+                    if let Some(used) = label_in_use(&status, &label).filter(|_| !self.commanding && field("anyway") != "yes") {
+                        let (l, first) = (esc(&label), esc(&labels[0]));
+                        return Ok(superci_core::page::message_with(409, &format!("Jobs still use {label}"), &format!("{} A job that names it after this waits for a runner that never comes. Name <code>{first}</code> in its workflow first.", esc(&used)),
+                            &format!(r#"<form method="post" action="/labels" class="msg-do" style="margin:0"><input type="hidden" name="action" value="remove"><input type="hidden" name="label" value="{l}"><input type="hidden" name="anyway" value="yes"><a class="button primary" href="/?p=settings&tab=general">Keep it</a><button class="button secondary">Remove it anyway</button></form>"#)))
+                    }
                 } else {
                     if label != "superci" { if let Err(e) = superci_core::spec::valid_label(&label) { return Ok(message(400, "That cannot be a label", &esc(&e))) } }
                     labels.retain(|l| *l != label);
-                    labels.insert(0, label);
+                    // (One that jobs wait for is an old one come back: the one shown in examples stays.)
+                    let back = labels_gone(&status).iter().any(|(_, w)| w["label"] == label.as_str());
+                    labels.insert(if back { labels.len() } else { 0 }, label);
                 }
                 let want = json_value(&labels);
                 self.put_secret(&plane, "LABELS", &want.to_string())?;
@@ -5393,7 +5432,7 @@ mark();load()})();</script>"#;
         let page = d.render(section, &views, last);
         // (What GitHub waits for somebody to accept: on Overview, and on the control plane's page, where the sidebar's dot is.)
         let to_accept = views.get(view::in_use(&views)).filter(|_| section_name(section) == "overview" || (section_name(section) == "planes" && lock(planes_inspect()).is_empty())).map(github_view::notice).unwrap_or_default();
-        let html = format!("{}{said_once}{}{}{}{}{}{}{}{to_accept}{page}", place::here().notice(), d.aws_stuck(), d.aws_ended_notice(), d.others_ended_notice(), Dashboard::cloud_says_notice(&views), public_blocked_notice(&views), routes_waiting_notice(&views) + &taken_beside_notice(&views, &page), asking_notice(&views, &page));
+        let html = format!("{}{said_once}{}{}{}{}{}{}{}{to_accept}{page}", place::here().notice(), d.aws_stuck(), d.aws_ended_notice(), d.others_ended_notice(), Dashboard::cloud_says_notice(&views), public_blocked_notice(&views), routes_waiting_notice(&views) + &labels_gone_notice(&views) + &taken_beside_notice(&views, &page), asking_notice(&views, &page));
         // (Each routing form with what the page shows of it: see `with_seen`.)
         let html = match views.get(view::in_use(&views)) { Some(v) => with_seen(&html, v.plane.plane_id(), v.status.as_ref().map(|s| &s["routing"])), None => html };
         let again = if look_again { Some(2) } else { views.get(view::in_use(&views)).and_then(|v| place::here().look_again(section, v)) };
@@ -9789,8 +9828,8 @@ fn queue_cards(v: &PlaneView, pools: impl Fn(Option<AsQueue>) -> String) -> Stri
         let stage = format!(r#"<section class="route-stage" data-mode="{}" data-minute="{}"{preview}><div class="strategy-bar">{strategy}{sample}</div><div class="flow"><canvas data-weave aria-hidden="true"></canvas>{job_node}{core}{pick}</div><div class="route-foot">{toggle}<span class="faint">{}</span><span class="pick-end">{method}</span></div>{notes}</section>"#,
             if auto { "auto" } else { "manual" }, q.auto().unwrap_or(0.0), if active == 1 { "1 active job".to_string() } else { format!("{active} active jobs") });
         let add_id = if is_default { "add-default".to_string() } else { format!("add-{}", q.name) };
-        let sec = format!(r#"<h2>{} <span class="count">{}</span></h2><span class="sec-tools"><span class="order-note"{} aria-live="polite"></span><button type="button" class="button secondary sm" onclick="document.getElementById('{}').showModal()">{}Edit runners</button></span>"#,
-            if auto { "Allowed runners" } else { "Runner order" }, order.len(), if is_default { r#" id="order-note""# } else { "" }, esc(&add_id), ph("SlidersHorizontal"));
+        let sec = format!(r#"<h2>{} <span class="count">{}</span></h2><span class="sec-tools"><span class="order-note"{} aria-live="polite"></span><button type="button" class="button secondary sm" onclick="document.getElementById('{}').showModal()">{ICON_PLUS}Add a runner</button></span>"#,
+            if auto { "Allowed runners" } else { "Runner order" }, order.len(), if is_default { r#" id="order-note""# } else { "" }, esc(&add_id));
         format!("{head}{}", pools(Some(AsQueue { head: sec, note: stage, own: (!is_default).then(|| q.clone()), picked: takes })))
     }).collect()
 }

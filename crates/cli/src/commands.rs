@@ -762,7 +762,9 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             if said.is_empty() { said.push(if page.0.is_empty() { "No runs yet.".into() } else { "No runs hold to that filter.".into() }) }
             said.extend(page_end("runs", &page, more, &next, older));
             said.extend(held.iter().map(|(said, w)| format!("{said} ({})", w["page"].as_str().or(w["link"].as_str()).unwrap_or_default())));
-            Ok(Done { said, data: json!({ "runs": runs, "has_more": more, "next": next, "waiting": held.iter().map(|(_, w)| w).collect::<Vec<_>>() }) })
+            let gone = crate::dashboard::labels_gone(&v.status.clone().unwrap_or_default());
+            said.extend(gone.iter().map(|(said, _)| said.clone()));
+            Ok(Done { said, data: json!({ "runs": runs, "has_more": more, "next": next, "waiting": held.iter().map(|(_, w)| w).collect::<Vec<_>>(), "waiting_for_labels": gone.iter().map(|(_, w)| w).collect::<Vec<_>>() }) })
         }
         ("runs", "retrieve") => {
             let id = w(2);
@@ -1849,13 +1851,17 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             if operation == "delete" { confirmed(args, &would)? }
             let mut d = ready_to_set()?;
             in_use(&d)?;
+            // (What the page asks about before it takes one out: said here once it is.)
+            let used = view(&mut d)?.status.filter(|_| operation == "delete").and_then(|s| crate::dashboard::label_in_use(&s, w(2)));
             apply!(d, args, would, "/labels", &[field("action", if operation == "create" { "add" } else { "remove" }), field("label", w(2))]);
             let v = view(&mut d)?;
             let labels = v.labels();
             // (Runner services in the default queue: a label reaches them only in a route job.)
             let first = labels.first().cloned().unwrap_or_default();
             let named = if crate::dashboard::default_route_services(&v).is_empty() { format!("`runs-on: {first}`") } else { format!("`{first}` in a route job") };
-            Ok(Done { said: vec![format!("It answers to: {}.", labels.join(", ")), format!("In a workflow: {named}.")], data: json!({ "ok": true, "labels": labels }) })
+            let mut said = vec![format!("It answers to: {}.", labels.join(", ")), format!("In a workflow: {named}.")];
+            if let Some(used) = &used { said.push(format!("{used} A job that still names {} waits until its workflow names {first}, or `superci labels create {}` adds it back.", w(2), w(2))) }
+            Ok(Done { said, data: json!({ "ok": true, "labels": labels, "used": used }) })
         }
         ("name", "retrieve") => {
             let name = view(&mut signed_in())?.name();
@@ -2330,6 +2336,8 @@ fn status_lines(v: &Value) -> Vec<String> {
     }
     // (Runs held up by a route job GitHub gave to no runner.)
     for (said, w) in crate::dashboard::routes_waiting(st) { out.push(format!("Route jobs    {said} ({})", w["page"].as_str().or(w["link"].as_str()).unwrap_or_default())) }
+    // (Jobs that wait for a label it answers to no more.)
+    for (said, w) in crate::dashboard::labels_gone(st) { out.push(format!("Old label     {said} (`superci labels create {}`)", w["label"].as_str().unwrap_or_default())) }
     // (Another SuperCI whose machines take these jobs.)
     if let Some((label, said)) = crate::dashboard::taken_beside(st) { out.push(format!("Two SuperCIs  {said} Give this one a label of its own (`superci labels create NAME`), name it in your workflows, then `superci labels delete {label} --confirm`.")) }
     let jobs = st["jobs"].as_array().cloned().unwrap_or_default();
@@ -2464,7 +2472,10 @@ fn jobs(page: &(String, usize, Option<String>)) -> Result<Done> {
     let mut said = jobs.iter().map(job_line).collect::<Vec<_>>();
     if said.is_empty() { said.push(if page.0.is_empty() { "No jobs yet.".into() } else { "No jobs hold to that filter.".into() }) }
     said.extend(page_end("jobs", page, more, &next, older));
-    Ok(Done { said, data: json!({ "jobs": jobs, "has_more": more, "next": next }) })
+    // (Jobs that wait for a label it answers to no more: in no list, for none is its own until the label is back.)
+    let gone = crate::dashboard::labels_gone(&v.status.clone().unwrap_or_default());
+    said.extend(gone.iter().map(|(said, _)| said.clone()));
+    Ok(Done { said, data: json!({ "jobs": jobs, "has_more": more, "next": next, "waiting_for_labels": gone.iter().map(|(_, w)| w).collect::<Vec<_>>() }) })
 }
 
 /// A job in a line: its id, how it stands, what it is, and (its runner, how long, its cost, why it failed or waits).

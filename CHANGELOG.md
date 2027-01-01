@@ -2,6 +2,14 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## Unreleased
+
+A job that names a label you removed no longer waits with nothing said
+
+- **A job that names a label you removed is shown, and one button starts it.** With a label removed in Settings while a workflow still named it, GitHub held that workflow's jobs for a runner that never comes, and the dashboard said that nothing waited. Now every page, `superci status`, `superci jobs list` and `superci runs list` say which repository's jobs wait and for which label. "Add it back" starts the jobs already waiting: nobody has to cancel and re-run them. GitLab's jobs too, and route jobs. Found by [@assaf](https://github.com/assaf) in [#346](https://github.com/supercorp-ai/superci/issues/346).
+- **Removing a label says first which jobs still use it.** Remove took it away at a click. If recent jobs named it, you now see how many and in which repositories, and choose. `superci labels delete` says it too.
+- "Edit runners" over a queue's runners only ever added one, so it is called "Add a runner". A runner already there is changed from the gear in its row. Also from [#346](https://github.com/supercorp-ai/superci/issues/346).
+
 ## 0.34.0 — 2027-01-01
 
 Your computers say why no job comes, with a button that fixes it, and Windows PCs can join

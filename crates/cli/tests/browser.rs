@@ -3454,8 +3454,8 @@ fn each_queue_has_its_card_on_the_runners_page_and_its_runners_are_dragged_there
     b.click("main details.q-pick summary", "");
     b.click(r#"main a[href="/?p=routing&q=release"]"#, "release");
     b.wait(r#"document.querySelector('ol.pools[data-queue="release"]') !== null"#);
-    // (Its label in its head; its runners' section with Edit runners.)
-    assert!(b.text("main").contains("runs-on: superci/queue=release") && b.eval("document.querySelector('#queue-release').innerText").as_str().is_some_and(|t| t.contains("Edit runners")), "{}", b.text("main"));
+    // (Its label in its head; its runners' section with Add a runner.)
+    assert!(b.text("main").contains("runs-on: superci/queue=release") && b.eval("document.querySelector('#queue-release').innerText").as_str().is_some_and(|t| t.contains("Add a runner")), "{}", b.text("main"));
     // Cloudflare dragged first in release's card: saved as release's runners; the default queue's order as it was.
     b.eval(r#"(() => { const list = document.querySelector('ol.pools[data-queue="release"]'), moved = list.querySelector('[data-cloud="cloudflare"]'), first = list.querySelector('.pool'), dt = new DataTransfer();
         moved.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
@@ -3478,7 +3478,7 @@ fn each_queue_has_its_card_on_the_runners_page_and_its_runners_are_dragged_there
     b.click(r#"#queue-release summary[aria-label="Cloudflare settings"]"#, "");
     b.click("#queue-release .step-menu[open] button.danger-item", "Remove from release");
     b.wait(r#"document.querySelector('ol.pools[data-queue="release"]').dataset.order === 'aws-on-demand'"#);
-    b.click("#queue-release .sec-tools button", "Edit runners");
+    b.click("#queue-release .sec-tools button", "Add a runner");
     b.wait("document.getElementById('add-release').open");
     b.click(r#"#add-release button.add-tile[aria-label="Add Cloudflare"]"#, "");
     b.wait(r#"document.querySelector('ol.pools[data-queue="release"]') && document.querySelector('ol.pools[data-queue="release"]').dataset.order === 'aws-on-demand,cloudflare'"#);
@@ -3564,7 +3564,7 @@ fn a_runner_provider_is_taken_out_of_the_order_and_put_back_and_awss_on_demand_m
     until("on-demand taken out", || order().as_array().is_some_and(|o| o.iter().any(|p| p["cloud"] == "aws-on-demand" && p["off"] == true && p["max_jobs"] == 3)));
     b.wait(r#"document.querySelector('li.pool[data-cloud="aws-on-demand"]') === null && !document.body.classList.contains('busy')"#);
     // Put back from Add a runner, where it is said as taken out: at the end of the order, its settings as they were.
-    b.click(".sec-tools button", "Edit runners");
+    b.click(".sec-tools button", "Add a runner");
     b.wait("[...document.querySelectorAll('dialog')].some(d => d.open && d.innerText.includes('Taken out: its settings are kept'))");
     b.click(r#"dialog[open] button.add-tile[aria-label="Add AWS on-demand"]"#, "");
     until("on-demand put back", || order().as_array().is_some_and(|o| o.last().is_some_and(|p| p["cloud"] == "aws-on-demand" && p.get("off").is_none() && p["max_jobs"] == 3)));
@@ -4961,7 +4961,7 @@ fn removing_a_runner_provider_is_refused_while_it_runs_jobs_or_its_cloud_is_not_
     b.goto(&link);
     b.wait(&shows("Machine time"));
     b.click("nav a", "Routing");
-    b.wait(&shows("Edit runners"));
+    b.wait(&shows("Add a runner"));
     for (fields, status, said) in [
         (&[("cloud", "cloudflare"), ("plane", "anotherplane")][..], 409, "Another control plane is in use now"),
         (&[("cloud", "elsewhere")], 400, "Unknown provider"),
@@ -5301,7 +5301,7 @@ fn what_an_aws_account_allows_is_said_in_its_section_as_real_accounts_answered()
         b.goto(&format!("{link}&p=providers"));
         b.wait(&page_shows("Connect provider"));
         b.goto(&format!("{link}&p=routing"));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", reads("Edit runners")));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", reads("Add a runner")));
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -5408,7 +5408,7 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.goto(&format!("{link}&p=providers"));
     b.wait(&format!("{} && !({})", reads("Connect provider"), reads("Through its GitHub App · ")));
     b.goto(&format!("{link}&p=routing"));
-    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane') && !({})", reads("Edit runners"), reads("Blacksmith")));
+    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane') && !({})", reads("Add a runner"), reads("Blacksmith")));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -6287,7 +6287,7 @@ fn every_provider_s_runners_on_an_aws_control_plane_and_then_a_move_to_cloudflar
     let (mut child, link) = common::dashboard(&home);
     for p in ["routing", "planes", "overview"] {
         b.goto(&format!("{link}&c=cfplane00004&p={p}"));
-        b.wait(&page_shows(match p { "routing" => "Edit runners", "planes" => "Control plane", _ => "Machine time" }));
+        b.wait(&page_shows(match p { "routing" => "Add a runner", "planes" => "Control plane", _ => "Machine time" }));
     }
     let _ = child.kill();
     // AWS's machines taken out of the Cloudflare one (its role and their network deleted), then both deleted.
@@ -11912,7 +11912,7 @@ fn removing_a_cloudflare_or_modal_launcher_needs_its_sign_in_or_is_from_superci_
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=routing"));
-    b.wait(&shows("Edit runners"));
+    b.wait(&shows("Add a runner"));
     for (cloud, said) in [("modal", "Sign in with Modal first"), ("cloudflare", "Sign in with Cloudflare first")] {
         let (got, text) = post(&mut b, "/runners/remove", &[("cloud", cloud)]);
         assert!(got == 403 && text.contains(said), "{cloud}: {got} {text}");
@@ -11959,7 +11959,7 @@ fn a_cloud_that_answers_nothing_is_a_note_on_the_pages_which_keep_working() {
     kept["modal"] = serde_json::json!({ "token_id": "ak-modal-for-tests", "token_secret": "as-modal-for-tests", "workspace": "acmeorg" });
     std::fs::write(&file, kept.to_string()).unwrap();
     let (mut child, link) = dashboard(&home);
-    for (p, said) in [("overview", "Machine time"), ("routing", "Edit runners"), ("planes", "AWS · 111111111111")] {
+    for (p, said) in [("overview", "Machine time"), ("routing", "Add a runner"), ("planes", "AWS · 111111111111")] {
         b.goto(&format!("{link}&p={p}"));
         b.wait(&format!("{} && {}", shows(said), page_shows("Modal did not answer (")));
     }
@@ -12039,7 +12039,7 @@ fn a_page_whose_dashboard_stopped_keeps_what_it_showed_marked_stale_and_says_whe
     let home = signed_in(&served);
     let (child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=routing"));
-    b.wait(&format!("{} && !document.body.classList.contains('busy')", shows("Edit runners")));
+    b.wait(&format!("{} && !document.body.classList.contains('busy')", shows("Add a runner")));
     // Stopped: the page keeps what it showed, dimmed, with a bar saying so (its next look finds nothing).
     drop(child);
     b.eval("document.querySelector('.side .nav a[href*=\"p=overview\"]').click()");
@@ -12049,14 +12049,14 @@ fn a_page_whose_dashboard_stopped_keeps_what_it_showed_marked_stale_and_says_whe
     assert!(b.eval("location.search.includes('p=routing') && document.querySelector('.side .nav a[aria-current=true]').href.includes('p=routing')").as_bool() == Some(true));
     if let Some(at) = std::env::var_os("SUPERCI_SHOTS") { std::thread::sleep(std::time::Duration::from_millis(500)); b.screenshot(&std::path::Path::new(&at).join("stale-stopped.png")) }
     assert!(bar.contains("The dashboard stopped.") && bar.contains("Run superci dashboard again."), "{bar}");
-    assert!(b.eval("document.querySelector('main').innerText.includes('Edit runners')").as_bool() == Some(true), "what it showed is kept");
+    assert!(b.eval("document.querySelector('main').innerText.includes('Add a runner')").as_bool() == Some(true), "what it showed is kept");
     assert_eq!(b.eval("getComputedStyle(document.querySelector('main > .cards, main > section, main > div:not(.stale-bar)')).pointerEvents").as_str(), Some("none"), "nothing on it can be pressed");
     // A new one on the same address: it does not take this tab's old key, which is said; nothing else changes.
     let port = link.split(':').nth(2).and_then(|p| p.split('/').next()).unwrap().to_string();
     let (mut child, _) = common::dashboard_with(&home, &[("SUPERCI_PORT", &port)]);
     b.wait("document.getElementById('stale-bar') && document.getElementById('stale-bar').innerText.includes('A new dashboard is running.')");
     if let Some(at) = std::env::var_os("SUPERCI_SHOTS") { b.screenshot(&std::path::Path::new(&at).join("stale-new.png")) }
-    assert!(b.eval("document.querySelector('main').innerText.includes('Edit runners')").as_bool() == Some(true));
+    assert!(b.eval("document.querySelector('main').innerText.includes('Add a runner')").as_bool() == Some(true));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -16973,7 +16973,7 @@ mod dashboard_suite_in_browser {
         has(run_link.trim_start_matches("/?p="), &["Run from a computer: it has no page at GitHub.", "Passed", "tests"]);
         let shown = has(&format!("job&id={id}"), &["tests", "Run from a computer", "Execution Passed", "Its start", "Job log", "Raw log"]);
         assert!(shown.contains("from queued to running"), "{shown}");
-        has("routing", &["Edit runners", "Jobs at once", "Monthly spend"]);
+        has("routing", &["Add a runner", "Jobs at once", "Monthly spend"]);
         has("providers", &["Providers", "Connect provider", "AWS", "Modal", "Cloudflare"]);
         // (Its workflows; the default machine under Settings.)
         has("workflows", &["Workflows", "Set up workflow", "ci.yml local/checkout"]);
@@ -19758,7 +19758,7 @@ fn aws_runners_are_connected_once_by_the_stacks_report_and_runners_shows_them() 
     let home = common::home(&served);
     let (mut child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=routing"));
-    b.wait(&format!("{} && {}", shows("Edit runners"), shows("AWS")));
+    b.wait(&format!("{} && {}", shows("Add a runner"), shows("AWS")));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -20564,7 +20564,7 @@ fn what_the_cli_reads_and_the_keys_it_makes_are_what_the_dashboard_shows() {
     let _ = std::fs::remove_dir_all(&dir);
     let (mut child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=routing"));
-    b.wait(&shows("Edit runners"));
+    b.wait(&shows("Add a runner"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }

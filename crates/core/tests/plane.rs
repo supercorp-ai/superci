@@ -15352,7 +15352,8 @@ fn a_job_that_names_a_label_taken_out_of_this_ci_is_said_to_wait_and_starts_once
     let on = |config: &Config, r: Request| block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config, cache: &cache, containers: None }.handle(r));
     let sweep = |config: &Config| { let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config, cache: &cache, containers: None }.alarm()); };
     let run = |config: &Config, r: Request| assert_eq!(on(config, r).status, 202);
-    let waiting = |config: &Config| json(&on(config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")))["labels_gone"].clone();
+    // (As the pages read it: a control plane that does not say it says of none.)
+    let waiting = |config: &Config| serde_json::json!(json(&on(config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")))["labels_gone"].as_array().cloned().unwrap_or_default());
     let is = |repo: &str, jobs: u64| serde_json::json!({ "label": "superci", "repo": repo, "jobs": jobs, "link": format!("https://github.com/{repo}/actions/runs/3") });
     let later = |ms: u64| clock.0.set(clock.0.get() + ms);
     let started = |id: u64| store.0.borrow().contains_key(&format!("job:{id}"));
@@ -15373,6 +15374,9 @@ fn a_job_that_names_a_label_taken_out_of_this_ci_is_said_to_wait_and_starts_once
     // Taken by another's runner, and cancelled: neither waits.
     run(&dropped, labelled("in_progress", 9, "acme/web", Some("tryci-gm8muzk538gi-9"), "superci"));
     run(&dropped, labelled("completed", 12, "acme/app", None, "superci/route"));
+    // (That another's runner takes the label's jobs is known now: it has ten minutes to come for one.)
+    assert_eq!(waiting(&dropped), none);
+    later(540_000);
     assert_eq!(waiting(&dropped), serde_json::json!([is("acme/app", 1)]));
     // One that ended at GitHub with nothing told of it.
     run(&dropped, labelled("queued", 13, "acme/app", None, "superci"));
@@ -15391,6 +15395,46 @@ fn a_job_that_names_a_label_taken_out_of_this_ci_is_said_to_wait_and_starts_once
     assert_eq!(waiting(&dropped), serde_json::json!([is("acme/app", 1)]));
     later(1);
     assert_eq!(waiting(&dropped), none);
+}
+
+/// A label taken out while jobs of it are under way: they are this CI's all the same. One that waits for its machine
+/// gets it, its beginning and its end are heard of, and so is a route job's.
+#[test]
+fn a_job_taken_before_its_label_was_removed_goes_on_to_its_end() {
+    let (status, busy) = (std::cell::Cell::new("waiting"), std::cell::Cell::new(false));
+    let clouds = With(FakeClouds::default(), github_saying(&status, &busy));
+    let (store, wakes, cache, own) = (Mem::default(), Wakes::default(), Cache::default(), OwnContainers::default());
+    let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+    let mut both = Config::new(PLANE_ID.into());
+    both.app = Some(app());
+    both.containers = true;
+    (both.label, both.more_labels) = ("acmeci".into(), vec!["superci".into()]);
+    let dropped = Config { more_labels: vec![], ..both.clone() };
+    let plane = |config: &Config, r: Option<Request>| {
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config, cache: &cache, containers: Some(&own) };
+        match r { Some(r) => assert_eq!(block_on(plane.handle(r)).status, 202), None => block_on(plane.alarm()).unwrap() }
+    };
+    let starts = || own.0.borrow().iter().filter(|c| c.starts_with("start")).count();
+    // Held by GitHub, for an approval: it waits with no machine.
+    plane(&both, Some(labelled("queued", 7, "acme/app", None, "superci/cpu=2")));
+    clock.0.set(clock.0.get() + 61_000);
+    plane(&both, None);
+    assert_eq!((starts(), job(&store, 7)["state"].as_str()), (1, Some("waiting")));
+    // Its label taken out, then approved: it gets the machine it asked for.
+    status.set("queued");
+    clock.0.set(clock.0.get() + 60_000);
+    plane(&dropped, None);
+    assert_eq!((starts(), job(&store, 7)["state"].as_str(), job(&store, 7)["cpu"].as_u64()), (2, Some("launched"), Some(2)), "{}", job(&store, 7));
+    let runner = format!("superci-{PLANE_ID}-7");
+    plane(&dropped, Some(labelled("in_progress", 7, "acme/app", Some(&runner), "superci/cpu=2")));
+    assert_eq!(superci_core::records::job_status(&job(&store, 7)), "running");
+    plane(&dropped, Some(concluded(7, &runner, "success")));
+    assert_eq!(superci_core::records::job_status(&job(&store, 7)), "passed");
+    // A route job that waited, cancelled at GitHub.
+    store.0.borrow_mut().insert("route:20".into(), serde_json::json!({ "job_id": 20, "repo": "acme/app", "installation_id": 42, "label": "superci/route", "state": "queued", "at_ms": clock.0.get() }).to_string());
+    plane(&dropped, Some(labelled("completed", 20, "acme/app", None, "superci/route")));
+    let route: serde_json::Value = serde_json::from_str(&store.0.borrow()["route:20"]).unwrap();
+    assert_eq!((route["state"].as_str(), route["ended_ms"].as_u64()), (Some("failed"), Some(clock.0.get())), "{route}");
 }
 
 /// A label taken out before this CI kept which it had: known by the jobs it ran under it.
@@ -17159,6 +17203,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         what_an_app_asks_an_organization_for_anew_is_put_off_until_an_owner_accepts_and_then_used_at_once,
         another_superci_that_takes_jobs_labelled_for_this_one_is_said_until_it_does_no_more,
         a_job_that_names_a_label_taken_out_of_this_ci_is_said_to_wait_and_starts_once_it_is_back,
+        a_job_taken_before_its_label_was_removed_goes_on_to_its_end,
         a_label_taken_out_before_an_update_is_known_by_the_jobs_it_ran,
         a_gitlab_job_that_names_a_label_taken_out_of_this_ci_is_said_to_wait_and_starts_once_it_is_back,
         a_runner_service_known_not_to_be_on_the_organization_gets_no_job_until_it_is,
