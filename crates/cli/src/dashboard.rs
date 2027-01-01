@@ -7112,6 +7112,7 @@ jobs:
                     (true, Some("temporarily_disabled")) => ("open", format!("GitLab paused its webhook after failed deliveries{}", p["hook_paused_until"].as_str().map(|u| format!(", until {}", u.get(..16).unwrap_or(u).replace('T', " "))).unwrap_or_default())),
                     (true, Some("disabled")) => ("bad", "GitLab disabled its webhook after failed deliveries: turn it off and on again".to_string()),
                     (true, _) => ("good", "Its jobs with your label run here".to_string()),
+                    _ if p["unread"] == true => ("open", "GitLab did not say whether its jobs come here".to_string()),
                     _ => ("", String::new()),
                 };
                 row(dot, &esc(p["path"].as_str().unwrap_or_default()), &esc(&sub),

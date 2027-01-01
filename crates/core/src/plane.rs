@@ -2826,9 +2826,9 @@ impl<'a> ControlPlane<'a> {
                 let Some(gl) = self.gitlab_by(body["gitlab"].as_str().unwrap_or_default()) else { return Ok(Response::text(409, "GitLab is not connected")) };
                 let hook = format!("{plane_url}/gitlab/webhook");
                 let ids: Vec<(u64, bool)> = if body["refresh"] == true {
-                    gitlab::projects(self.http, gl, &hook).await?.into_iter().filter(|p| p.enabled).map(|p| (p.id, true)).collect()
+                    gitlab::sending(self.http, gl, &hook).await?.into_iter().map(|p| (p.id, true)).collect()
                 } else if body["all_off"] == true {
-                    gitlab::projects(self.http, gl, &hook).await?.into_iter().filter(|p| p.enabled).map(|p| (p.id, false)).collect()
+                    gitlab::sending(self.http, gl, &hook).await?.into_iter().map(|p| (p.id, false)).collect()
                 } else if body["all_on"] == true {
                     gitlab::projects(self.http, gl, &hook).await?.into_iter().filter(|p| !p.enabled).map(|p| (p.id, true)).collect()
                 } else { vec![(body["id"].as_u64().ok_or("which project?")?, body["enabled"] == true)] };
@@ -3108,7 +3108,7 @@ impl<'a> ControlPlane<'a> {
         let (mut projects, mut runners, mut installations) = (0, 0, 0);
         for gl in self.config.gitlabs() {
             let hook = format!("{plane_url}/gitlab/webhook");
-            for p in gitlab::projects(self.http, gl, &hook).await?.into_iter().filter(|p| p.enabled) {
+            for p in gitlab::sending(self.http, gl, &hook).await? {
                 gitlab::set_project(self.http, gl, p.id, &hook, false).await?;
                 projects += 1;
             }
@@ -3204,7 +3204,7 @@ impl<'a> ControlPlane<'a> {
         let mut projects = 0;
         for gl in self.config.gitlabs().filter(|_| from.starts_with("https://")) {
             let (old, new) = (format!("{from}/gitlab/webhook"), format!("{plane_url}/gitlab/webhook"));
-            for p in gitlab::projects(self.http, gl, &old).await?.into_iter().filter(|p| p.enabled) {
+            for p in gitlab::sending(self.http, gl, &old).await? {
                 gitlab::set_project(self.http, gl, p.id, &new, true).await?;
                 gitlab::set_project(self.http, gl, p.id, &old, false).await?;
                 projects += 1;
@@ -9677,7 +9677,9 @@ impl<'a> ControlPlane<'a> {
                 Some((p, at)) if now.saturating_sub(at) < 15 * 60_000 => p,
                 _ => {
                     let Ok(all) = gitlab::projects(self.http, gl, &format!("{plane_url}/gitlab/webhook")).await else { continue };
-                    let on: Vec<(u64, String)> = all.into_iter().filter(|p| p.enabled).map(|p| (p.id, p.path)).collect();
+                    // (One GitLab did not say this of: as it was.)
+                    let was: Vec<u64> = kept.into_iter().flat_map(|(p, _)| p).map(|(id, _)| id).collect();
+                    let on: Vec<(u64, String)> = all.into_iter().filter(|p| p.enabled || (p.unread && was.contains(&p.id))).map(|p| (p.id, p.path)).collect();
                     let _ = put_json(self.store, &known, &(on.clone(), now)).await;
                     on
                 }
