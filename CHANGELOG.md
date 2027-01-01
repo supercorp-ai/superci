@@ -4,7 +4,7 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 
 ## 0.35.0 — 2027-01-01
 
-A job that names a label you removed no longer waits with nothing said
+A job stuck on a label you removed is shown, and one button starts it
 
 - **A job that names a label you removed is shown, and one button starts it.** With a label removed in Settings while a workflow still named it, GitHub held that workflow's jobs for a runner that never comes, and the dashboard said that nothing waited. Now every page, `superci status`, `superci jobs list` and `superci runs list` say which repository's jobs wait and for which label. "Add it back" starts the jobs already waiting: nobody has to cancel and re-run them. GitLab's jobs too, and route jobs. Found by [@assaf](https://github.com/assaf) in [#346](https://github.com/supercorp-ai/superci/issues/346).
 - **Removing a label says first which jobs still use it.** Remove took it away at a click. If recent jobs named it, you now see how many and in which repositories, and choose. `superci labels delete` says it too.
@@ -15,7 +15,7 @@ A job that names a label you removed no longer waits with nothing said
 - Setting up `superci server` goes on for as long as you are at it. It ended an hour after the link was opened, and then said "You are signed out" with a button that led nowhere. Now it ends after an hour without use, and says how to get another link.
 - While a control plane does not answer, commands say so and fail. `superci jobs list` said "No jobs yet", `superci limits retrieve` said $0.00 and `superci keys list` said there were no keys, as if they had been told so.
 
-Thanks to [@philzx](https://github.com/philzx), who asked for a control plane without a cloud account and said exactly what it needs, and to [@assaf](https://github.com/assaf), who wrote down each place where the labels and the address led them astray.
+Thanks to [@assaf](https://github.com/assaf), who wrote down each place where the labels and the address led them astray.
 
 ## 0.34.0 — 2027-01-01
 
