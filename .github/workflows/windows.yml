@@ -260,15 +260,25 @@ jobs:
           if ($p.ExitCode) { throw "the installer ended with $($p.ExitCode)" }
           $app = Join-Path $env:LOCALAPPDATA "Programs\SuperCI"
           foreach ($f in "SuperCI.exe", "superci_native.dll", "version", "Assets\SuperCI.ico", "Assets\Fonts\InterVariable.ttf", "Assets\Fonts\Inter-LICENSE.txt") { if (-not (Test-Path (Join-Path $app $f))) { throw "not installed: $f" } }
+          function Offered { $r = Get-Item HKCU:\Software\RegisteredApplications -ErrorAction SilentlyContinue; if ($r) { foreach ($n in $r.Property) { $c = Get-ItemProperty "HKCU:\$($r.GetValue($n))\URLAssociations" -ErrorAction SilentlyContinue; if ($c -and $c.superci) { $n } } } }
+          # (The copy drawn from above is offered for them as well.)
+          $others = @(Offered)
           # (With SuperCI open, as it mostly is: closed first, or it goes on and its files stay.)
           $env:SUPERCI_HOST_PROGRAM = (Resolve-Path apps/windows/fixtures/superci-host.cmd).Path
           Start-Process (Join-Path $app "SuperCI.exe") -ArgumentList "--background"
           Start-Sleep 12
           if (-not (Get-Process SuperCI -ErrorAction SilentlyContinue)) { throw "SuperCI did not open" }
+          # (What it registers itself, for its links and, where that is turned on in it, for the sign-in: gone with it.)
+          $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          Set-ItemProperty $run SuperCI "`"$app\SuperCI.exe`" --background"
+          $its = @(Offered | Where-Object { $others -notcontains $_ })
+          if (-not $its) { throw "its links are not registered where this looks for them" }
           $p = Start-Process (Join-Path $app "unins000.exe") -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -PassThru -Wait
           Start-Sleep 3
           if (Get-Process SuperCI -ErrorAction SilentlyContinue) { throw "it still runs after uninstalling" }
           if (Test-Path (Join-Path $app "SuperCI.exe")) { throw "still there after uninstalling" }
+          if (Offered | Where-Object { $its -contains $_ }) { throw "its links still go to it after uninstalling" }
+          if ((Get-Item $run).Property -contains "SuperCI") { throw "it is still opened at sign-in after uninstalling" }
       # (Windows' own PowerShell: UI Automation, which it presses what it finds with, is not in the newer one.)
       - name: Used as a person does
         shell: powershell

@@ -505,6 +505,13 @@ mod tests {
         assert!(of(&v).contains("is not connected to GitHub yet No jobs can come until it is. Connect GitHub"), "{}", of(&v));
         v.github = false;
         assert!(of(&v).contains("Connect GitHub"));
+        // (Said above every page there: not again here.)
+        struct Says;
+        impl place::Place for Says { fn notice(&self) -> String { "GitHub is not connected yet".into() } }
+        place::OF_THIS_TEST.with(|p| p.set(Some(&Says)));
+        let there = of(&v);
+        place::OF_THIS_TEST.with(|p| p.set(None));
+        assert_eq!(there, "");
         v.gitlab = true;
         assert_eq!(of(&v), "");
         // In the default order; in another queue's alone; in none.
@@ -516,6 +523,24 @@ mod tests {
         assert_eq!(of(&v), "");
         v.status.as_mut().unwrap()["queues"][1]["order"] = json!(["aws"]);
         assert_eq!(of(&v), "No jobs are sent to your computers They are not in the order that jobs go by. Change the order");
+    }
+
+    /// Routing before any job ran, for a queue whose plain label goes past its computers: who takes its jobs is picked; or
+    /// nobody does, and they wait, or fail.
+    #[test]
+    fn routing_shows_where_jobs_that_skip_computers_go_before_any_ran() {
+        let shown = |order: &[&str], more: Value| {
+            let v = ci(order, json!([mac("MacBook Pro", json!({}))]), json!([skip(&["MacBook Pro"], more)]));
+            let html = super::super::queue_cards(&v, |a| super::super::pools_card(&v, &Default::default(), None, a));
+            let picked: Vec<String> = html.split("<li class=\"pool step").skip(1).filter(|r| r.starts_with(" selected")).map(|r| r.split("data-cloud=\"").nth(1).unwrap().split('"').next().unwrap().to_string()).collect();
+            (plain(&html), picked)
+        };
+        let (beside, picked) = shown(&["computers", "aws"], json!({ "to": "aws", "never": false, "first": true }));
+        assert!(picked == ["aws"] && beside.contains("AWS spot Takes them") && beside.contains("Selected"), "{picked:?} {beside}");
+        for (more, says) in [(json!({}), "Nowhere yet Jobs wait"), (json!({ "never": false, "fails": true }), "Nowhere yet Jobs fail")] {
+            let (alone, picked) = shown(&["computers"], more);
+            assert!(picked.is_empty() && alone.contains(says) && !alone.contains("Selected"), "{says}: {alone}");
+        }
     }
 
     /// A job that waits for a computer, or went past one: said on its page, in a list and on Overview, with a link to what

@@ -103,6 +103,16 @@ fn a_computers_app_is_told_the_page_where_each_thing_left_is_done() {
     assert_eq!(lacks(&config)[1], format!("arch Fix this {at}/computers"));
 }
 
+/// SuperCI's own way of each: a command, of the queue it is for where that is not the default one.
+#[test]
+fn what_a_job_waits_for_is_done_by_a_command_too() {
+    let of = |to: To| ways::Commands.way(to);
+    assert_eq!([of(To::Computers), of(To::CodeHost), of(To::Order("web"))], ["`superci hosts list`", "`superci connections create github OWNER`", "`superci runners order CLOUD... --queue=web`"]);
+    let machine = |queue, arch, size| of(To::Machine { queue, arch, size });
+    assert_eq!([machine("standard", Some("arm64"), None), machine("web", None, Some((2, 7))), machine("web", Some("arm64"), Some((2, 7)))],
+        ["`superci machine update --arch=arm64`", "`superci machine update --cpu=2 --ram=7 --queue=web`", "`superci machine update --arch=arm64 --cpu=2 --ram=7 --queue=web`"]);
+}
+
 /// No message names a command by itself, or whoever has none would read it: each is said by `ways`. (But those read
 /// beside the command they name: what a computer asks a cloud to be allowed, and what a team's own people are told.)
 #[test]

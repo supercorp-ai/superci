@@ -64,7 +64,7 @@ impl<'a> ControlPlane<'a> {
             }
         };
         let public = read["public"] == true;
-        let base = self.config.labels().first().cloned().unwrap_or_else(|| "superci".into());
+        let base = self.config.label.clone();
         let mut said = std::collections::BTreeMap::<String, Option<String>>::new();
         for f in read["files"].as_array_mut().into_iter().flatten() {
             let jobs: Vec<Value> = f["jobs"].as_array().cloned().unwrap_or_default();
@@ -177,6 +177,10 @@ mod tests {
         let job = |name: &str, label: &str, to: &str, how: &str| json!({ "name": name, "labels": [label], "created_at": "2026-12-30T09:59:58Z", "started_at": "2026-12-30T10:00:00Z", "completed_at": format!("2026-12-30T10:{to}Z"), "conclusion": how });
         let jobs = jobs_of(&json!({ "jobs": [job("test (1)", "ubuntu-latest", "02:00", "success"), job("test (2)", "ubuntu-latest", "05:00", "skipped"), job("(odd)", "macos-15", "00:30", "skipped")] }));
         assert_eq!(jobs, [json!({ "name": "test", "labels": ["ubuntu-latest"], "legs": 2, "ms": 300_000, "skipped": false, "made_at": "2026-12-30T09:59:58Z" }), json!({ "name": "(odd)", "labels": ["macos-15"], "legs": 1, "ms": 30_000, "skipped": true, "made_at": "2026-12-30T09:59:58Z" })]);
+        // (The same name on another system is another job; skipped only where every leg was; a name that ends in no leg.)
+        let jobs = jobs_of(&json!({ "jobs": [job("test (linux)", "ubuntu-latest", "02:00", "success"), job("test (mac)", "macos-15", "03:00", "success"), job("nightly (1)", "ubuntu-latest", "00:00", "skipped"), job("nightly (2)", "ubuntu-latest", "00:00", "skipped"), job("nightly (3)", "ubuntu-latest", "01:00", "success")] }));
+        assert_eq!(jobs.iter().map(|j| format!("{} {} {} {}", j["name"].as_str().unwrap(), j["labels"][0].as_str().unwrap(), j["legs"], j["skipped"])).collect::<Vec<_>>(), ["test ubuntu-latest 1 false", "test macos-15 1 false", "nightly ubuntu-latest 3 false"]);
+        assert_eq!(["lint (quick) again", " (1)", "test (1)"].map(without_leg), ["lint (quick) again", " (1)", "test"]);
         assert_eq!(jobs_of(&json!({})), Vec::<Value>::new());
         assert_eq!(took_ms(&json!({ "started_at": null })), 0);
         assert_eq!(["deploy-web", "Sign and publish", "build / release", "design", "test"].map(puts_out), [true, true, true, false, false]);

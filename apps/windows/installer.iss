@@ -1,6 +1,7 @@
 ; SuperCI for Windows' installer (Inno Setup): for the person alone (no administrator), into their programs folder;
 ; the app, its native library and superci-host side by side; opened at sign-in when they ask (the app's own setting
-; after that). Uninstalling closes the app and stops its host first. Built by the publish workflow:
+; after that). Uninstalling closes the app, has it give up its links and its start at sign-in, and stops its host. Built
+; by the publish workflow:
 ;   iscc /DVersion=0.27.0 /DFiles=out /DOut=host apps\windows\installer.iss
 #ifndef Version
   #define Version "0.0.0"
@@ -111,6 +112,8 @@ var
 begin
   if Step <> usUninstall then Exit;
   CloseApp;
+  // (What the app registered itself: its links, and to be opened at sign-in where that was turned on in it.)
+  Exec(ExpandConstant('{app}\SuperCI.exe'), '--forget', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Home := SuperCIHome;
   Host := Home + '\bin\superci-host.exe';
   if not FileExists(Host) then Exit;
@@ -130,4 +133,7 @@ begin
   DeleteFile(Home + '\host-at');
   RemoveDir(Home + '\bin');
   RemoveDir(Home);
+  // (And the app's own settings and log.)
+  DelTree(ExpandConstant('{userappdata}\SuperCI'), True, True, True);
+  DelTree(ExpandConstant('{localappdata}\SuperCI'), True, True, True);
 end;

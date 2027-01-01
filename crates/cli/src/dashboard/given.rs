@@ -490,6 +490,11 @@ mod tests {
         let (gh, gl) = (first_job(&v(true), false), first_job(&v(false), false));
         assert!(gh.contains(r#"href="/?p=workflows&move=1""#) && gh.contains("Waiting for your first job") && !gh.contains("tags: ["), "{gh}");
         assert!(gl.contains("tags: [superci]") && !gl.contains("runs-on:"), "{gl}");
+        // (GitHub's App made and not installed yet: its line alone. For arm64 computers alone it names that, and says why.)
+        let made = PlaneView { installed: false, ..v(true) };
+        let (any, arm) = (first_job(&made, false), first_job(&made, true));
+        assert!(any.contains(r#"<span class="add">runs-on: superci</span>"#) && !any.contains("tags: [") && !any.contains("arm64"), "{any}");
+        assert!(arm.contains(r#"<span class="add">runs-on: superci/arch=arm64</span>"#) && arm.contains("Your computers are arm64, so the label says that too"), "{arm}");
         assert_eq!((in_box("\na"), in_box("a<")), ("\n\na".into(), "a&lt;".into()));
     }
 

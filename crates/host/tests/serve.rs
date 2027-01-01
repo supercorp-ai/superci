@@ -1104,18 +1104,22 @@ fn what_is_left_until_jobs_come_and_what_it_takes_is_there_for_its_app() {
     }
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
     let (keep, at) = (seen.clone(), folder.join("status.json"));
+    // (Asked at every fifth hello while something is left, and told nothing of it between.)
+    let every_fifth = |of: [&'static str; 4]| of.into_iter().flat_map(|a| [Some((200, a))].into_iter().chain((0..4).map(|_| Some((200, "{}"))))).chain([Some((401, REMOVED))]).collect::<Vec<_>>();
     // (As it stands after each answer: read before the next is given.)
-    let (plane, asked) = scripted_as(vec![Some((200, "{}")), Some((200, FIRST)), Some((200, FIRST)), Some((200, THEN)), Some((200, LAST)), Some((401, REMOVED))],
+    let (plane, asked) = scripted_as(every_fifth([FIRST, FIRST, THEN, LAST]),
         move |_| keep.lock().unwrap().push(std::fs::read_to_string(&at).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()));
     std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
     let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &[]);
     assert_eq!(code, Some(1), "{said}");
-    for a in asked.join().unwrap() { assert_eq!(serde_json::from_str::<serde_json::Value>(a.split("\r\n\r\n").nth(1).unwrap()).unwrap()["lacks"], true, "{a}") }
+    let asks = |asked: Vec<String>| asked.iter().map(|a| serde_json::from_str::<serde_json::Value>(a.split("\r\n\r\n").nth(1).unwrap()).unwrap()["lacks"] == true).collect::<Vec<_>>();
+    // (With only who comes first left to say, which is nothing to do: once a minute.)
+    assert_eq!(asks(asked.join().unwrap()), (0..21).map(|n| [0, 5, 10, 15].contains(&n)).collect::<Vec<_>>());
     let seen = seen.lock().unwrap();
     let ci = |n: usize| seen[n]["joins"][0].clone();
     let of = |body: &str| serde_json::from_str::<serde_json::Value>(body).unwrap()["lacks"].clone();
-    assert!(ci(1)["plane"] == plane.as_str() && ci(1).get("name").is_none() && ci(1).get("lacks").is_none(), "{}", ci(1));
-    for (n, body) in [(2, FIRST), (3, FIRST), (4, THEN), (5, LAST)] { assert_eq!((&ci(n)["name"], &ci(n)["lacks"]), (&serde_json::json!("Acme"), &of(body)), "{n}") }
+    assert_eq!(ci(1)["plane"], plane.as_str());
+    for (n, body) in [(1, FIRST), (5, FIRST), (6, FIRST), (10, FIRST), (11, THEN), (15, THEN), (16, LAST), (20, LAST)] { assert_eq!((&ci(n)["name"], &ci(n)["lacks"]), (&serde_json::json!("Acme"), &of(body)), "{n}") }
     let lines = |what: &str| said.lines().filter(|l| l.contains(what)).collect::<Vec<_>>();
     assert_eq!(lines("not connected"), ["Acme is not connected to GitHub yet. No jobs can come until it is. Connect GitHub: https://ci.acme.dev/connect"]);
     assert_eq!(lines("superci wait"), ["Jobs with runs-on: superci wait. They ask for an x64 machine, and this Mac runs arm64 ones. Run x64 jobs too: superci-host serve --x64-jobs=true, or in SuperCI for Mac under Images & cache."]);
@@ -1127,6 +1131,16 @@ fn what_is_left_until_jobs_come_and_what_it_takes_is_there_for_its_app() {
     for (k, bytes) in [("linux", 30_000), ("x64", 20_000), ("downloads", 10_000), ("caches", 12_000)] { assert!(takes(k) >= bytes, "{k}: {}", seen[1]["takes"]) }
     assert!(takes("jobs") == 0 && !folder.join("jobs/none").exists(), "{}", seen[1]["takes"]);
     assert_eq!(takes("all"), ["linux", "x64", "macos", "own_images", "downloads", "caches", "jobs"].map(takes).iter().sum::<u64>());
+    // A control plane from before it said any of it: neither is there, and it is asked again in a minute.
+    let (keep, at) = (std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new())), folder.join("status.json"));
+    let before = keep.clone();
+    let (plane, asked) = scripted_as((0..21).map(|_| Some((200, "{}"))).chain([Some((401, REMOVED))]).collect(),
+        move |_| keep.lock().unwrap().push(std::fs::read_to_string(&at).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()));
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
+    assert_eq!(ended(&["serve", &format!("--folder={}", folder.display())], &[]).0, Some(1));
+    assert_eq!(asks(asked.join().unwrap()), (0..22).map(|n| n == 0 || n == 20).collect::<Vec<_>>());
+    let ci = before.lock().unwrap()[1]["joins"][0].clone();
+    assert!(ci["plane"] == plane.as_str() && ci.get("name").is_none() && ci.get("lacks").is_none(), "{ci}");
 }
 
 /// The image of macOS or x64 jobs is kept though a Mac takes no more of them, and goes when it is asked for: not while
@@ -1159,6 +1173,16 @@ fn the_image_of_jobs_a_mac_takes_no_more_is_deleted_when_asked() {
     let making: Vec<std::fs::File> = ["macos.lock", "x64/disk.lock"].iter().map(|l| { let f = std::fs::File::open(folder.join(l)).unwrap(); f.lock().unwrap(); f }).collect();
     for of in ["macos", "x64"] { refused(of, "It is still being made. Delete it once that is over.") }
     drop(making);
+    // One of its folders that this person may not empty: said, with why.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let may = |mode: u32| std::fs::set_permissions(folder.join("x64/disks"), std::fs::Permissions::from_mode(mode)).unwrap();
+        may(0o500);
+        refused("x64", "It could not be deleted: ");
+        may(0o700);
+        assert!(folder.join("x64/disks/a.ext4").exists());
+    }
 
     // Off, while its service runs: gone, the older macOS with it, and no longer counted there.
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));

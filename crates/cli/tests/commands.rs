@@ -408,8 +408,11 @@ fn a_checkouts_workflows_are_read_and_each_job_routed_through_superci_with_forks
     std::fs::write(dir.join(".github/workflows/routed.yml"), "on: push\njobs:\n  superci:\n    uses: supercorp-ai/superci/.github/workflows/route.yml@v0\n    with:\n      jobs: |\n        build: superci\n  build:\n    needs: superci\n    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).build }}\n").unwrap();
     assert!(!String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stdout).contains(route));
     std::fs::remove_file(dir.join(".github/workflows/routed.yml")).unwrap();
-    // No workflows: said.
+    // One whose jobs all stay as they are: nothing is asked of the control plane, and nothing written.
     std::fs::remove_file(dir.join(".github/workflows/ci.yml")).unwrap();
+    assert!(String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stdout).contains(".github/workflows/release.yaml  ship  left as it is: runs-on [self-hosted, linux]"));
+    assert!(String::from_utf8_lossy(&in_dir(&["workflows", "update"]).stdout).contains("Every job that can be routed is."));
+    // No workflows: said.
     std::fs::remove_file(dir.join(".github/workflows/release.yaml")).unwrap();
     assert!(String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stderr).contains("No workflows here"));
     let _ = std::fs::remove_dir_all(&home);
@@ -1905,6 +1908,9 @@ fn workspaces_kept_signed_out_or_in_another_account_only_are_listed_as_they_stan
     let empty = common::temp("no-workspaces");
     let o = common::command(&empty).args(["status", "--workspace=default"]).output().unwrap();
     assert!(o.status.code() == Some(3) && String::from_utf8_lossy(&o.stderr).contains("SuperCI is not signed in on this computer."), "{}", String::from_utf8_lossy(&o.stderr));
+    // (Nothing is set there either.)
+    let o = common::command(&empty).args(["runners", "update", "computers", "--without=x64", "--workspace=default"]).output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stdout).is_empty(), "{}", String::from_utf8_lossy(&o.stderr));
     // A sign-in in a workspace not kept here; a command that is no word at all.
     let o = superci(&root, &["login", "--workspace=nowhere"]);
     assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stderr).contains("--workspace names the workspace nowhere, and none is called that on this machine (here: build-farm-2, default, other)."), "{}", String::from_utf8_lossy(&o.stderr));
@@ -3649,7 +3655,7 @@ fn a_layer_larger_than_a_chunk_is_copied_into_cloudflares_registry_a_chunk_at_a_
 fn every_command_with_no_control_plane_yet_says_to_set_one_up() {
     let account = superci_testkit::Aws::serve();
     let home = common::aws_only(&account);
-    let lines: [&[&str]; 43] = [&["runners", "create", "freestyle"], &["runner_images", "create", "own-ci", "--reference=ghcr.io/acme/ci:1"], &["runner_images", "update", "own-ci", "--reference=ghcr.io/acme/ci:2"], &["runner_images", "delete", "own-ci"], &["jobs", "list"], &["jobs", "retrieve", "7"], &["runs", "list"], &["runs", "retrieve", "7"], &["runs", "cancel", "7"], &["runs", "wait", "7"], &["usage", "retrieve"],
+    let lines: [&[&str]; 44] = [&["runners", "update", "computers", "--without=x64"], &["runners", "create", "freestyle"], &["runner_images", "create", "own-ci", "--reference=ghcr.io/acme/ci:1"], &["runner_images", "update", "own-ci", "--reference=ghcr.io/acme/ci:2"], &["runner_images", "delete", "own-ci"], &["jobs", "list"], &["jobs", "retrieve", "7"], &["runs", "list"], &["runs", "retrieve", "7"], &["runs", "cancel", "7"], &["runs", "wait", "7"], &["usage", "retrieve"],
             &["artifacts", "list", "--run=7"], &["caches", "retrieve"], &["caches", "update", "--days=3"], &["caches", "delete", "--repo=acme/app", "--confirm"], &["secrets", "list"],
             &["secrets", "delete", "NPM_TOKEN", "--confirm"], &["keys", "list"], &["keys", "create", "agent"], &["keys", "delete", "agent"], &["accounts", "update", "aws", "--monthly-usd=5"],
             &["deliveries", "list"], &["planes", "allow"], &["planes", "update"], &["runners", "create", "aws"], &["runners", "delete", "aws", "--confirm"], &["runners", "order", "aws"],

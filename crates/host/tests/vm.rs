@@ -462,11 +462,14 @@ fn a_disk_gets_githubs_codeql_from_github_itself_into_its_tool_cache() {
         r.insert("/broken".into(), (500, vec![]));
     }
     let folder = temp("codeql");
-    let disk = |github: &str| {
-        let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["disk", &format!("--folder={}", folder.display()), "--image=ghcr.io/actions/actions-runner:latest", &format!("--kit={}", kit.display()), "--job-disk-gb=1"])
-            .env("SUPERCI_HOST_REGISTRY", &url).env("SUPERCI_HOST_GITHUB", github).env("SUPERCI_HOST_UBUNTU", ubuntu()).output().unwrap();
-        (o.status.success(), String::from_utf8_lossy(&o.stdout).trim().to_string(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    let making = |github: &str, ubuntu: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host"));
+        c.args(["disk", &format!("--folder={}", folder.display()), "--image=ghcr.io/actions/actions-runner:latest", &format!("--kit={}", kit.display()), "--job-disk-gb=1"])
+            .env("SUPERCI_HOST_REGISTRY", &url).env("SUPERCI_HOST_GITHUB", github).env("SUPERCI_HOST_UBUNTU", ubuntu).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c
     };
+    let ended = |o: std::process::Output| (o.status.success(), String::from_utf8_lossy(&o.stdout).trim().to_string(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)));
+    let disk = |github: &str| ended(making(github, &ubuntu()).output().unwrap());
     let set = |m: &str, rel: Option<(u16, Vec<u8>)>| {
         let mut r = routes.lock().unwrap();
         r.insert(man.clone(), (200, manifest(m)));
@@ -491,18 +494,40 @@ fn a_disk_gets_githubs_codeql_from_github_itself_into_its_tool_cache() {
         assert!(!made && said.contains(says), "{codeql}: {said}");
         assert!(std::fs::read_dir(folder.join("disks")).map_or(true, |d| d.count() == 0), "{said}");
     }
-    // Fetched, checked and put in the tool cache, with the files that say it is whole; made again, fetched no more.
+    // Fetched, checked and put in the tool cache, with the files that say it is whole: by a try whose kernel did not come,
+    // and not again by the one that makes the disk.
     set("2.27.6/x64", Some((200, release(Some(&bundle_digest), "/bundle"))));
+    let (made, _, said) = ended(making(&url, "http://127.0.0.1:9").output().unwrap());
+    assert!(!made && said.contains("Getting CodeQL 2.27.6 from GitHub."), "{said}");
+    routes.lock().unwrap().remove("/bundle");
     let (made, path, said) = disk(&url);
-    assert!(made && said.contains("Getting CodeQL 2.27.6 from GitHub."), "{said}");
+    assert!(made && !said.contains("Getting CodeQL") && said.contains("in a VM."), "{said}");
     let ls = |p: &str| String::from_utf8_lossy(&Command::new("debugfs").args(["-R", &format!("ls -p {p}"), &path]).output().unwrap().stdout).to_string();
     assert!(ls("/opt/hostedtoolcache/CodeQL/2.27.6/x64/codeql").contains("/codeql/"), "{}", ls("/opt/hostedtoolcache/CodeQL/2.27.6/x64/codeql"));
     let cached = ls("/opt/hostedtoolcache/CodeQL/2.27.6");
     assert!(cached.contains("/x64.complete/") && ls("/opt/hostedtoolcache/CodeQL/2.27.6/x64").contains("/pinned-version/"), "{cached}");
-    routes.lock().unwrap().remove("/bundle");
+    // Made again: nothing is fetched. By two at once: the second waits for the first, and takes the disk it made.
     let (made, _, said) = disk(&url);
-    assert!(made && !said.contains("Getting CodeQL"), "{said}");
+    assert!(made && !said.contains("Getting CodeQL") && !said.contains("in a VM."), "{said}");
+    routes.lock().unwrap().insert("/bundle".into(), (200, bundle));
+    let (away, blobs) = (folder.join("made.ext4"), folder.join("blobs"));
+    let first = std::fs::OpenOptions::new().create(true).append(true).read(true).open(folder.join("disks.lock")).unwrap();
+    first.lock().unwrap();
+    std::fs::rename(&path, &away).unwrap();
+    let second = making(&url, &ubuntu()).spawn().unwrap();
+    // (All it needs is there, so it is about to make the disk itself.)
+    let kernels = |ends: &str| std::fs::read_dir(&blobs).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(ends)).count();
+    until(Duration::from_secs(60), "all fetched", || kernels(".lock") >= 1 && kernels(".part") == 0 && blobs_whole(&blobs, &[&layer_digest, &bundle_digest]), || format!("{:?}", std::fs::read_dir(&blobs).into_iter().flatten().flatten().map(|e| e.file_name()).collect::<Vec<_>>()));
+    std::thread::sleep(Duration::from_millis(500));
+    let was = std::fs::metadata(&away).unwrap().modified().unwrap();
+    std::fs::rename(&away, &path).unwrap();
+    drop(first);
+    let (made, at, said) = ended(second.wait_with_output().unwrap());
+    assert!(made && at == path && std::fs::metadata(&path).unwrap().modified().unwrap() == was, "{said}");
 }
+
+/// Whether these layers are in the folder of what an image is made of.
+fn blobs_whole(blobs: &Path, digests: &[&str]) -> bool { digests.iter().all(|d| blobs.join(d.replace(':', "-")).exists()) }
 
 /// Ubuntu 26.04 with systemd and Docker, made with Docker (CI's) from Ubuntu's own, as one layer: its bytes and digest. (Docker
 /// without its own network: the Linux VMs' kernel, Cloud Hypervisor's, has no NAT for it.)

@@ -329,6 +329,8 @@ fn how_far_an_image_is_is_said_short() {
     let of = |said: Option<&str>| Making { state: "making".into(), said: said.map(str::to_string) }.progress();
     assert_eq!(of(Some("layer 3 of 16, 86 of 172 MB")), (Some(2.5 / 16.0), "Downloading the image · layer 3 of 16".into()));
     assert_eq!(of(Some("layer 1 of 4")), (Some(0.0), "Downloading the image · layer 1 of 4".into()));
+    // (A layer whose own part is not said, or not as numbers: counted from its start.)
+    for rest in ["soon", "about 86 of 172 MB", "86 MB", "86 of 0 MB"] { assert_eq!(of(Some(&format!("layer 3 of 16, {rest}"))), (Some(2.0 / 16.0), "Downloading the image · layer 3 of 16".into()), "{rest}") }
     assert_eq!(of(Some("layer 4 of 4, 9 of 3 MB")), (Some(1.0), "Downloading the image · layer 4 of 4".into()));
     assert_eq!(of(Some("layer 9 of 4, x of 0 MB")), (Some(1.0), "Downloading the image · layer 9 of 4".into()));
     assert_eq!(of(Some("layer 2 of 0")), (None, "layer 2 of 0".into()));

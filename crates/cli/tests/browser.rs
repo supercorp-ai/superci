@@ -1816,7 +1816,7 @@ fn a_control_plane_found_that_moved_away_is_listed_above_setting_up_a_new_one() 
     let (mut child, link) = common::dashboard(&home);
     until("none", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains("Control plane No control plane yet"));
     // (No runs and a job's Tests, with none: said as none.)
-    for path in ["/workflows/idle", "/job/tests?id=1&gl=acme-2"] { assert_eq!(common::part(&link, path).0, 404, "{path}") }
+    for path in ["/workflows/idle", "/job/tests?id=1&gl=acme-2", "/workflows/past?repo=acme/web"] { assert_eq!(common::part(&link, path).0, 404, "{path}") }
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
     served.aws.fail("ListRoles", 200, &roles(&[role(&format!("superci-plane-{PLANE}"), &format!("Runs the SuperCI control plane {} (Lambda, us-east-1, runs-on superci).", served.url))]), None);
@@ -22425,6 +22425,10 @@ fn the_new_reads_say_what_they_cannot_answer_and_an_older_control_plane_hides_no
     std::thread::sleep(std::time::Duration::from_millis(800));
     assert_eq!(b.eval("document.querySelector('[data-wf-idle]').hidden"), serde_json::json!(true));
     *served.aws.old_version.lock().unwrap() = None;
+    // The jobs a repository would move: its name as names are written at GitHub.
+    let (status, past) = common::part(&link, "/workflows/past?repo=acme%2Fa%20p%26p");
+    let said = serde_json::from_str::<serde_json::Value>(&past).unwrap()["html"].as_str().unwrap().to_string();
+    assert!(status == 200 && said.contains("The repository is acme/app."), "{status} {said}");
     // A job's Tests: which job, said; one not among the latest, unavailable; this one, read.
     for path in ["/job/tests", "/job/tests?id=12a", "/job/tests?id=1&gl=Not_A_Name"] {
         assert_eq!(common::part(&link, path).0, 400, "{path}");
@@ -22455,7 +22459,7 @@ fn the_new_reads_say_what_they_cannot_answer_and_an_older_control_plane_hides_no
     std::fs::create_dir_all(bare.join("workspaces/default")).unwrap();
     std::fs::write(bare.join("workspaces/default/sign-ins.json"), "{}").unwrap();
     let (mut child, link) = dashboard(&bare);
-    for path in ["/workflows/idle", &format!("/job/tests?id={id}")] {
+    for path in ["/workflows/idle", &format!("/job/tests?id={id}"), "/workflows/past?repo=acme/app"] {
         assert!(common::part(&link, path).0 >= 400, "{path}");
     }
     let _ = child.kill();

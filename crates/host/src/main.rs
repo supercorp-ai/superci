@@ -1271,7 +1271,7 @@ fn serve(args: &Args) -> Result<()> {
     let mut told: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Value>> = Default::default();
     let (mut wanted, mut wanted_at): (std::collections::BTreeMap<String, Value>, std::collections::BTreeMap<String, std::time::Instant>) = Default::default();
     // What each CI is called, and what is left until its jobs come here, as it says; and when it was asked.
-    let (mut lacks, mut lacks_at): (std::collections::BTreeMap<String, Value>, std::collections::BTreeMap<String, std::time::Instant>) = Default::default();
+    let (mut lacks, mut lacks_in): (std::collections::BTreeMap<String, Value>, std::collections::BTreeMap<String, u64>) = Default::default();
     // Images a CI wants deleted (made anew by its next job): each once no job runs on it.
     let mut dropped: Vec<PathBuf> = Vec::new();
     let exe = std::env::current_exe().ok();
@@ -1393,8 +1393,10 @@ fn serve(args: &Args) -> Result<()> {
             // (The Xcodes this Mac lacks that jobs wait for: once a minute, and as soon as one was stopped for one.)
             let asks_xcodes = os() == "macos" && (wanted_at.get(&k.host).is_none_or(|t: &std::time::Instant| t.elapsed() > Duration::from_secs(60)) || news.iter().any(|w| w["xcode"].is_string()) || folder.join(xcodes::CHANGED).exists());
             if asks_xcodes { hello["xcodes"] = true.into() }
-            // (What is left until jobs come to it: once a minute; sooner while somebody may just be doing it.)
-            let asks_lacks = lacks_at.get(&k.host).is_none_or(|t: &std::time::Instant| t.elapsed() > every(if lacks_something(lacks.get(&k.host)) { 15 } else { 60 }));
+            // (What is left until jobs come to it: once a minute; sooner while somebody may just be doing it. Counted in the
+            // hellos it answers.)
+            let lacks_left = lacks_in.get(&k.host).copied().unwrap_or(0);
+            let asks_lacks = lacks_left == 0;
             if asks_lacks { hello["lacks"] = true.into() }
             let was_down = down.get(&k.host).copied().unwrap_or(false);
             match ask(&k.plane, "/hosts/hello", Some(&k.key), &hello) {
@@ -1404,11 +1406,12 @@ fn serve(args: &Args) -> Result<()> {
                     vms.said.remove(&k.host);
                     told.insert(k.host.clone(), words);
                     if asks_xcodes { wanted_at.insert(k.host.clone(), std::time::Instant::now()); wanted.insert(k.host.clone(), json!({ "wanted": said["xcodes"], "behind": said["xcodes_behind"] })); }
-                    if asks_lacks {
-                        lacks_at.insert(k.host.clone(), std::time::Instant::now());
+                    let next = if asks_lacks {
                         let now = json!({ "name": said["name"], "lacks": said["lacks"] });
                         for l in news_of(lacks.insert(k.host.clone(), now.clone()).as_ref(), &now) { println!("{l}") }
-                    }
+                        (if lacks_something(Some(&now)) { 15 } else { 60 }) / ASK_S
+                    } else { lacks_left };
+                    lacks_in.insert(k.host.clone(), next - 1);
                     if said["clear"] == true {
                         for d in ["cache", "registry"] { let _ = std::fs::remove_dir_all(own(&folder, d, &k.host)); }
                         println!("The caches of {} are cleared, as asked.", k.runner);

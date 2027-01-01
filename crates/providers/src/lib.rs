@@ -1622,6 +1622,7 @@ mod tests {
             (Box::new(|f| f["github_app"] = json!("Acme CI")), "the App's slug"),
             (Box::new(|f| f["other_github_apps"] = json!(["Acme CI"])), "besides github_app"),
             (Box::new(|f| f["other_github_apps"] = json!(["acme-ci"])), "besides github_app"),
+            (Box::new(|f| { f["type"] = json!("cloud"); f["other_github_apps"] = json!(["acme-ci-two"]); f.as_object_mut().unwrap().remove("github_app"); }), "besides github_app"),
             (Box::new(|f| f["sources"] = json!({})), "names its sources"),
             (Box::new(|f| f["sources"]["pricing"]["url"] = json!("http://x")), "an https address"),
             (Box::new(|f| f["sources"]["Pricing"] = json!({ "url": "https://x", "read_on": "2026-12-01" })), "an https address"),

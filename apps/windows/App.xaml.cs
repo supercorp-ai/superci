@@ -24,6 +24,8 @@ public static class Program
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Said($"stopped: {e.ExceptionObject}");
         TaskScheduler.UnobservedTaskException += (_, e) => { Said($"a task failed: {e.Exception}"); e.SetObserved(); };
         WinRT.ComWrappersSupport.InitializeComWrappers();
+        // (Its uninstaller's, once it is closed: see installer.iss.)
+        if (args.Contains("--forget")) { Links.Forget(); Startup.Set(false); return 0; }
         var me = AppInstance.FindOrRegisterForKey("SuperCI");
         if (!me.IsCurrent)
         {
@@ -80,6 +82,14 @@ static class Links
     {
         try { ActivationRegistrationManager.RegisterForProtocolActivation("superci", $"{Environment.ProcessPath},0", "SuperCI", Environment.ProcessPath); }
         catch (Exception) { /* (Links then open nothing; the app works the same.) */ }
+    }
+
+    /// <summary>No longer this app's: Windows goes on offering a link to every app that asked for it, one that is gone too, and
+    /// with another copy of SuperCI there it asks which to open.</summary>
+    public static void Forget()
+    {
+        try { ActivationRegistrationManager.UnregisterForProtocolActivation("superci", Environment.ProcessPath); }
+        catch (Exception) { /* (Never registered.) */ }
     }
 
     /// <summary>Started as at sign-in (see `Startup`): nothing to show.</summary>

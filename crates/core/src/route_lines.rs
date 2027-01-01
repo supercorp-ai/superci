@@ -300,6 +300,16 @@ mod tests {
         assert_eq!(through_route(&format!("jobs:\n  a:\n    runs-on: {}\n", line("ubuntu-latest", "superci/cpu=4")), "superci", &|_| None).moved, ["a"]);
     }
 
+    /// A file as people keep them: other keys' lines before its jobs, a note and blank lines above a job's `runs-on`, and its
+    /// route job further down, with blank lines in it and in its list. A job added goes to that list's end.
+    #[test]
+    fn a_route_job_further_down_with_blank_lines_in_it_is_given_a_job_added() {
+        let yaml = format!("name: CI\non:\n  push:\n    branches: [main]\njobs:\n  first:\n    uses: ./.github/workflows/other.yml\n  superci:\n\n    uses: {}\n    with:\n      jobs: |\n        a: superci\n\n        b: superci\n  new:\n    # why\n\n    runs-on: ubuntu-latest\n", crate::route::USES);
+        let t = through_route(&yaml, "superci", &|_| None);
+        assert_eq!(t.moved, ["new"]);
+        assert_eq!(t.text, yaml.replace("        b: superci\n", "        b: superci\n        new: superci\n").replace("    runs-on: ubuntu-latest\n", "    needs: superci\n    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).new }}\n"));
+    }
+
     /// What it cannot write is left as it is, said with why.
     #[test]
     fn what_a_route_job_is_not_written_for_is_left_with_why() {
@@ -308,7 +318,9 @@ mod tests {
         assert_eq!(left("jobs:\n"), "");
         assert!(left("jobs:\n  a:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix: ${{ fromJSON(needs.x.outputs.m) }}\n").contains("its matrix is made while the run goes"));
         assert!(left("jobs:\n  a:\n    runs-on: ubuntu-latest\n    x: [\n").contains("cannot be read"));
-        assert!(left("jobs:\n  r:\n    uses: supercorp-ai/superci/.github/workflows/route.yml@v0\n    with: { jobs: 'b: superci' }\n  a:\n    runs-on: ubuntu-latest\n").contains("has its list in a form not written here"));
+        for with in ["{ jobs: 'b: superci' }", "\n      jobs: 'b: superci'"] {
+            assert!(left(&format!("jobs:\n  r:\n    uses: supercorp-ai/superci/.github/workflows/route.yml@v0\n    with: {with}\n  a:\n    runs-on: ubuntu-latest\n")).contains("has its list in a form not written here"), "{with}");
+        }
     }
 
 

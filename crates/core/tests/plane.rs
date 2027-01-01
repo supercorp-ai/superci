@@ -12838,11 +12838,18 @@ fn a_repositorys_past_jobs_are_said_with_what_becomes_of_each() {
         let run = |id: u64, file: &str, how: &str| serde_json::json!({ "id": id, "path": format!(".github/workflows/{file}@main"), "conclusion": how, "run_started_at": "2026-12-30T10:00:00Z" });
         match path {
             "/repos/acme/web" => answer(serde_json::json!({ "private": !public.get() })),
+            "/repos/acme/bare" => answer(serde_json::json!({ "private": true })),
+            p if p.starts_with("/repos/acme/bare/actions/workflows?") => answer(serde_json::json!({ "total_count": 0, "workflows": [] })),
+            p if p.starts_with("/repos/acme/bare/actions/runs?") => answer(serde_json::json!({ "workflow_runs": [] })),
+            // (Blacksmith's App there, for a route job to send jobs to it.)
+            "/orgs/acme" => answer(serde_json::json!({ "login": "acme", "plan": { "name": "free" } })),
+            p if p.starts_with("/orgs/acme/installations") => answer(serde_json::json!({ "total_count": 1, "installations": [{ "id": 1, "app_slug": "blacksmith-sh" }] })),
             p if p.starts_with("/repos/acme/web/actions/workflows?") => answer(serde_json::json!({ "total_count": 4, "workflows": files })),
             p if p.starts_with("/repos/acme/web/actions/runs?") => answer(serde_json::json!({ "workflow_runs": [run(3, "ci.yml", "failure"), run(2, "ci.yml", "success"), run(4, "release.yml", "cancelled")] })),
             p if p.starts_with("/repos/acme/web/actions/workflows/old.yml/runs?") => answer(serde_json::json!({ "workflow_runs": [run(1, "old.yml", "success")] })),
             p if p.starts_with("/repos/acme/web/actions/workflows/never.yml/runs?") => answer(serde_json::json!({ "workflow_runs": [] })),
-            p if p.starts_with("/repos/acme/web/actions/runs/2/jobs?") => answer(serde_json::json!({ "jobs": [job("test (1)", &["ubuntu-latest"]), job("test (2)", &["ubuntu-latest"]), job("moved", &["superci/cpu=4"]), job("superci", &["superci/route"]), job("theirs", &["self-hosted", "gpu"]), job("fast", &["blacksmith-4vcpu-ubuntu-2404"]), job("own", &["our-machine"]), job("none", &[])] })),
+            p if p.starts_with("/repos/acme/web/actions/runs/2/jobs?") => answer(serde_json::json!({ "jobs": [job("test (1)", &["ubuntu-latest"]), job("test (2)", &["ubuntu-latest"]), job("moved", &["superci/cpu=4"]), job("superci", &["superci/route"]), job("theirs", &["self-hosted", "gpu"]), job("fast", &["blacksmith-4vcpu-ubuntu-2404"]), job("own", &["our-machine"]), job("none", &[]),
+                job("arm", &["ubuntu-24.04-arm"]), job("deploy", &["ubuntu-latest"]), job("odd", &["windows-11-arm"])] })),
             p if p.starts_with("/repos/acme/web/actions/runs/4/jobs?") => answer(serde_json::json!({ "jobs": [job("build-mac", &["macos-15"]), job("deploy / web", &["ubuntu-latest"]), job("build", &["ubuntu-latest"])] })),
             p if p.starts_with("/repos/acme/web/actions/runs/1/jobs?") => Some(Response::new(500, "application/json", "{}")),
             _ => None,
@@ -12857,7 +12864,10 @@ fn a_repositorys_past_jobs_are_said_with_what_becomes_of_each() {
     let ask = |path: &str| json(&block_on(plane.handle(get(path).with_header("authorization", "Bearer dashboard-session-key-1"))));
     let said = ask("/workflows/past?repo=acme/web");
     let states = |f: usize| said["files"][f]["jobs"].as_array().unwrap().iter().map(|j| format!("{} {} {}", j["name"].as_str().unwrap(), j["state"].as_str().unwrap(), j["label"].as_str().unwrap_or("-"))).collect::<Vec<_>>();
-    assert_eq!(states(0), ["test moves superci", "moved here -", "theirs stays -", "fast stays -", "own stays -", "none stays -"], "{said}");
+    assert_eq!(states(0), ["test moves superci", "moved here -", "theirs stays -", "fast stays -", "own stays -", "none stays -", "arm stays superci/arch=arm64/image=ubuntu24", "deploy asks superci", "odd stays -"], "{said}");
+    assert!(said["files"][0]["jobs"][8]["why"].as_str().unwrap().contains("a processor or a size SuperCI has no label for"), "{said}");
+    // (A repository with no workflows has none.)
+    assert_eq!(ask("/workflows/past?repo=acme/bare")["files"], serde_json::json!([]));
     assert_eq!((said["files"][0]["jobs"][0]["legs"].as_u64(), said["files"][0]["jobs"][0]["ms"].as_u64()), (Some(2), Some(360_000)));
     assert!(said["files"][0]["jobs"][3]["why"].as_str().unwrap().contains("Blacksmith"), "{said}");
     // (A job of a file that releases is asked about too, whatever its own name.)
@@ -12876,6 +12886,21 @@ fn a_repositorys_past_jobs_are_said_with_what_becomes_of_each() {
     let open = ask("/workflows/past?repo=acme/web");
     assert_eq!(open["files"][0]["jobs"][0]["state"], "stays", "{open}");
     assert!(open["files"][0]["jobs"][0]["why"].as_str().unwrap().contains("public"), "{open}");
+    // Allowed, they move; allowed or not where a route job sends them to a provider's own runners. With a Mac alone they stay
+    // for being public, not for what the Mac runs; allowed, they go there with a label it takes.
+    let first = |config: &Config| {
+        store.0.borrow_mut().remove("pastjobs:acme/web");
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None };
+        let said = json(&block_on(plane.handle(get("/workflows/past?repo=acme/web").with_header("authorization", "Bearer dashboard-session-key-1"))));
+        let of = |k: &str| said["files"][0]["jobs"][0][k].as_str().unwrap_or("-").to_string();
+        [of("state"), of("label"), of("why")]
+    };
+    let with = |of: &Config, order: &[&str], public: &[&str]| Config { routing: Routing { order: order.iter().map(|p| Pool::of(p)).collect(), public_repos: public.iter().map(|p| p.to_string()).collect(), ..of.routing.clone() }, ..of.clone() };
+    assert_eq!(first(&with(&config, &["cloudflare"], &["acme/web"])), ["moves", "superci", "-"]);
+    assert_eq!(first(&with(&config, &["blacksmith", "cloudflare"], &[])), ["moves", "superci", "-"]);
+    computer_in(&store, "h1", "MacBook Pro", MAC, serde_json::json!({}));
+    assert_eq!(first(&on_computers()), ["stays", "superci", "a public repository runs on your own runners only once Settings allows it"]);
+    assert_eq!(first(&with(&on_computers(), &["computers"], &["acme/web"])), ["moves", "superci/arch=arm64", "-"]);
     // Labels asked of by themselves, as `superci workflows update` does.
     let never = ask("/labels/check?label=superci&label=superci%2Fos%3Dmacos&label=other");
     assert!(never["never"]["superci"].is_null() && never["never"]["superci/os=macos"].is_string() && never["never"]["other"].is_string(), "{never}");

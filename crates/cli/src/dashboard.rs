@@ -9586,7 +9586,7 @@ fn words_list(s: &str) -> Vec<String> { s.split([',', '\n']).map(|w| w.trim().to
 fn queue_says(s: &serde_json::Value, written: &serde_json::Value) -> bool {
     let Some(name) = written["name"].as_str() else { return true };
     let Some(q) = s["queues"].as_array().and_then(|q| q.iter().find(|q| q["name"] == name)) else { return false };
-    ["placement", "minute_usd", "max_cpu", "max_minutes", "max_jobs", "monthly_usd", "daily_usd"].iter().all(|k| q[k] == written[k]) && q["machine"]["arch"] == written["machine"]["arch"]
+    ["placement", "minute_usd", "max_cpu", "max_minutes", "max_jobs", "monthly_usd", "daily_usd"].iter().all(|k| q[k] == written[k]) && ["arch", "cpu", "ram_gb"].iter().all(|k| q["machine"][k] == written["machine"][k])
 }
 
 /// Whether a reading of the control planes is whole: each one answering read with its status, unless this computer has
@@ -16096,6 +16096,11 @@ mod rest_tests {
         assert!(!queue_says(&serde_json::json!({ "queues": [] }), &auto) && queue_says(&s, &serde_json::Value::Null));
         let limited = serde_json::json!({ "name": "release", "max_jobs": 2, "daily_usd": 5.0 });
         assert!(queue_says(&serde_json::json!({ "queues": [limited.clone()] }), &limited) && !queue_says(&serde_json::json!({ "queues": [{ "name": "release", "max_jobs": 2 }] }), &limited));
+        // (And what its plain label asks for: its architecture, or its size.)
+        for machine in [serde_json::json!({ "arch": "arm64" }), serde_json::json!({ "cpu": 2, "ram_gb": 7 })] {
+            let asks = serde_json::json!({ "name": "release", "machine": machine });
+            assert!(queue_says(&serde_json::json!({ "queues": [asks.clone()] }), &asks) && !queue_says(&s, &asks), "{asks}");
+        }
     }
 
     #[test]
@@ -16172,6 +16177,11 @@ mod rest_tests {
         let with = |jobs: serde_json::Value| move_plan(&v("aws"), false, false, "acme/web", &serde_json::json!({ "files": [{ "path": "a.yml", "ran_at": "x", "jobs": jobs }] }));
         assert!(with(serde_json::json!([job("a", "ubuntu-latest", "moves", "superci".into(), none.clone())])).contains("change this job"));
         assert!(with(serde_json::json!([job("a", "superci", "here", none.clone(), none.clone())])).contains("Every job here runs through SuperCI"));
+        let kept = with(serde_json::json!([job("a", "superci", "here", none.clone(), none.clone()), job("mac", "macos-15", "stays", none.clone(), "no provider here has a Mac".into())]));
+        assert!(kept.contains("Let your coding agent move your jobs") && !kept.contains("Every job here runs through SuperCI"), "{kept}");
+        let mut quick = job("a", "ubuntu-latest", "moves", "superci".into(), none.clone());
+        quick["ms"] = 41_500.into();
+        assert!(with(serde_json::json!([quick])).contains(r#"<span class="mj-took">42 s</span>"#));
         assert!(with(serde_json::json!([])).contains("Its last run says no jobs"));
         let empty = move_plan(&v("aws"), false, false, "acme/web", &serde_json::json!({ "files": [] }));
         assert!(empty.contains("No workflow files here yet") && prompt(&empty).contains("propose one that runs its tests"), "{empty}");
@@ -16184,6 +16194,29 @@ mod rest_tests {
         let (shown, more) = many.split_once(r#"<details class="mj-more"><summary>Show 19 more</summary>"#).expect("the others behind one line");
         assert!(shown.contains("<strong>j11-</strong>") && !shown.contains("<strong>j12-</strong>") && more.contains("<strong>j29-</strong>") && more.contains("Not read here: the agent looks in the file"), "{many}");
         assert!(prompt(&many).contains("j29-") && !own.contains("mj-more"));
+    }
+
+    /// The repository whose jobs would move is picked from those last pushed to: eight of them, the others found by a
+    /// search. None where GitHub is not connected: the prompt alone, which asks.
+    #[test]
+    fn many_repositories_to_move_jobs_from_are_found_by_a_search() {
+        let d = Dashboard::new();
+        let page = |n: usize, github: bool, repo: &str| {
+            let url = serving(move |_, path, _| if path == "/github/public-repos" { (200, serde_json::json!({ "newest": (0..n).map(|i| format!("acme/R{i}")).collect::<Vec<_>>() }).to_string()) } else { (404, "{}".to_string()) });
+            let mut v = seen_as(aws_plane("p0", &url), serde_json::json!({ "jobs": [] }));
+            (v.github, v.installed) = (github, github);
+            *lock(wf_repo()) = repo.into();
+            let html = d.move_jobs_page(&v);
+            *lock(wf_repo()) = String::new();
+            html
+        };
+        let few = page(8, true, "");
+        assert!(!few.contains("Search 8 repositories") && few.contains(r#"data-find="acme/r7" aria-current="false">acme/R7</a>"#) && few.contains("Reading acme/R0's last runs at GitHub"), "{few}");
+        let many = page(10, true, "acme/R9");
+        assert!(many.contains("Search 10 repositories") && many.contains("Reading acme/R9's last runs at GitHub"), "{many}");
+        for said in [r#"data-find="acme/r7" aria-current="false">acme/R7</a>"#, r#"data-find="acme/r8" aria-current="false" hidden>acme/R8</a>"#, r#"data-find="acme/r9" aria-current="true" hidden>acme/R9</a>"#] { assert!(many.contains(said), "{said}: {many}") }
+        let none = page(8, false, "");
+        assert!(!none.contains("acme/R") && none.contains("Copy prompt") && none.contains("ask me"), "{none}");
     }
 
     /// New queue at the top of the Runners page: where the control plane keeps queues and has runners to put in one;
@@ -17309,6 +17342,9 @@ mod rest_tests {
         assert_eq!(picked(), ("el-9x".to_string(), String::new(), "acess".to_string(), "aws-1:p_2.x".to_string(), "acme/app-1.x".to_string(), true, true));
         get(&[("p", "workflows"), ("edit", "0")]);
         assert_eq!((*lock(wf_check()), *lock(wf_check_edit()), lock(wf_repo()).clone()), (false, false, String::new()));
+        // One's own computers, for the jobs of a queue that go past them, or for one of those.
+        get(&[("p", "provider"), ("fragment", "1"), ("id", "computers"), ("takes", "We-b_2"), ("job", "4x2")]);
+        assert_eq!(*lock(skips_view::takes()), ("e-b2".to_string(), "42".to_string()));
         // A list's live part: its filter as said, or the last day's when none is.
         get(&[("p", "runs"), ("fragment", "1")]);
         let board = lock(&shared.boards)["default"].clone();

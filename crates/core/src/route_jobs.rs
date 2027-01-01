@@ -507,20 +507,24 @@ impl<'a> ControlPlane<'a> {
     /// run, but a Mac's job, which few can.)
     pub(super) async fn never_runs(&self, asked: &str, repo: &str, public: bool) -> Option<String> {
         let run = Job { repo: repo.to_string(), public, ..Default::default() };
+        // (A public repository not allowed on your own machines: only the providers a route job sends jobs to take its jobs.)
+        let refused = public && !self.config.routing.allows_public(repo);
+        let own = || Some("a public repository runs on your own runners only once Settings allows it".to_string());
         match self.route_base(asked, None, &run, None).await {
             Base::Fails(why) if why.starts_with(NOTHING_CONNECTED) => self.config.parse(asked).and_then(|s| s.ok()).filter(|s| s.os() == "macos").map(|_| "no provider with a Mac is connected yet".to_string()),
             Base::Fails(why) => Some(why),
+            Base::Places(_, places, _) if refused && !places.iter().any(|(_, r)| matches!(r, Runner::Carrier(..))) => own(),
+            // (As it is, for SuperCI's own path: there too it runs on no machine of yours.)
+            Base::Given(..) if refused => own(),
             // (It would wait until somebody changes what a computer takes: not a label to offer.)
             Base::Waits(lack, ..) if !lack.soon => Some(lack.said()),
-            Base::Places(_, places, _) if public && !self.config.routing.allows_public(repo) && !places.iter().any(|(_, r)| matches!(r, Runner::Carrier(..))) => Some("a public repository runs on your own runners only once Settings allows it".to_string()),
             _ => None,
         }
     }
 
     /// Whether any provider is connected, so that a job with this CI's plain label has somewhere to go.
     pub(super) async fn connected(&self) -> bool {
-        let plain = self.config.labels().first().cloned().unwrap_or_else(|| "superci".into());
-        !matches!(self.route_base(&plain, None, &Job::default(), None).await, Base::Fails(why) if why.starts_with(NOTHING_CONNECTED))
+        !matches!(self.route_base(&self.config.label, None, &Job::default(), None).await, Base::Fails(why) if why.starts_with(NOTHING_CONNECTED))
     }
 
     /// What a label of a route's list comes to before its jobs are placed one by one: the rows that may run it, or a

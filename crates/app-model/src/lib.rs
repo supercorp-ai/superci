@@ -130,7 +130,7 @@ impl Making {
         let said = self.said.as_deref().unwrap_or_default().trim();
         if let (Some(layer), Some(of)) = (number_after(said, "layer ", " of "), number_after(said, " of ", "").filter(|n| *n > 0)) {
             // ("layer 3 of 16, 86 of 172 MB": and how far that layer is.)
-            let part = said.split_once(", ").and_then(|(_, rest)| Some((rest.split(' ').next()?.parse::<f64>().ok()?, number_after(rest, " of ", " MB").filter(|n| *n > 0)? as f64))).map_or(0.0, |(a, b)| (a / b).min(1.0));
+            let part = said.split_once(", ").and_then(|(_, rest)| { let (got, _) = rest.split_once(' ')?; Some((got.parse::<f64>().ok()?, number_after(rest, " of ", " MB").filter(|n| *n > 0)? as f64)) }).map_or(0.0, |(a, b)| (a / b).min(1.0));
             return (Some(((layer.saturating_sub(1) as f64 + part) / of as f64).min(1.0)), format!("Downloading the image · layer {layer} of {of}"));
         }
         (None, if said.is_empty() { "Preparing the image…".into() } else { said.into() })
