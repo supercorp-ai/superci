@@ -36,7 +36,7 @@ npx @superci/cli dashboard
 
 This opens your dashboard, on your own computer. There you:
 
-1. Sign in to AWS, Cloudflare or Modal, and deploy your control plane to it.
+1. Sign in to AWS, Cloudflare or Modal, and deploy your control plane to it. (Or keep it [on a server of yours](#for-a-team), with no cloud account.)
 2. Connect GitHub or GitLab.
 3. Add the places your jobs may run, and put them in order.
 4. Change `runs-on` in a workflow, or add a [route job](#route-jobs). (In GitLab it's `tags: [superci]`.)
@@ -164,6 +164,8 @@ superci server --url=https://ci.acme.dev
 
 This puts the dashboard on a server of yours, for everybody. People sign in with GitHub, GitLab or Tailscale. A **Viewer** looks, an **Operator** also starts and cancels runs, and an **Admin** changes everything. Whoever leaves the organization is out within the hour, with their keys.
 
+**The control plane can be on that server too**, with no cloud account: choose "This server" when you set it up. [`server/compose.yaml`](server/compose.yaml) starts both, with Caddy or a Cloudflare Tunnel in front.
+
 It is also an image, `ghcr.io/supercorp-ai/superci`, and Render runs it for you:
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/supercorp-ai/superci)
@@ -198,7 +200,7 @@ superci join https://ci.acme.dev
 
 When a [route job](#route-jobs) sends a job to GitHub's runners, Blacksmith or another such provider, that provider starts the machine.
 
-The control plane is one small function in your own AWS, Cloudflare or Modal account. [SECURITY.md](SECURITY.md) says what each part may do.
+The control plane is one small function in your own AWS, Cloudflare or Modal account, or part of `superci server` on a server of yours. [SECURITY.md](SECURITY.md) says what each part may do.
 
 ## More
 

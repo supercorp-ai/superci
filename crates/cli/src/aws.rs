@@ -83,7 +83,12 @@ fn to_stand_in(mut r: Request) -> Request {
 }
 
 /// An outside address, or (in a debug build with `SUPERCI_STAND_IN`) the stand-in's for it.
-pub fn stand_in(url: &str) -> String { superci_core::io::stand_in(url) }
+pub fn stand_in(url: &str) -> String {
+    // (A control plane on this server is reached on this computer.)
+    #[cfg(feature = "computer")]
+    let url = &crate::plane_here::reached(url);
+    superci_core::io::stand_in(url)
+}
 
 /// Waits `ms` before asking a cloud again what it may answer otherwise in a moment (a role just made, an image being
 /// prepared). In a debug build with `SUPERCI_PAUSE_MS=N`, N milliseconds instead: the tests', whose answers are in hand.

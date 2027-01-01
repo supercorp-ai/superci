@@ -9,10 +9,7 @@ set -eu
 cd "$(dirname "$0")/.."
 if [ "${1:-}" = "--stand-in" ]; then
   shift
-  for crate in crates/programs-*; do
-    grep -ohE '\("[A-Z0-9_]+", "[^"]+", "[^"]+"\)' "$crate/build.rs" | sed -E 's/.*"([^"]+)"\)$/\1/' |
-      while read -r packed; do [ -e "$crate/embedded/$packed" ] || { mkdir -p "$crate/embedded" && : > "$crate/embedded/$packed"; }; done
-  done
+  ./scripts/stand-in.sh
 fi
 ./scripts/released-cli.sh --tag
 SUPERCI_RELEASED_CLI=$(./scripts/released-cli.sh)

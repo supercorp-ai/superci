@@ -73,6 +73,7 @@ jobs:
       app: ${{ steps.diff.outputs.app }}
       linux_app: ${{ steps.diff.outputs.linux_app }}
       updater: ${{ steps.diff.outputs.updater }}
+      server: ${{ steps.diff.outputs.server }}
       carrier: ${{ steps.diff.outputs.carrier }}
       routing: ${{ steps.diff.outputs.routing }}
     steps:
@@ -91,7 +92,7 @@ jobs:
           # (Run by hand: the desktop apps too, whatever changed.)
           APPS: ${{ github.event_name == 'workflow_dispatch' && !inputs.mac }}
         run: |
-          if [ "$APPS" = true ]; then printf 'app=true\nlinux_app=true\n' >> "$GITHUB_OUTPUT"; fi
+          if [ "$APPS" = true ]; then printf 'app=true\nlinux_app=true\nserver=true\n' >> "$GITHUB_OUTPUT"; fi
           if [ -z "$BASE" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           git cat-file -e "$BASE^{commit}" || git fetch --no-tags --depth=1 origin "$BASE"
           changed=$(git diff --name-only "$BASE" HEAD)
@@ -99,6 +100,7 @@ jobs:
           if grep -qE '^(crates/core/src/label_rows\.rs|\.github/workflows/superci\.yml)$' <<< "$changed"; then echo "carrier=true" >> "$GITHUB_OUTPUT"; fi
           if grep -qE '^apps/mac/' <<< "$changed"; then echo "app=true" >> "$GITHUB_OUTPUT"; fi
           if grep -qE '^(apps/linux/|apps/fonts/|crates/app-model/|scripts/app-icons\.py$|scripts/app-packages\.sh$)' <<< "$changed"; then echo "linux_app=true" >> "$GITHUB_OUTPUT"; fi
+          if grep -qE '^(server/|crates/cli/(Cargo\.toml|src/(team|plane_here|wire)))' <<< "$changed"; then echo "server=true" >> "$GITHUB_OUTPUT"; fi
           if grep -qE '^(crates/host/src/(app_update|update)\.rs|\.github/check-mac-update\.sh)$' <<< "$changed"; then echo "updater=true" >> "$GITHUB_OUTPUT"; fi
           if [ -n "$changed" ] && ! echo "$changed" | grep -qvE '^[^/]+\.md$'; then
             echo "Text alone ($(echo $changed)): nothing to build." | tee -a "$GITHUB_STEP_SUMMARY"
@@ -128,6 +130,36 @@ jobs:
       # it carries standing empty (reading a control plane uses none of them), every check required. Python runs
       # Modal's programs.)
       - run: ./scripts/compat.sh --stand-in
+
+  # The team server's image (server/Dockerfile) as somebody runs it, with a control plane in it: see server/check.sh. Of this
+  # commit's own program, built as a release's is; the programs it carries to the clouds stand empty.
+  image:
+    needs: changes
+    if: needs.changes.outputs.server == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: image
+      - run: sudo apt-get install -y --no-install-recommends musl-tools
+      - run: |
+          ./scripts/stand-in.sh
+          cargo build --locked --release --target x86_64-unknown-linux-musl -p superci
+          mkdir -p server/amd64 && cp target/x86_64-unknown-linux-musl/release/superci server/amd64/
+          docker build -t tried server
+          server/check.sh tried "$(server/amd64/superci --version | cut -d' ' -f2)"
+      # (The Compose file says what it means to Docker, with a proxy and with a tunnel.)
+      - run: |
+          cd server
+          SUPERCI_HOST=ci.acme.dev COMPOSE_PROFILES=caddy docker compose config -q
+          SUPERCI_HOST=ci.acme.dev COMPOSE_PROFILES=tunnel TUNNEL_TOKEN=x docker compose config -q
+          if docker compose config -q 2>/dev/null; then echo "With no address it should say so"; exit 1; fi
 
   # Where each Linux job runs: this Mac while it has room, else GitHub's own runners (Supercorp CI's order). A fork's
   # run goes to GitHub's alone. Only the jobs this event runs are listed: a listed job takes its room in the plan.

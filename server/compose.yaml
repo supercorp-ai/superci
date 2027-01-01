@@ -1,0 +1,55 @@
+# SuperCI on a server of yours: its dashboard and its control plane in one container, with no cloud account.
+#
+#   curl -O https://raw.githubusercontent.com/supercorp-ai/superci/main/server/compose.yaml
+#   printf 'SUPERCI_HOST=ci.example.com\nCOMPOSE_PROFILES=caddy\n' > .env
+#   docker compose up -d
+#   docker compose logs superci        # the link to set it up with, good for an hour
+#
+# ci.example.com leads to this server, with ports 80 and 443 open: Caddy gets the certificate by itself. With another proxy,
+# leave COMPOSE_PROFILES out and have it pass everything on to 127.0.0.1:8977 (see `ports`). With a Cloudflare Tunnel, no
+# port is open: COMPOSE_PROFILES=tunnel and TUNNEL_TOKEN=… in .env, and the tunnel's hostname leads to
+# http://superci:8977.
+#
+# The dashboard at a name only your network has? SUPERCI_PUBLIC_URL=https://hooks.example.com is then where GitHub, GitLab
+# and runners reach it: that name needs to lead to /control-plane here, and to nothing else.
+name: superci
+services:
+  superci:
+    image: ghcr.io/supercorp-ai/superci:latest
+    restart: unless-stopped
+    environment:
+      SUPERCI_URL: https://${SUPERCI_HOST:?Say where people open it, SUPERCI_HOST=ci.example.com}
+      SUPERCI_PUBLIC_URL: ${SUPERCI_PUBLIC_URL:-}
+    volumes:
+      # All it keeps, keys among it. On this server's own disk: SQLite's files are not for one shared over a network.
+      - superci:/data
+    # ports:
+    #   - 127.0.0.1:8977:8977
+    # It needs no more than this: no Docker socket, nothing privileged.
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+    # (What it is at when it is stopped has a few seconds to end.)
+    stop_grace_period: 15s
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    profiles: [caddy]
+    command: caddy reverse-proxy --from ${SUPERCI_HOST:-localhost} --to superci:8977
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes: [caddy:/data]
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    profiles: [tunnel]
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+
+volumes:
+  superci:
+  caddy:

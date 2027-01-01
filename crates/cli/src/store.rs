@@ -97,7 +97,8 @@ impl Kept {
     pub fn signed_in(&self) -> bool { self.joined.is_some() || self.cloudflare.is_some() || self.aws.is_some() || !self.aws_more.is_empty() || self.modal.is_some() || !self.modal_more.is_empty() }
     /// Worth keeping: a sign-in, or what is left of one that ended (the control plane, and the key it is read with:
     /// what the dashboard keeps always has one).
-    pub fn worth_keeping(&self) -> bool { self.signed_in() || ((self.aws_ended || self.cloudflare_ended || self.modal_ended || !self.aws_ended_in.is_empty() || !self.modal_ended_in.is_empty()) && self.plane.is_some()) }
+    /// (One on this server needs no sign-in: it is here.)
+    pub fn worth_keeping(&self) -> bool { self.signed_in() || self.plane.iter().chain(&self.planes_more).any(|p| matches!(p, Plane::Server { .. })) || ((self.aws_ended || self.cloudflare_ended || self.modal_ended || !self.aws_ended_in.is_empty() || !self.modal_ended_in.is_empty()) && self.plane.is_some()) }
 }
 
 #[derive(Clone)]
@@ -260,6 +261,8 @@ impl Store {
     pub fn root(&self) -> Option<PathBuf> { Some(self.dir.parent()?.parent()?.to_path_buf()) }
 
     pub fn path(&self) -> PathBuf { self.dir.join("sign-ins.json") }
+    /// Its folder.
+    pub fn dir(&self) -> &std::path::Path { &self.dir }
 
     /// Held while a sign-in is renewed (see `Dashboard::cf_client`): Cloudflare takes what renews a sign-in once, and
     /// two SuperCIs renewing the same one at once would end it. Let go when dropped.
@@ -272,16 +275,27 @@ impl Store {
     }
 
     /// What is kept (nothing, when there is no file or it cannot be read as this version writes it).
-    pub fn read(&self) -> Kept { fixed(std::fs::read(self.path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()) }
+    pub fn read(&self) -> Kept { self.fixed(std::fs::read(self.path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()) }
 
     /// What is kept, only when the file reads whole: none when it is there but cannot be read as JSON this version
     /// writes (another program midway through writing it, say), so nothing is taken from it as if all were signed out.
     /// No file: nothing kept (signed out everywhere).
     pub fn read_whole(&self) -> Option<Kept> {
         match std::fs::read(self.path()) {
-            Ok(b) => serde_json::from_slice(&b).ok().map(fixed),
+            Ok(b) => serde_json::from_slice(&b).ok().map(|k| self.fixed(k)),
             Err(e) => (e.kind() == std::io::ErrorKind::NotFound).then(Kept::default),
         }
+    }
+
+    /// What was read, as this version keeps it.
+    fn fixed(&self, mut kept: Kept) -> Kept {
+        // A key a SuperCI from before 0.19.13 wrote (it names them DASHBOARD_KEY_…): the same key under the name control
+        // planes read now, handed to each again under it. (Taken for one that has expired, it would be replaced, and
+        // the two versions would replace each other's keys at each command.)
+        if let Some(k) = kept.key.as_mut().filter(|k| k.name.starts_with("DASHBOARD_KEY_")) { k.name = k.name.replacen("DASHBOARD_KEY_", "DEVICE_KEY_", 1); k.planes.clear() }
+        #[cfg(feature = "computer")]
+        for p in kept.plane.iter().chain(&kept.planes_more) { if let Plane::Server { url, listens, .. } = p { crate::plane_here::reaches(url, listens, &self.dir) } }
+        kept
     }
 
     /// Writes what is kept: to a file beside it first, then moved over, so a stop midway leaves the last one whole.
@@ -322,14 +336,6 @@ impl Store {
     }
 }
 
-/// What was read, as this version keeps it.
-fn fixed(mut kept: Kept) -> Kept {
-    // A key a SuperCI from before 0.19.13 wrote (it names them DASHBOARD_KEY_…): the same key under the name control
-    // planes read now, handed to each again under it. (Taken for one that has expired, it would be replaced, and
-    // the two versions would replace each other's keys at each command.)
-    if let Some(k) = kept.key.as_mut().filter(|k| k.name.starts_with("DASHBOARD_KEY_")) { k.name = k.name.replacen("DASHBOARD_KEY_", "DEVICE_KEY_", 1); k.planes.clear() }
-    kept
-}
 
 /// What is kept here as JSON for people to read: strings, numbers, flags and lists, which serde_json always writes.
 fn pretty<T: Serialize>(value: &T) -> Vec<u8> { serde_json::to_vec_pretty(value).expect("what is kept here is always JSON") }

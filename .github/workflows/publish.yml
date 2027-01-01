@@ -751,12 +751,7 @@ jobs:
         run: |
           chmod +x server/*/superci
           docker build -t tried server
-          docker run -d --name tried -e SUPERCI_URL=https://ci.acme.dev -p 8977:8977 tried
-          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:8977/health
-          docker logs tried 2>&1 | grep -F "https://ci.acme.dev/"
-          [ "$(docker exec tried superci --version)" = "superci $RELEASE_VERSION" ]
-          docker stop -t 8 tried
-          [ "$(docker inspect -f '{{.State.ExitCode}}' tried)" != 137 ]
+          server/check.sh tried "$RELEASE_VERSION"
       - name: Put it on ghcr.io, for both kinds of processor
         env:
           GH_TOKEN: ${{ github.token }}

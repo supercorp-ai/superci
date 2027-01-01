@@ -795,6 +795,10 @@ fn room_again(image: &Disk, free: Option<u64>) -> bool {
     matches!(&*image.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Err(e)) if e.contains(SHORT) && free.unwrap_or(0) > free_said(e))
 }
 
+/// Whether a newer image is looked for now: none is being made, the last look is long enough ago, and there is one in use
+/// that it would take the place of.
+fn looks_again(making: bool, looked: Duration, in_use: Option<&std::result::Result<std::path::PathBuf, String>>) -> bool { !making && looked >= image_check() && matches!(in_use, Some(Ok(_))) }
+
 /// Whether an image not made is made again now: for want of room once there is more (`room_again`), else after a
 /// wait (`retry_due`).
 fn made_again(image: &Disk, free: Option<u64>, failed: &mut Option<(std::time::Instant, u32)>) -> bool { room_again(image, free) || retry_due(image, failed) }
@@ -1305,7 +1309,7 @@ fn serve(args: &Args) -> Result<()> {
         if made_again(&vms.disk, free, &mut disk_failed) { vms.disk = make_disk(args, &folder, give.job_disk_gb, &vms.disk_said, false).0 }
         // A newer image (GitHub's, each week): made beside the one in use, taken once it is made; jobs running keep
         // the disk they began on. One that cannot be made leaves the one in use.
-        if next_disk.is_none() && looked.elapsed() >= image_check() && matches!(*vms.disk.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Ok(_))) {
+        if looks_again(next_disk.is_some(), looked.elapsed(), vms.disk.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref()) {
             next_disk = Some(make_disk(args, &folder, give.job_disk_gb, &next_said, false).0);
             looked = std::time::Instant::now();
         }
@@ -1717,6 +1721,16 @@ fn start() {
 
 #[cfg(test)]
 mod tests {
+    /// A newer image is looked for beside one that is in use alone, each so often, and one at a time.
+    #[test]
+    fn a_newer_image_is_looked_for_beside_the_one_in_use() {
+        use super::*;
+        let (long, used) = (image_check(), Ok::<_, String>(std::path::PathBuf::from("disk")));
+        assert!(looks_again(false, long, Some(&used)));
+        assert!(!looks_again(true, long, Some(&used)) && !looks_again(false, Duration::ZERO, Some(&used)));
+        assert!(!looks_again(false, long, None) && !looks_again(false, long, Some(&Err("no room".to_string()))));
+    }
+
     /// Where disks grow, what a running job was promised and has not used is not given to another; where they do not,
     /// the room said is as it was.
     #[test]

@@ -2,6 +2,15 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## Unreleased
+
+The control plane on a server of yours, with no cloud account
+
+- **SuperCI runs whole on one server, with Docker and no cloud account.** `superci server` served the team's dashboard, and its control plane had to be in AWS, Cloudflare or Modal. Now "Where should your control plane run?" has "This server" too: webhooks, routing, usage and limits all happen in that one program, and your jobs go to Blacksmith, Daytona, your own computers or any other provider. [server/compose.yaml](https://github.com/supercorp-ai/superci/blob/main/server/compose.yaml) starts it with a proxy or a Cloudflare Tunnel in front. It needs no Docker socket and no privileged mode. Asked for, and thought through, by [@philzx](https://github.com/philzx) in [#333](https://github.com/supercorp-ai/superci/issues/333).
+- Everything it keeps is one SQLite file on the server's volume. An update takes a copy first and goes on with what is there. `superci planes backup FILE` copies it while it runs, and a CI can move between the server and a cloud, both ways, with its people, history and settings.
+- `--public-url` (`SUPERCI_PUBLIC_URL`) is for a dashboard that only your network reaches: GitHub, GitLab and runners come to that address instead.
+- `/ready` on a team's server says whether its control plane works too, beside `/health`. The image has a health check.
+
 ## 0.34.0 — 2027-01-01
 
 Your computers say why no job comes, with a button that fixes it, and Windows PCs can join

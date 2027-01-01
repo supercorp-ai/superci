@@ -9,8 +9,8 @@ if [ -z "$url" ]; then
   echo "Say where people open it: SUPERCI_URL=https://ci.acme.dev" >&2
   exit 2
 fi
-superci server --url="$url" --listen="0.0.0.0:${PORT:-8977}" &
+superci server --url="$url" --listen="0.0.0.0:${PORT:-8977}" ${SUPERCI_PUBLIC_URL:+"--public-url=$SUPERCI_PUBLIC_URL"} &
 server=$!
-# (A container's first program is not ended by being asked to: this one passes it on.)
-trap 'kill "$server"' INT TERM
+# (A container's first program is not ended by being asked to: this one passes it on, and stays until the server is done.)
+trap 'kill "$server" || true; wait "$server"; exit 0' INT TERM
 wait "$server"

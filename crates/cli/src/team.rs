@@ -8,9 +8,9 @@
 //! (`upkeep`), and the pages around the dashboard's (`pages`).
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::AtomicBool;
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -24,6 +24,7 @@ use crate::cloudflare::plane_send;
 use crate::dashboard::{lock, now_ms, Board, Dashboard, Req};
 use crate::people::Found;
 use crate::place::{self, Words};
+use crate::plane_here::{self, Here, Serves};
 use crate::plane::Plane;
 use crate::store::Store;
 use crate::view::{self, PlaneView};
@@ -64,6 +65,12 @@ const STANDS_MS: u64 = 24 * 60 * MINUTE;
 /// of its memory). How many are answered at once: `room`.
 const ARRIVES: Duration = Duration::from_secs(15);
 const STRANGERS_MOST: usize = 64 * 1024;
+/// How much somebody may send the control plane here (GitHub's longest event is 25 MB), and how many may send it more than
+/// what nearly all do, at once.
+const EVENT_MOST: usize = 25 * 1024 * 1024;
+const EVENT_LONG: usize = 1024 * 1024;
+const LONG_AT_ONCE: usize = 4;
+const LONG_WAITS: Duration = Duration::from_secs(5);
 
 /// Why the CI's control plane does not go along.
 enum Trouble {
@@ -125,15 +132,24 @@ pub struct Team {
     not_said: Mutex<Option<String>>,
     /// And that what this server keeps cannot be written, as long as it is so.
     not_kept: Mutex<Option<String>>,
+    /// Why the control plane that is in its folder does not run, if so.
+    not_here: Mutex<Option<String>>,
+    /// When its address was last looked at from here.
+    looked_out: std::sync::atomic::AtomicU64,
     /// People's pictures, by where each is.
     pictures: Mutex<HashMap<String, (u64, Option<(String, Vec<u8>)>)>>,
 }
 
-/// Serves a workspace's dashboard to its team, at `url`, until this program is stopped.
-pub fn serve(d: Dashboard, url: &str, listen: &str) -> Result<()> {
+/// Serves a workspace's dashboard to its team, at `url`, until this program is stopped; and the CI's control plane, where
+/// it is on this server (`plane_here`): for GitHub, GitLab and runners at `public`, another address that leads here, where
+/// people open the dashboard at one the internet does not reach.
+pub fn serve(d: Dashboard, url: &str, public: Option<&str>, listen: &str) -> Result<()> {
     let (at, host) = address(url)?;
+    let public = match public { Some(p) => address(p)?.0, None => at.clone() };
     let to = listens_at(listen)?;
     let listener = TcpListener::bind(to).map_err(|e| format!("Nothing can listen on {to} here: {e}. (Another address: --listen=ADDR:PORT)"))?;
+    let listener: &'static TcpListener = Box::leak(Box::new(listener));
+    begins_in(&d, Serves { at: format!("{public}{}", plane_here::UNDER), listens: format!("http://{}{}", on_itself(listener.local_addr().unwrap_or(to)), plane_here::UNDER) })?;
     let team: &'static Team = Box::leak(Box::new(Team::new(d, at, host, to.ip().is_loopback())?));
     place::at(team);
     println!("SuperCI for your team, at {} (listening on {}).", team.at, listener.local_addr().unwrap_or(to));
@@ -141,24 +157,53 @@ pub fn serve(d: Dashboard, url: &str, listen: &str) -> Result<()> {
         println!("This address is not https: whoever is on the way to it can read what people sign in with. Give it one that is.");
     }
     stops_when_asked();
+    // (Asked from the start: what starts asks the control plane here, if it is.)
+    std::thread::spawn(move || team.listens(listener));
+    team.looks_here();
     team.starts();
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_millis(upkeep::hour() / 240));
+    loop {
+        let next = Instant::now() + Duration::from_millis(upkeep::hour() / 240);
+        // (A command beside this server made a control plane here, or deleted it: seen within a second.)
+        loop {
+            let left = next.saturating_duration_since(Instant::now());
+            if left.is_zero() { break }
+            std::thread::sleep(left.min(Duration::from_secs(1)));
+            if plane_here::changed() { break }
+        }
         // (One round that breaks, said in the log, is not the end of the others.)
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| team.upkeep()));
-    });
-    team.listens(&listener)
+    }
+}
+
+/// The control plane in the folder this dashboard keeps its own in, if it keeps anything, is this server's.
+fn begins_in(d: &Dashboard, serves: Serves) -> Result<()> { d.keeps_in().map_or(Ok(()), |store| store.make().and_then(|()| plane_here::begins(store.dir(), serves))) }
+
+/// Where a program on this computer reaches what listens there.
+fn on_itself(to: SocketAddr) -> SocketAddr {
+    let ip = match to.ip() { IpAddr::V4(a) if a.is_unspecified() => std::net::Ipv4Addr::LOCALHOST.into(), IpAddr::V6(a) if a.is_unspecified() => std::net::Ipv6Addr::LOCALHOST.into(), a => a };
+    SocketAddr::new(ip, to.port())
 }
 
 /// Ends when it is asked to (`systemctl stop`, `docker stop`): a container's first program is not ended by that unless it
-/// says so itself. What it keeps is always whole: each file is written beside the one it then takes the place of.
+/// says so itself. What it keeps is always whole: each file is written beside the one it then takes the place of. A control
+/// plane here first ends what it is at (a machine being started, say), some seconds at the most; asked again, it ends at once.
 fn stops_when_asked() {
     #[cfg(unix)]
     unsafe {
-        extern "C" fn ends(_: libc::c_int) { unsafe { libc::_exit(0) } }
+        static ASKED: AtomicBool = AtomicBool::new(false);
+        extern "C" fn ends(_: libc::c_int) { if ASKED.swap(true, SeqCst) || !PLANE_HERE.load(SeqCst) { unsafe { libc::_exit(0) } } }
+        std::thread::spawn(|| loop {
+            std::thread::sleep(Duration::from_millis(50));
+            if !ASKED.load(SeqCst) { continue }
+            if plane_here::running().is_some_and(|h| !h.stops(plane_here::ENDS_WITHIN)) { println!("Stopped while the control plane was still at something: it goes on with that when it starts again.") }
+            std::process::exit(0)
+        });
         for asked in [libc::SIGTERM, libc::SIGINT] { libc::signal(asked, ends as extern "C" fn(libc::c_int) as libc::sighandler_t); }
     }
 }
+
+/// Whether a control plane runs here, for what may ask nothing else (see `stops_when_asked`).
+static PLANE_HERE: AtomicBool = AtomicBool::new(false);
 
 /// An address people open it at, as it is written everywhere, and its host as a browser says it.
 fn address(url: &str) -> Result<(String, String)> {
@@ -194,6 +239,9 @@ fn network_at(peer: IpAddr) -> String { superci_core::io::network(&peer.to_strin
 /// A place for one of that network; where that is not known, only all of them together are counted.
 fn takes<'a>(room: &'a Room, from: &str) -> Option<Option<room::Place<'a>>> { if from.is_empty() { Some(None) } else { room.takes(from).map(Some) } }
 
+/// Where a connection is from, as whoever passes a request on writes it: nowhere, where its network (`whom`) says nothing.
+fn asked_from(whom: &str, peer: IpAddr) -> String { if whom.is_empty() { String::new() } else { peer.to_canonical().to_string() } }
+
 /// The place a request takes that something passed on, once it says from where (`from`, empty until then): none is needed
 /// by one who is signed in, nor where the connection has its network's already.
 fn passes<'a>(room: &'a Room, from: &mut String, asked: &Asked, signed_in: bool) -> Option<Option<room::Place<'a>>> {
@@ -227,7 +275,7 @@ impl Team {
         let state: State = store.beside(STATE).unwrap_or_else(|e| { println!("{e}. Everybody signs in again."); None }).unwrap_or_default();
         d.asks_with(setup.key.as_ref().map(|k| (k.value.clone(), k.at.clone())));
         Ok(Team { at, host, alone, store, first: Board::new(d), boards: Mutex::default(), setup: Mutex::new(setup), state: Mutex::new(state), setting_up: Mutex::default(), plane: Mutex::default(), trouble: Mutex::default(),
-            keying: Mutex::default(), reading: Mutex::default(), asking_gitlab: Mutex::default(), told: AtomicBool::new(false), not_said: Mutex::default(), not_kept: Mutex::default(), pictures: Mutex::default() })
+            keying: Mutex::default(), reading: Mutex::default(), asking_gitlab: Mutex::default(), told: AtomicBool::new(false), not_said: Mutex::default(), not_kept: Mutex::default(), not_here: Mutex::default(), looked_out: Default::default(), pictures: Mutex::default() })
     }
 
     /// As it starts: its key, whom it knows, and, where nobody can sign in yet, the link that begins set-up.
@@ -255,6 +303,22 @@ impl Team {
 
     /// Whether anybody else than `id` is an Admin.
     fn has_an_admin_but(&self, id: &str) -> bool { lock(&self.state).people.as_ref().is_some_and(|k| k.people.iter().any(|p| p.role == Some(Role::Admin) && p.id != id)) }
+
+    /// The control plane in this server's folder runs, and its dashboards know it.
+    fn looks_here(&self) {
+        let here = plane_here::looks();
+        PLANE_HERE.store(plane_here::running().is_some(), SeqCst);
+        match here {
+            Ok(here) => {
+                *lock(&self.not_here) = None;
+                // (Deleted: this server's key to it is to nothing now, not to one that somebody else looks after.)
+                let over = here.is_none() && lock(&self.setup).key.as_ref().is_some_and(|k| k.label.starts_with(Plane::ON_IT));
+                if over { self.has_key(None) }
+                self.first.with(|d| d.runs_here(here))
+            }
+            Err(e) => { if lock(&self.not_here).replace(e.clone()).as_ref() != Some(&e) { eprintln!("The control plane does not run: {e}") } }
+        }
+    }
 
     /// A new link to begin set-up with, in place of the one before it.
     fn sets_up(&self) -> String {
@@ -404,36 +468,73 @@ impl Team {
     // ---- A request
 
     fn listens(&'static self, listener: &TcpListener) -> ! {
+        // (Where a control plane answers here too, a connection is one of many more, and one for the dashboard then one of
+        // as many as there are without.)
         static ROOM: Room = Room::new();
+        static DOOR: Room = Room::of(room::AT_A_PLANES);
         loop {
             // (One that broke before it was taken is none.)
             std::iter::repeat_with(|| listener.accept()).flatten().for_each(|(stream, peer)| {
                 let from = network_at(peer.ip());
-                let Some(taken) = comes(&ROOM, &from) else { return };
+                let here = plane_here::running();
+                let Some(taken) = comes(if here.is_some() { &DOOR } else { &ROOM }, &from) else { return };
                 // (No thread for it: that one connection is closed.)
-                let _ = std::thread::Builder::new().spawn(move || { let _taken = taken; self.one_of(stream, peer.ip(), from, &ROOM) });
+                let _ = std::thread::Builder::new().stack_size(if here.is_some() { plane_here::STACK } else { 2 << 20 }).spawn(move || { let _taken = taken; self.one_of(stream, peer.ip(), from, &ROOM, here.map(|h| (h, &DOOR))) });
             });
         }
     }
 
     /// One connection. `from`: the network it is from (empty: something passes it on, which says from where with each).
-    fn one_of(&'static self, mut stream: TcpStream, peer: IpAddr, mut from: String, room: &Room) {
+    /// `here`: the control plane that answers here, and how many may ask for it.
+    fn one_of(&'static self, mut stream: TcpStream, peer: IpAddr, mut from: String, room: &Room, here: Option<(Arc<Here>, &Room)>) {
+        static LONG: Room = Room::of((LONG_AT_ONCE, LONG_AT_ONCE));
         let local = peer.to_canonical().is_loopback();
-        let mut its = None;
+        let whom = from.clone();
+        let (mut its, mut dashboards, mut long) = (None, None, None);
         let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
         let known = |a: &Asked| a.cookie(&self.cookie("")).is_some_and(|held| lock(&self.state).who(held, now_ms()).is_some());
         let most = |a: &Asked| {
+            if let Some((_, door)) = &here {
+                if a.is_under(plane_here::UNDER) {
+                    its = passes(door, &mut from, a, false);
+                    if a.may_be_over(EVENT_LONG) {
+                        // (Waited for a little: each is there for a moment only.)
+                        let until = Instant::now() + LONG_WAITS;
+                        long = loop { match LONG.takes("") { Some(t) => break Some(t), None if Instant::now() > until => return None, None => std::thread::sleep(Duration::from_millis(50)) } };
+                    }
+                    return its.as_ref().map(|_| EVENT_MOST)
+                }
+                dashboards = Some(comes(room, &from)?);
+            }
             let signed_in = known(a);
             its = passes(room, &mut from, a, signed_in);
             its.as_ref().map(|_| if signed_in { wire::BODY_MOST } else { STRANGERS_MOST })
         };
-        let (r, bare) = match wire::read(&mut stream, ARRIVES, most) {
+        let came = wire::read(&mut stream, ARRIVES, most);
+        let there = here.filter(|_| matches!(&came, wire::Came::Asked(a) if a.is_under(plane_here::UNDER)));
+        let (r, bare) = match came {
+            wire::Came::Asked(a) if let Some((h, _)) = &there => return self.answers_there(stream, a, h, &asked_from(&whom, peer), !from.is_empty()),
             wire::Came::Asked(a) => (self.whole(|| self.answer(&a, local, &from)), a.method == "HEAD"),
             wire::Came::NotNow => (self.leaves(pages::said(429, "Too many at once", "This dashboard answers only so many from one network at a time. Try again in a moment.", Some(("/", "Try again"))), None), false),
             wire::Came::TooLong => (self.leaves(pages::said(413, "Too long to send", "What was sent is longer than this dashboard takes (2 MB), or you are signed out. Nothing has changed.", Some(("/", "Back"))), None), false),
             wire::Came::Nothing => return,
         };
         wire::write(&mut stream, &r, bare);
+    }
+
+    /// What was asked of the control plane here, answered by it. `peer`: where the connection is from, where that says
+    /// something; `outside`: whoever asks is somewhere else than on this server's own network.
+    fn answers_there(&self, mut stream: TcpStream, asked: Asked, h: &Here, peer: &str, outside: bool) {
+        let bare = asked.method == "HEAD";
+        let (mut r, left) = h.answers(asked.under(plane_here::UNDER, peer));
+        if outside { h.is_heard() }
+        // (It is at the dashboard's address, and answers programs: nothing of its is a page there.)
+        for (k, v) in [("x-content-type-options", "nosniff"), ("content-security-policy", "default-src 'none'; frame-ancestors 'none'; sandbox"), ("x-robots-tag", "noindex")] { r = r.with_header(k, v) }
+        h.holds(&left);
+        wire::write(&mut stream, &r, bare);
+        // (Whoever asked has the whole answer, and goes on.)
+        drop(stream);
+        h.goes_on(left);
     }
 
     /// An answer, or that something broke on the way to it: the next one is answered all the same.
@@ -445,6 +546,11 @@ impl Team {
     fn answer(&'static self, asked: &Asked, local: bool, from: &str) -> Response {
         let Some(url) = asked.url() else { return Response::text(400, "Bad request") };
         if url.path() == "/health" { return Response::json(&json!({ "ok": true })) }
+        // (Whether all of it works, for whatever watches over this server.)
+        if url.path() == "/ready" {
+            let wrong = plane_here::running().and_then(|h| h.wrong()).or_else(|| lock(&self.not_here).clone());
+            return match wrong { None => Response::json(&json!({ "ok": true })), Some(_) => Response::json(&json!({ "ok": false, "error": "The control plane on this server does not work as it should. The server's log says why." })).with_status(503) }
+        }
         // (An answer to another name would let another site's page be this one. A proxy says the name it was asked by.)
         if !asked.header("host").is_some_and(|h| h.eq_ignore_ascii_case(&self.host)) {
             return self.leaves(pages::said(421, "This is another address", &format!("This dashboard is at <strong>{}</strong>. If you are there already, whatever is in front of it does not pass on the name it was asked by (the Host header).", superci_core::page::esc(&self.at)), Some((&self.at, "Go there"))), None)
@@ -702,7 +808,7 @@ impl Team {
         match (get, path) {
             (true, "/setup") => {
                 // (Each look asks again for what set-up waits for.)
-                if person.is_none() { self.its_key(false); if lock(&self.setup).key.is_some() { self.knows_people(DOES_MS); } }
+                if person.is_none() { if plane_here::running().is_some() { self.looks_here() } self.its_key(false); if lock(&self.setup).key.is_some() { self.knows_people(DOES_MS); } }
                 let (setup, ci, tailscale) = (lock(&self.setup).clone(), self.ci(), self.tailscale(asked, local));
                 let org = if setup.github.is_none() { self.its_organization() } else { String::new() };
                 match person { None => pages::set_up(&ci, &setup, &self.at, &org, tailscale), Some(p) => self.board(&p.id.clone()).framed(Some(p), "How people sign in", "settings", &pages::ways_page(&setup, &self.at, &org, tailscale)) }
@@ -856,6 +962,8 @@ impl place::Place for Team {
         if who.role != Role::Admin { return String::new() }
         if let Some(Trouble::Refused) = &*lock(&self.trouble) { return pages::warns("The control plane does not take this server's key any more. Start the server again: it asks for another.", "/?p=settings&tab=access", "Access") }
         if let Some(e) = &*lock(&self.not_kept) { return pages::warns(&format!("This server cannot keep who signs in or out: {e}. All of that is forgotten when it starts again."), "/?p=settings&tab=access", "Access") }
+        let here = lock(&self.not_here).clone().map(|e| format!("The control plane on this server does not run: {e}.")).or_else(|| { let h = plane_here::running()?; h.wrong().map(|e| format!("The control plane on this server cannot do its work now: {e}.")).or_else(|| h.unreached()) });
+        if let Some(e) = here { return pages::warns(&e.replace("..", "."), "/?p=planes", "Control plane") }
         let was = lock(&self.setup).url.clone();
         if was != self.at { return pages::warns(&self.moved_from(&was), "/setup", "How people sign in") }
         self.nobody_said().or_else(|| lock(&self.not_said).clone()).map(|w| pages::warns(&w, "/setup", "How people sign in")).unwrap_or_default()
@@ -927,5 +1035,21 @@ mod tests {
     fn someone_goes_on_only_to_a_page_of_this_servers() {
         for there in ["/", "/?p=runs&c=abc", "/join?code=BCDF-GHJK", "/setup", &format!("/{}", "a".repeat(498))] { assert_eq!(on_to(there), there) }
         for not in ["", "https://elsewhere.dev", "//elsewhere.dev", "/\\elsewhere.dev", "/a\nb", "/signin?next=/signin", "javascript:x", &format!("/{}", "a".repeat(499))] { assert_eq!(on_to(not), "/", "{not}") }
+    }
+
+    /// Nothing begins at an address that is none; one that keeps nothing has no control plane beside it; and who asks is
+    /// said where that is somebody.
+    #[test]
+    fn a_server_begins_only_where_it_can() {
+        assert!(serve(Dashboard::new(), "https://ci.acme.dev", Some("ci"), "127.0.0.1:0").unwrap_err().contains("is no address"));
+        assert_eq!(begins_in(&Dashboard::new(), Serves { at: "https://ci.acme.dev".into(), listens: String::new() }), Ok(()));
+        let peer: IpAddr = "::ffff:203.0.113.9".parse().unwrap();
+        assert_eq!((asked_from(&network_at(peer), peer), asked_from("", peer)), ("203.0.113.9".to_string(), String::new()));
+    }
+
+    /// What listens everywhere is reached on this computer by its own address, and anything else where it listens.
+    #[test]
+    fn a_program_here_reaches_what_listens_here() {
+        for (listens, at) in [("0.0.0.0:80", "127.0.0.1:80"), ("[::]:80", "[::1]:80"), ("10.0.0.7:80", "10.0.0.7:80"), ("[fd00::7]:80", "[fd00::7]:80")] { assert_eq!(super::on_itself(listens.parse().unwrap()).to_string(), at) }
     }
 }

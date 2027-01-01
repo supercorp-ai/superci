@@ -523,7 +523,7 @@ fn stopping_superci_from_the_terminal_says_what_is_left_to_do_as_its_page_says_i
     served.aws.replaying(include_str!("../fixtures/aws/planes/delete.jsonl"), &[("testplane0002", PLANE), ("http://new-plane.test", &served.url)]);
     let o = common::superci(&home, &["leave", "--confirm"]);
     let said = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
-    assert!(o.status.success() && said.contains("SuperCI is stopped: Its control planes and what was made for them are deleted from your clouds. Delete the GitHub App")
+    assert!(o.status.success() && said.contains("SuperCI is stopped: Its control planes and what was made for them are deleted. Delete the GitHub App")
         && said.contains("(Advanced → Delete). It is uninstalled already. Change runs-on back in your workflows, taking out any route job") && !said.contains('<'), "{said}");
     let _ = std::fs::remove_dir_all(&home);
 }
