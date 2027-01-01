@@ -92,7 +92,7 @@ jobs:
       jobs: |
         tested: superci/arch=arm64/image=ubuntu26
         # (On arm64: x64 Rust on a Mac does not build its wasm yet.)
-        prepare: superci/arch=arm64/image=ubuntu26/cpu=4
+        prepare: superci/arch=arm64/image=ubuntu26/cpu=4/disk=30
         merge: superci/cpu=4
 
   tested:
@@ -210,6 +210,14 @@ jobs:
           name: programs
           path: programs.tar
           retention-days: 3
+      # (Programs just built leave some gigabytes for five targets beside them, of no use to the tests, which are built
+      # next on the same disk: with both, a computer's machine ran out of room, 2027-01-02.)
+      - name: What the programs were built from, off the disk
+        if: steps.programs.outputs.cache-hit != 'true'
+        run: |
+          df -h . | tail -1
+          for target in target/*-*-*; do rm -rf "$target"/*/deps "$target"/*/build "$target"/*/.fingerprint "$target"/*/incremental; done
+          df -h . | tail -1
       - name: The tests, listed and dealt into shards
         if: (inputs.tests || 'all') != 'all'
         id: deal
