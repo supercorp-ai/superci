@@ -3665,6 +3665,8 @@ fn jobs_a_computer_gives_too_little_are_said_and_wait_for_it_or_are_counted() {
     assert_eq!(skips(&less), serde_json::json!([]));
     let j = comes(&less, 3, "acme/app", "superci");
     assert!(given(3) && j["cloud"] == "computers", "{j}");
+    run(&config, labelled("completed", 3, "acme/app", Some(&format!("superci-{PLANE_ID}-3")), "superci"));
+    assert_eq!(job(&store, 3)["state"], "done");
     store.0.borrow_mut().retain(|k, _| !k.starts_with("hwork:"));
     pc(8);
     again(&config);
