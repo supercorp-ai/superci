@@ -7457,6 +7457,37 @@ fn an_event_sent_again_asks_github_whether_its_job_still_waits_and_one_sent_once
     assert_eq!((told, asked(), no_token.get(), job(&store, 9)["state"].as_str()), (202, 1, false, Some("launched")));
 }
 
+/// An event that comes long after its job was made: GitHub was behind with its events, or someone pressed Redeliver on
+/// its page. Its job may be over by now, and a machine for it would wait for nothing.
+#[test]
+fn an_event_that_comes_long_after_its_job_was_made_starts_nothing_for_one_that_is_over() {
+    let status = std::cell::Cell::new("completed");
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| (r.method == "GET" && r.url.contains("/actions/jobs/"))
+        .then(|| Response::new(200, "application/json", serde_json::json!({ "status": status.get(), "runner_name": null }).to_string())));
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    // (It is 14:13:20.) What became of a job made at a time, and how often GitHub was asked of jobs until then.
+    let told = |id: u64, made: &str| {
+        let payload = serde_json::json!({ "action": "queued", "workflow_job": { "id": id, "run_id": 3, "labels": ["superci"], "runner_name": null, "created_at": format!("2026-09-21T{made}Z") },
+            "repository": { "full_name": "acme/app", "private": true }, "installation": { "id": 42 } }).to_string();
+        let sig = format!("sha256={}", hex(&hmac_sha256(b"whsec", payload.as_bytes())));
+        let r = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/webhook")).with_header("x-github-event", "workflow_job").with_header("x-github-delivery", &format!("g-{id}"))
+            .with_header("x-hub-signature-256", &sig).with_body(payload)));
+        assert_eq!(r.status, 202);
+        let asked = clouds.0.calls.borrow().iter().filter(|c| c.0 == "GET" && c.1.contains("/actions/jobs/")).count();
+        (store.0.borrow().contains_key(&format!("job:{id}")).then(|| job(&store, id)["state"].as_str().unwrap().to_string()), asked)
+    };
+    assert_eq!(told(7, "14:03:19"), (None, 1));
+    // One made a while ago and no longer than that is not asked of: its event was on its way.
+    assert_eq!(told(8, "14:03:20"), (Some("launched".into()), 1));
+    // Held back for hours (an approval), and let go now: it waits, and has its machine.
+    status.set("queued");
+    assert_eq!(told(9, "09:00:00"), (Some("launched".into()), 2));
+}
+
 #[test]
 fn a_cancelled_job_leaves_no_runner_at_github_that_fails_another_with_its_label() {
     // AWS starts no machine for a job, but the small ones that fail a job at GitHub.
@@ -17848,6 +17879,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_job_over_while_github_registers_no_runner_for_it_is_not_tried_again,
         a_cancelled_job_leaves_no_runner_at_github_that_fails_another_with_its_label,
         an_event_sent_again_asks_github_whether_its_job_still_waits_and_one_sent_once_does_not,
+        an_event_that_comes_long_after_its_job_was_made_starts_nothing_for_one_that_is_over,
         ends_github_did_not_tell_are_asked_for_twenty_at_a_time_by_turns_for_half_an_hour,
         a_machine_that_is_no_longer_idle_when_the_sweep_comes_to_it_is_left_alone,
         an_event_asked_for_again_is_remembered_for_longer_than_github_has_it,
