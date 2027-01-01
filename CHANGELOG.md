@@ -2,6 +2,23 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## 0.35.0 — 2027-01-01
+
+Jobs stuck on a removed label are shown, and AWS machines no longer power off at start
+
+- **A job that names a label you removed is shown, and one button starts it.** With a label removed in Settings while a workflow still named it, GitHub held that workflow's jobs for a runner that never comes, and the dashboard said that nothing waited. Now every page, `superci status`, `superci jobs list` and `superci runs list` say which repository's jobs wait and for which label. "Add it back" starts the jobs already waiting: nobody has to cancel and re-run them. GitLab's jobs too, and route jobs. Found by [@assaf](https://github.com/assaf) in [#346](https://github.com/supercorp-ai/superci/issues/346).
+- **Removing a label says first which jobs still use it.** Remove took it away at a click. If recent jobs named it, you now see how many and in which repositories, and choose. `superci labels delete` says it too.
+- "Edit runners" over a queue's runners only ever added one, so it is called "Add a runner". A runner already there is changed from the gear in its row. Also from [#346](https://github.com/supercorp-ai/superci/issues/346).
+- **Pair a computer with the address you have open.** The apps asked for a "control plane address" and took only the exact one, so the address of a workspace's page on SuperCI Cloud was refused with "sign in first". Now any page of your workspace there works, with or without `https://`, and the apps say where the address is. A dashboard on your own computer, or your team's, says where to find the right one. Also in `superci-host join` and `serve`. Found by [@assaf](https://github.com/assaf) in [#344](https://github.com/supercorp-ai/superci/issues/344).
+- **Two SuperCIs with the same label are told apart, and the label is changed on one page.** The warning read as if their names clashed. It now says that the label is what they share, and names the other workspace if it is one of yours. "Change label" opens three steps: add a label of its own, name it in your workflows, remove the old one. Found by [@assaf](https://github.com/assaf) in [#345](https://github.com/supercorp-ai/superci/issues/345).
+- **Machines at AWS no longer power off seconds after they start.** Each one plans its own shutdown, so that it never outlives its job. On Ubuntu 26, SuperCI sometimes asked for that a moment before Ubuntu could plan anything, and Ubuntu then shut the machine down at once. The job waited 8 minutes for another one. With a 30 GB disk it happened nearly every time. Found by [@ilterugur](https://github.com/ilterugur) in [#347](https://github.com/supercorp-ai/superci/issues/347).
+- Fixed: a job at AWS, on your own computer or in a Mac's VM that ended every `sleep` (`sudo pkill sleep`) ended its machine with them.
+- Fixed: with several workspaces on a computer, the button on a page that asks first ("Set it anyway") did nothing but ask which workspace, and its links opened the first one.
+- Setting up `superci server` goes on for as long as you are at it. It ended an hour after the link was opened, and then said "You are signed out" with a button that led nowhere. Now it ends after an hour without use, and says how to get another link.
+- While a control plane does not answer, commands say so and fail. `superci jobs list` said "No jobs yet", `superci limits retrieve` said $0.00 and `superci keys list` said there were no keys, as if they had been told so. In `superci jobs retrieve --json`, estimates that could not be read are `null`, where they were an empty list.
+
+Thanks to [@assaf](https://github.com/assaf), who wrote down each place where the labels and the address led them astray, and to [@ilterugur](https://github.com/ilterugur), who found the line that powered the machines off and proved it on real ones.
+
 ## 0.34.0 — 2027-01-01
 
 Your computers say why no job comes, with a button that fixes it, and Windows PCs can join

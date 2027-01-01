@@ -1,7 +1,7 @@
 //! The CLI's commands with each of their calls and store operations failing in turn (`superci_testkit::sweep`), as
 //! a person or a coding agent runs them against a control plane served here. Whatever fails, no command panics, one
-//! that fails says what failed (with `--json`, an object with "error"), the workspace's files stay readable, and a
-//! plain `superci status` afterwards still works.
+//! that fails says what failed (with `--json`, an object with "error"), none says that there is nothing where there is
+//! something it could not read, the workspace's files stay readable, and a plain `superci status` afterwards still works.
 //!
 //! Each command is swept by itself (what it needs done first is done before the fault is armed): a sweep's runs grow
 //! with its calls times its length, so many short sweeps cost far less than one long one.
@@ -76,6 +76,21 @@ fn held(out: &Outcome, r: &Ran) {
     out.check(said.trim().len() > 8, || format!("`{line}` failed ({}) without saying what: {}{}", r.code, r.out, r.err));
 }
 
+/// The lists that are not empty in what a reading command (`list`, `retrieve`, with `--json`) answers.
+fn lists(r: &Ran) -> Vec<String> {
+    if r.code != 0 || !matches!(r.args.get(1).map(String::as_str), Some("list" | "retrieve")) { return vec![] }
+    serde_json::from_str::<Value>(&r.out).ok().and_then(|v| v.as_object().cloned()).into_iter().flatten().filter(|(_, v)| v.as_array().is_some_and(|a| !a.is_empty())).map(|(k, _)| k).collect()
+}
+
+/// Those lists with nothing failing, in what `setup` makes: what the command may not answer as empty.
+fn full(setup: &impl Fn() -> Setup, envs: &[(&str, &str)], before: &[&[&str]], command: &[&str]) -> Vec<String> {
+    let (_served, home, dir) = setup();
+    for c in before { run_in(&home, &dir, c, envs); }
+    let full = lists(&run_in(&home, &dir, command, envs));
+    let _ = std::fs::remove_dir_all(&home);
+    full
+}
+
 /// The workspace's files still read, and (once the fault has been met) a plain `superci status` works.
 fn after(out: &Outcome, home: &Path, envs: &[(&str, &str)]) {
     for file in ["sign-ins.json", "workspace.json"] {
@@ -90,7 +105,7 @@ fn after(out: &Outcome, home: &Path, envs: &[(&str, &str)]) {
 }
 
 /// One run of a sweep: `before` done, then the fault armed and `command` run; counting stops before what is checked.
-fn one(fault: Fault, (served, home, dir): Setup, envs: &[(&str, &str)], before: &[&[&str]], command: &[&str]) -> Outcome {
+fn one(fault: Fault, (served, home, dir): Setup, envs: &[(&str, &str)], before: &[&[&str]], command: &[&str], full: &[String]) -> Outcome {
     for c in before { run_in(&home, &dir, c, envs); }
     served.arm(fault);
     let r = run_in(&home, &dir, command, envs);
@@ -99,6 +114,9 @@ fn one(fault: Fault, (served, home, dir): Setup, envs: &[(&str, &str)], before: 
     if std::env::var("SUPERCI_SWEEP_ONLY").is_ok() || (fault == Fault::None && std::env::var("SUPERCI_SWEEP_SAY").is_ok()) { eprintln!("$ superci {} → {}\n{}{}", r.args.join(" "), r.code, r.out, r.err) }
     let out = Outcome::new(served);
     held(&out, &r);
+    // (`null` is no lie: it says that it is not known.)
+    let unknown = |l: &String| serde_json::from_str::<Value>(&r.out).is_ok_and(|v| v.get(l).is_some_and(Value::is_null));
+    if r.code == 0 { let said = lists(&r); out.check(full.iter().all(|l| said.contains(l) || unknown(l)), || format!("`{}` says that there is nothing of {full:?}, which it could not read: {}", r.args.join(" "), r.out)) }
     after(&out, &home, envs);
     let _ = std::fs::remove_dir_all(&home);
     out
@@ -106,7 +124,7 @@ fn one(fault: Fault, (served, home, dir): Setup, envs: &[(&str, &str)], before: 
 
 /// Each of `commands` swept by itself, in what `setup` makes, `before` done first in each run.
 fn each(setup: impl Fn() -> Setup + Sync, envs: &[(&str, &str)], before: &[&[&str]], commands: &[&[&str]]) {
-    for c in commands { sweep(&format!("superci {}", c.join(" ")), |fault| one(fault, setup(), envs, before, c)); }
+    for c in commands { let full = full(&setup, envs, before, c); sweep(&format!("superci {}", c.join(" ")), |fault| one(fault, setup(), envs, before, c, &full)); }
 }
 
 /// A run of one job played to its end (from a checkout of its own), once: what the control plane kept of it, with the
@@ -172,11 +190,12 @@ fn reading_with_a_key_given_by_name_holds_with_each_call_and_store_operation_fai
     let _one = one_at_a_time();
     let (run, job) = ids();
     for c in [&["status", "--json"][..], &["jobs", "retrieve", &job, "--json"], &["runs", "retrieve", &run, "--tests", "--json"], &["caches", "retrieve", "--json"], &["artifacts", "list", &format!("--run={run}"), "--json"]] {
+        let full = full(&plane_by_key, &[], &[], c);
         sweep(&format!("superci {} with a key", c.join(" ")), |fault| {
             let (served, home, dir) = plane_by_key();
             let _ = std::fs::remove_dir_all(home.join("workspaces"));
             let (url, key) = (served.url.clone(), served.run_key.clone());
-            one(fault, (served, home, dir), &[("SUPERCI_PLANE", &url), ("SUPERCI_KEY", &key)], &[], c)
+            one(fault, (served, home, dir), &[("SUPERCI_PLANE", &url), ("SUPERCI_KEY", &key)], &[], c, &full)
         });
     }
 }
@@ -378,6 +397,6 @@ fn deleting_another_control_plane_holds_with_each_call_and_store_operation_faili
         let other = superci_testkit::serve_as("testplane0002", |_| {});
         s.0.aws.replaying(include_str!("../fixtures/aws/planes/delete.jsonl"), &[("http://new-plane.test", &other.url)]);
         for (k, v) in other.aws.settings("testplane0002") { s.0.aws.put(&format!("/superci/testplane0002/{k}"), &v) }
-        one(fault, s, &[("SUPERCI_PAUSE_MS", "0")], &[], &["planes", "delete", "testplane0002", "--confirm", "--json"])
+        one(fault, s, &[("SUPERCI_PAUSE_MS", "0")], &[], &["planes", "delete", "testplane0002", "--confirm", "--json"], &[])
     });
 }

@@ -20,9 +20,10 @@ struct JustIn: Equatable {
     var said = false
     var making = false
 
-    init(_ s: Status?, plane: String) {
+    /// (This Mac is `host` there; else the one at `plane`, as typed: its own address may be another, see `superci-host join`.)
+    init(_ s: Status?, plane: String, host: String = "") {
         let at = { (p: String) in p.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")) }
-        let ci = (s?.joins ?? []).first { at($0.plane) == at(plane) }
+        let ci = (s?.joins ?? []).first { $0.host == host || at($0.plane) == at(plane) }
         title = ci?.name.flatMap { $0.isEmpty ? nil : $0 }
         said = ci?.lacks != nil
         left = ci?.lacks?.first(where: \.bad)
@@ -31,6 +32,28 @@ struct JustIn: Equatable {
 
     var head: String { title.map { "This Mac is in \($0)" } ?? "This Mac is paired" }
     var now: String { making ? "Its jobs can run here once the image they start from is made. That happens once, by itself, and takes a while." : "Its jobs can run here now." }
+}
+
+/// Whether a control plane can be asked for at what was typed, as `superci-host join` takes it: an https address, its
+/// `https://` left out as a browser shows it too, or one on this Mac.
+func isAddress(_ typed: String) -> Bool {
+    let t = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cut = t.range(of: "://")
+    let scheme = cut.map { String(t[..<$0.lowerBound]) }, rest = String(cut.map { t[$0.upperBound...] } ?? t[...])
+    let here = ["127.0.0.1", "localhost"].contains(rest.split(omittingEmptySubsequences: false, whereSeparator: { ":/?#".contains($0) }).first.map(String.init) ?? "")
+    guard !t.contains(where: \.isWhitespace) else { return false }
+    switch scheme {
+    case "https": return !rest.isEmpty
+    case "http": return here
+    case nil: return here || rest.contains(".")
+    default: return false
+    }
+}
+
+/// What this Mac is called in the workspace `superci-host join` ended in, of what that said ("This computer is h1 in office.").
+func joinedAs(_ said: String) -> String {
+    let words = said.split(separator: " ")
+    return said.hasPrefix("This computer is ") && words.count > 3 ? String(words[3]) : ""
 }
 
 struct PairView: View {
@@ -51,6 +74,8 @@ struct PairView: View {
     /// Since when this Mac is in the workspace it asked for; and what is left to do there, once that is known.
     @Kept var paired: Date?
     @Kept var just: JustIn?
+    /// What this Mac is called there.
+    @Kept var host = ""
     /// Does what is left (its page in the browser, or this app's own).
     var settle: (Lack) -> Void = { _ in }
     let close: () -> Void
@@ -86,7 +111,7 @@ struct PairView: View {
                 Button("Cancel") { joining?.terminate(); close() }.buttonStyle(QuietButton()).padding(.top, 14)
             } else {
                 Text("Pair this Mac").font(.inter(19, .semibold)).padding(.top, 16)
-                Text("Check the details from your dashboard.").foregroundStyle(.secondary).padding(.top, 6)
+                Text("Paste the address from your dashboard: Providers, Your computers, Add a computer. On SuperCI Cloud, the address of any page of your workspace works.").foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).padding(.top, 6)
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Control plane address").font(.inter(12.5, .semibold))
                     field("https://…", $plane)
@@ -98,9 +123,12 @@ struct PairView: View {
                 }
                 Button { join() } label: { HStack(spacing: 6) { Text(joining == nil ? "Get pairing code" : "Asking…"); Image(systemName: "arrow.right") } }
                     .buttonStyle(SoftButton(primary: true, wide: true)).keyboardShortcut(.defaultAction)
-                    .disabled(!plane.trimmingCharacters(in: .whitespaces).hasPrefix("https://") || joining != nil)
-                    .opacity(!plane.trimmingCharacters(in: .whitespaces).hasPrefix("https://") ? 0.5 : 1)
+                    .disabled(!isAddress(plane) || joining != nil)
+                    .opacity(isAddress(plane) ? 1 : 0.5)
                     .padding(.top, 18)
+                if !isAddress(plane) {
+                    Button("Open SuperCI Cloud ↗") { NSWorkspace.shared.open(URL(string: "https://superci.dev/cloud")!) }.buttonStyle(QuietButton()).padding(.top, 12)
+                }
                 Button("Cancel") { joining?.terminate(); close() }.buttonStyle(QuietButton()).padding(.top, 12)
             }
         }
@@ -116,7 +144,7 @@ struct PairView: View {
         .onReceive(timer) { t in
             now = t
             if let paired, just == nil {
-                let (s, fresh) = HostProgram.status(), known = JustIn(fresh ? s : nil, plane: plane)
+                let (s, fresh) = HostProgram.status(), known = JustIn(fresh ? s : nil, plane: plane, host: host)
                 if known.said || t.timeIntervalSince(paired) > JustIn.says { just = known }
             }
             if joining != nil, let j = HostProgram.joining(), j.plane == plane.trimmingCharacters(in: .whitespaces) { code = j.code; startedMs = j.at_ms }
@@ -186,7 +214,7 @@ struct PairView: View {
             joining = nil
             code = nil
             guard ok else { said = out; return }
-            paired = Date()
+            (paired, host) = (Date(), joinedAs(out))
             // (Served already: that serve takes this workspace on.)
             if HostProgram.status().1 { return }
             Task { @MainActor in

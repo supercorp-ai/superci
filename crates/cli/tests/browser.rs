@@ -3454,8 +3454,8 @@ fn each_queue_has_its_card_on_the_runners_page_and_its_runners_are_dragged_there
     b.click("main details.q-pick summary", "");
     b.click(r#"main a[href="/?p=routing&q=release"]"#, "release");
     b.wait(r#"document.querySelector('ol.pools[data-queue="release"]') !== null"#);
-    // (Its label in its head; its runners' section with Edit runners.)
-    assert!(b.text("main").contains("runs-on: superci/queue=release") && b.eval("document.querySelector('#queue-release').innerText").as_str().is_some_and(|t| t.contains("Edit runners")), "{}", b.text("main"));
+    // (Its label in its head; its runners' section with Add a runner.)
+    assert!(b.text("main").contains("runs-on: superci/queue=release") && b.eval("document.querySelector('#queue-release').innerText").as_str().is_some_and(|t| t.contains("Add a runner")), "{}", b.text("main"));
     // Cloudflare dragged first in release's card: saved as release's runners; the default queue's order as it was.
     b.eval(r#"(() => { const list = document.querySelector('ol.pools[data-queue="release"]'), moved = list.querySelector('[data-cloud="cloudflare"]'), first = list.querySelector('.pool'), dt = new DataTransfer();
         moved.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
@@ -3478,7 +3478,7 @@ fn each_queue_has_its_card_on_the_runners_page_and_its_runners_are_dragged_there
     b.click(r#"#queue-release summary[aria-label="Cloudflare settings"]"#, "");
     b.click("#queue-release .step-menu[open] button.danger-item", "Remove from release");
     b.wait(r#"document.querySelector('ol.pools[data-queue="release"]').dataset.order === 'aws-on-demand'"#);
-    b.click("#queue-release .sec-tools button", "Edit runners");
+    b.click("#queue-release .sec-tools button", "Add a runner");
     b.wait("document.getElementById('add-release').open");
     b.click(r#"#add-release button.add-tile[aria-label="Add Cloudflare"]"#, "");
     b.wait(r#"document.querySelector('ol.pools[data-queue="release"]') && document.querySelector('ol.pools[data-queue="release"]').dataset.order === 'aws-on-demand,cloudflare'"#);
@@ -3564,7 +3564,7 @@ fn a_runner_provider_is_taken_out_of_the_order_and_put_back_and_awss_on_demand_m
     until("on-demand taken out", || order().as_array().is_some_and(|o| o.iter().any(|p| p["cloud"] == "aws-on-demand" && p["off"] == true && p["max_jobs"] == 3)));
     b.wait(r#"document.querySelector('li.pool[data-cloud="aws-on-demand"]') === null && !document.body.classList.contains('busy')"#);
     // Put back from Add a runner, where it is said as taken out: at the end of the order, its settings as they were.
-    b.click(".sec-tools button", "Edit runners");
+    b.click(".sec-tools button", "Add a runner");
     b.wait("[...document.querySelectorAll('dialog')].some(d => d.open && d.innerText.includes('Taken out: its settings are kept'))");
     b.click(r#"dialog[open] button.add-tile[aria-label="Add AWS on-demand"]"#, "");
     until("on-demand put back", || order().as_array().is_some_and(|o| o.last().is_some_and(|p| p["cloud"] == "aws-on-demand" && p.get("off").is_none() && p["max_jobs"] == 3)));
@@ -4961,7 +4961,7 @@ fn removing_a_runner_provider_is_refused_while_it_runs_jobs_or_its_cloud_is_not_
     b.goto(&link);
     b.wait(&shows("Machine time"));
     b.click("nav a", "Routing");
-    b.wait(&shows("Edit runners"));
+    b.wait(&shows("Add a runner"));
     for (fields, status, said) in [
         (&[("cloud", "cloudflare"), ("plane", "anotherplane")][..], 409, "Another control plane is in use now"),
         (&[("cloud", "elsewhere")], 400, "Unknown provider"),
@@ -5301,7 +5301,7 @@ fn what_an_aws_account_allows_is_said_in_its_section_as_real_accounts_answered()
         b.goto(&format!("{link}&p=providers"));
         b.wait(&page_shows("Connect provider"));
         b.goto(&format!("{link}&p=routing"));
-        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", reads("Edit runners")));
+        b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", reads("Add a runner")));
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -5408,7 +5408,7 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.goto(&format!("{link}&p=providers"));
     b.wait(&format!("{} && !({})", reads("Connect provider"), reads("Through its GitHub App · ")));
     b.goto(&format!("{link}&p=routing"));
-    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane') && !({})", reads("Edit runners"), reads("Blacksmith")));
+    b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane') && !({})", reads("Add a runner"), reads("Blacksmith")));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -5493,15 +5493,15 @@ fn another_superci_that_takes_these_jobs_is_said_until_this_one_has_a_label_of_i
         id
     };
     let (passed, failed) = (ran("lint", "tryci-gm8muzk538gi-163336578946", "success"), ran("test", "tryci-gm8muzk538gi-163336578947-x", "failure"));
-    let one = "Another one, whose machines are called tryci-gm8muzk538gi, takes jobs labelled superci too (the last in acme/app): each runs some of the other's, and fails what it has no place for.";
+    let one = "Another SuperCI on your GitHub answers to the label superci too. Its machines, named tryci-gm8muzk538gi-…, took a job in acme/app. Give this one a label of its own; its name can stay.";
     let status = || String::from_utf8_lossy(&common::superci(&home, &["status"]).stdout).into_owned();
-    assert!(status().contains(&format!("Two SuperCIs  {one} Give this one a label of its own (`superci labels create NAME`), name it in your workflows, then `superci labels delete superci --confirm`.")), "{}", status());
+    assert!(status().contains(&format!("Two SuperCIs  {one} Add it with `superci labels create NAME`, name it in your workflows, then `superci labels delete superci --confirm`.")), "{}", status());
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
     let notices = |b: &mut Browser| b.eval("[...document.querySelectorAll('.notice.warn')].map(n => [n.querySelector('span').innerText, n.querySelector('a').innerText, new URL(n.querySelector('a').href).search.slice(0, 26)])");
     for page in ["overview", "runs"] {
         b.goto(&format!("{link}&p={page}"));
         b.wait(READ);
-        assert_eq!(notices(&mut b), serde_json::json!([[format!("Two SuperCIs take the same jobs. {one}"), "Change label", "?p=settings&tab=general"]]), "{page}");
+        assert_eq!(notices(&mut b), serde_json::json!([[format!("Two SuperCIs take the same jobs. {one}"), "Change label", "?p=label"]]), "{page}");
     }
     // Each as it ended, and where it ran: a failed one says it at once, a passed one among its details.
     b.goto(&format!("{link}&p=job&id={failed}"));
@@ -5509,18 +5509,25 @@ fn another_superci_that_takes_these_jobs_is_said_until_this_one_has_a_label_of_i
     b.goto(&format!("{link}&p=job&id={passed}"));
     b.wait(&format!("{} && !({})", reads("Passed"), reads("It ran on another")));
     b.wait(&opened_shows("Ran on Another SuperCI's machine, tryci-gm8muzk538gi-163336578946"));
-    // To where it is changed: said there what to do, and not above it too.
-    b.click(".notice.warn a", "Change label");
-    let here = reads("Another SuperCI takes jobs labelled superci too: add a label of your own, name it in your workflows, then remove superci.");
-    b.wait(&format!("location.search.includes('tab=general') && {here} && !document.querySelector('.notice.warn')"));
-    let labels = |b: &mut Browser| { b.click(r#"button[onclick*="'labels'"]"#, "Change"); b.wait("document.getElementById('labels').open") };
-    labels(&mut b);
-    b.fill("#labels form.limit-do input[name=label]", "acmeci");
-    b.click("#labels form.limit-do button", "");
-    b.wait(&format!("{} && {here}", shows("acmeci")));
-    labels(&mut b);
-    b.click(r#"#labels form.kept-label:has(input[value="superci"]) button"#, "Remove");
-    b.wait(&format!("{} && !({here})", shows("acmeci")));
+    // At the labels in Settings it is said too, and not above them; from there to where it is changed, step by step.
+    b.goto(&format!("{link}&p=settings&tab=general"));
+    let here = reads("Another SuperCI answers to superci too. Give this one its own");
+    b.wait(&format!("{here} && !document.querySelector('.notice.warn')"));
+    b.click("[data-beside] a", "Give this one its own");
+    b.wait(&format!("location.search.includes('p=label') && {} && !document.querySelector('.notice.warn')", reads("Another SuperCI on your GitHub answers to superci too; its machines are named tryci-gm8muzk538gi-…")));
+    b.fill(".mv-rows input[name=label]:not([type=hidden])", "acmeci");
+    b.click(".mv-rows button", "Add");
+    // Back on the same page: the next step says which workflows, and the old label is still answered to.
+    b.wait(&format!("location.search.includes('p=label') && {} && {}", reads("2. Write runs-on: acmeci in your workflows"), reads("named superci, in acme/app.")));
+    // Removed while jobs name it: asked first, and kept, back here; then removed all the same.
+    b.click(".mv-rows button", "Remove");
+    b.wait(&page_shows("Jobs still use superci"));
+    b.click("a.button", "Keep it");
+    b.wait(&format!("location.search.includes('p=label') && {}", reads("3. Remove superci")));
+    b.click(".mv-rows button", "Remove");
+    b.wait(&page_shows("Jobs still use superci"));
+    b.click("button", "Remove it anyway");
+    b.wait(&format!("location.search.includes('tab=general') && {} && !({here})", shows("acmeci")));
     b.goto(&format!("{link}&p=overview"));
     b.wait(READ);
     assert_eq!(notices(&mut b), serde_json::json!([]));
@@ -5811,6 +5818,66 @@ fn a_ci_whose_control_plane_is_in_a_cloud_not_signed_in_to_asks_for_that_sign_in
     assert!(got >= 400 && text.contains("Sign in where this control plane runs to update it"), "{got} {text}");
     b.goto(&format!("{link}&p=planes&inspect=deployments"));
     b.wait(&format!("{} && {}", reads("superci.acme.workers.dev Sign in with Cloudflare In use"), opened_shows("AWS Account 111111111111")));
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A label jobs named lately is not taken out at a click: what would wait is said first, and nothing has changed until
+/// it is removed anyway. One no job named goes at once.
+#[test]
+fn a_label_that_recent_jobs_named_is_removed_only_once_what_would_wait_is_said() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    served.connect_github();
+    let home = signed_in(&served);
+    for name in ["build", "test"] {
+        let (id, queued) = served.github.queue(name, "superci/cpu=2", served.now_ms());
+        assert_eq!(served.webhook(queued), 202);
+        served.webhook(served.github.start(id));
+        served.webhook(served.github.finish(id, "success", "", served.now_ms()));
+    }
+    for label in ["spare", "acmeci"] { assert!(common::superci(&home, &["labels", "create", label]).status.success()) }
+    let labels = || served.aws.settings(PLANE).into_iter().find(|(k, _)| k == "LABELS").map(|(_, v)| v);
+    let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+    b.goto(&format!("{link}&p=settings&tab=general"));
+    b.wait(&shows("What your workspace is called"));
+    let remove = |b: &mut Browser, label: &str| {
+        b.click(r#"button[onclick*="'labels'"]"#, "Change");
+        b.wait("document.getElementById('labels').open");
+        b.click(&format!(r#"#labels form.kept-label:has(input[value="{label}"]) button"#), "Remove");
+    };
+    // One no job named.
+    remove(&mut b, "spare");
+    b.wait(&format!("!({})", shows("spare")));
+    assert_eq!(labels().as_deref(), Some(r#"["acmeci","superci"]"#));
+    // The one both did.
+    remove(&mut b, "superci");
+    b.wait(&page_shows("Jobs still use superci"));
+    let said = b.text("main");
+    assert!(said.contains("2 of the last 2 jobs named it, in acme/app") && said.contains("wait"), "{said}");
+    assert_eq!(labels().as_deref(), Some(r#"["acmeci","superci"]"#), "nothing has changed");
+    b.click("main button", "Remove it anyway");
+    b.wait(&shows("What your workspace is called"));
+    assert_eq!(labels().as_deref(), Some(r#"["acmeci"]"#));
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A button over a list of runners says what it opens.
+#[test]
+fn the_button_over_a_queues_runners_says_what_it_opens() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    served.connect_github();
+    let home = signed_in(&served);
+    let (mut child, link) = dashboard(&home);
+    b.goto(&format!("{link}&p=routing"));
+    b.wait("document.querySelector('.sec-tools button')");
+    let button = b.text(".sec-tools button");
+    b.click(".sec-tools button", "");
+    b.wait("document.querySelector('dialog[open]')");
+    let opened = b.text("dialog[open] strong");
+    assert!(opened.starts_with(&button), "the button says {button:?}, and opens {opened:?}");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -6227,7 +6294,7 @@ fn every_provider_s_runners_on_an_aws_control_plane_and_then_a_move_to_cloudflar
     let (mut child, link) = common::dashboard(&home);
     for p in ["routing", "planes", "overview"] {
         b.goto(&format!("{link}&c=cfplane00004&p={p}"));
-        b.wait(&page_shows(match p { "routing" => "Edit runners", "planes" => "Control plane", _ => "Machine time" }));
+        b.wait(&page_shows(match p { "routing" => "Add a runner", "planes" => "Control plane", _ => "Machine time" }));
     }
     let _ = child.kill();
     // AWS's machines taken out of the Cloudflare one (its role and their network deleted), then both deleted.
@@ -11852,7 +11919,7 @@ fn removing_a_cloudflare_or_modal_launcher_needs_its_sign_in_or_is_from_superci_
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=routing"));
-    b.wait(&shows("Edit runners"));
+    b.wait(&shows("Add a runner"));
     for (cloud, said) in [("modal", "Sign in with Modal first"), ("cloudflare", "Sign in with Cloudflare first")] {
         let (got, text) = post(&mut b, "/runners/remove", &[("cloud", cloud)]);
         assert!(got == 403 && text.contains(said), "{cloud}: {got} {text}");
@@ -11899,7 +11966,7 @@ fn a_cloud_that_answers_nothing_is_a_note_on_the_pages_which_keep_working() {
     kept["modal"] = serde_json::json!({ "token_id": "ak-modal-for-tests", "token_secret": "as-modal-for-tests", "workspace": "acmeorg" });
     std::fs::write(&file, kept.to_string()).unwrap();
     let (mut child, link) = dashboard(&home);
-    for (p, said) in [("overview", "Machine time"), ("routing", "Edit runners"), ("planes", "AWS · 111111111111")] {
+    for (p, said) in [("overview", "Machine time"), ("routing", "Add a runner"), ("planes", "AWS · 111111111111")] {
         b.goto(&format!("{link}&p={p}"));
         b.wait(&format!("{} && {}", shows(said), page_shows("Modal did not answer (")));
     }
@@ -11979,7 +12046,7 @@ fn a_page_whose_dashboard_stopped_keeps_what_it_showed_marked_stale_and_says_whe
     let home = signed_in(&served);
     let (child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=routing"));
-    b.wait(&format!("{} && !document.body.classList.contains('busy')", shows("Edit runners")));
+    b.wait(&format!("{} && !document.body.classList.contains('busy')", shows("Add a runner")));
     // Stopped: the page keeps what it showed, dimmed, with a bar saying so (its next look finds nothing).
     drop(child);
     b.eval("document.querySelector('.side .nav a[href*=\"p=overview\"]').click()");
@@ -11989,14 +12056,14 @@ fn a_page_whose_dashboard_stopped_keeps_what_it_showed_marked_stale_and_says_whe
     assert!(b.eval("location.search.includes('p=routing') && document.querySelector('.side .nav a[aria-current=true]').href.includes('p=routing')").as_bool() == Some(true));
     if let Some(at) = std::env::var_os("SUPERCI_SHOTS") { std::thread::sleep(std::time::Duration::from_millis(500)); b.screenshot(&std::path::Path::new(&at).join("stale-stopped.png")) }
     assert!(bar.contains("The dashboard stopped.") && bar.contains("Run superci dashboard again."), "{bar}");
-    assert!(b.eval("document.querySelector('main').innerText.includes('Edit runners')").as_bool() == Some(true), "what it showed is kept");
+    assert!(b.eval("document.querySelector('main').innerText.includes('Add a runner')").as_bool() == Some(true), "what it showed is kept");
     assert_eq!(b.eval("getComputedStyle(document.querySelector('main > .cards, main > section, main > div:not(.stale-bar)')).pointerEvents").as_str(), Some("none"), "nothing on it can be pressed");
     // A new one on the same address: it does not take this tab's old key, which is said; nothing else changes.
     let port = link.split(':').nth(2).and_then(|p| p.split('/').next()).unwrap().to_string();
     let (mut child, _) = common::dashboard_with(&home, &[("SUPERCI_PORT", &port)]);
     b.wait("document.getElementById('stale-bar') && document.getElementById('stale-bar').innerText.includes('A new dashboard is running.')");
     if let Some(at) = std::env::var_os("SUPERCI_SHOTS") { b.screenshot(&std::path::Path::new(&at).join("stale-new.png")) }
-    assert!(b.eval("document.querySelector('main').innerText.includes('Edit runners')").as_bool() == Some(true));
+    assert!(b.eval("document.querySelector('main').innerText.includes('Add a runner')").as_bool() == Some(true));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -12698,6 +12765,58 @@ mod github_in_browser {
         assert!(unanswered(&served).is_empty(), "{:?}", unanswered(&served));
         let _ = std::fs::remove_dir_all(&home);
         super::seen_in_browser(&served);
+    }
+
+    /// The label a workflow names taken out of the CI (a new one added first, as its own pages say to): the job GitHub
+    /// then holds is in no list, and every page and the CLI say that it waits, for which label, and what to do. The label
+    /// added back from there, the job is started, with nobody cancelling it.
+    #[test]
+    fn a_job_that_names_a_removed_label_is_said_on_every_page_and_starts_once_the_label_is_back() {
+        let served = serve(|_| {});
+        served.connect_github();
+        let home = signed_in(&served);
+        let (first, queued) = served.github.queue("test", "superci", served.now_ms());
+        assert_eq!(served.webhook(queued), 202);
+        served.webhook(served.github.start(first));
+        served.webhook(served.github.finish(first, "success", "", served.now_ms()));
+        served.upkeep();
+        for args in [&["labels", "create", "acmeci"][..], &["labels", "delete", "superci", "--confirm"]] {
+            let o = common::superci(&home, args);
+            assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+            // (Taken out by a command, which asks by --confirm alone: it says what may wait now.)
+            let said = String::from_utf8_lossy(&o.stdout).contains("The last job named it, in acme/app. A job that still names superci waits until its workflow names acmeci, or `superci labels create superci` adds it back.");
+            assert_eq!(said, args[1] == "delete", "{}", String::from_utf8_lossy(&o.stdout));
+        }
+        let (id, queued) = served.github.queue("deploy", "superci", served.now_ms());
+        assert_eq!(served.webhook(queued), 202);
+        served.later(60_000);
+        let said = "acme/app: 1 job waits for the label superci, which was removed. Add it back and the job starts, or name acmeci in its workflow.";
+        for of in ["status", "runs list", "jobs list"] {
+            let o = common::superci(&home, &of.split(' ').collect::<Vec<_>>());
+            let out = String::from_utf8_lossy(&o.stdout).into_owned();
+            assert!(out.contains(said), "{of}: {out}");
+        }
+        assert_eq!(json(&home, &["jobs", "list"]).1["waiting_for_labels"][0]["label"], "superci");
+        let job = || served.store.under(&format!("job:{id}"));
+        assert!(job().is_empty());
+        if let Some(mut b) = Browser::open(1300, 900) {
+            let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+            for page in ["overview", "routing", "runs", "settings"] {
+                b.goto(&format!("{link}&p={page}"));
+                b.wait("document.querySelector('.notice.warn')");
+                assert_eq!(b.eval("[...document.querySelectorAll('.notice.warn')].map(n => [n.querySelector('span').innerText, n.querySelector('button').innerText])"), serde_json::json!([[said, "Add superci back"]]), "{page}");
+            }
+            b.click(".notice.warn button", "Add superci back");
+            b.wait("!document.querySelector('.notice.warn') && !document.body.classList.contains('busy')");
+            let _ = child.kill();
+        } else { assert!(common::superci(&home, &["labels", "create", "superci"]).status.success()) }
+        served.upkeep();
+        assert!(job().len() == 1 && job()[0].1["label"] == "superci", "{:?}", job());
+        let o = common::superci(&home, &["status"]);
+        assert!(!String::from_utf8_lossy(&o.stdout).contains("which was removed"));
+        // (The one workflows are shown stays the new one.)
+        assert_eq!(json(&home, &["labels", "list"]).1["labels"][0], "acmeci");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// A route job in a repository the organization's runner group leaves out: GitHub gives it to no runner, and its
@@ -16866,7 +16985,7 @@ mod dashboard_suite_in_browser {
         has(run_link.trim_start_matches("/?p="), &["Run from a computer: it has no page at GitHub.", "Passed", "tests"]);
         let shown = has(&format!("job&id={id}"), &["tests", "Run from a computer", "Execution Passed", "Its start", "Job log", "Raw log"]);
         assert!(shown.contains("from queued to running"), "{shown}");
-        has("routing", &["Edit runners", "Jobs at once", "Monthly spend"]);
+        has("routing", &["Add a runner", "Jobs at once", "Monthly spend"]);
         has("providers", &["Providers", "Connect provider", "AWS", "Modal", "Cloudflare"]);
         // (Its workflows; the default machine under Settings.)
         has("workflows", &["Workflows", "Set up workflow", "ci.yml local/checkout"]);
@@ -19651,7 +19770,7 @@ fn aws_runners_are_connected_once_by_the_stacks_report_and_runners_shows_them() 
     let home = common::home(&served);
     let (mut child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=routing"));
-    b.wait(&format!("{} && {}", shows("Edit runners"), shows("AWS")));
+    b.wait(&format!("{} && {}", shows("Add a runner"), shows("AWS")));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -20457,7 +20576,7 @@ fn what_the_cli_reads_and_the_keys_it_makes_are_what_the_dashboard_shows() {
     let _ = std::fs::remove_dir_all(&dir);
     let (mut child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=routing"));
-    b.wait(&shows("Edit runners"));
+    b.wait(&shows("Add a runner"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }

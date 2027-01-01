@@ -1007,6 +1007,18 @@ fn quitting_with_jobs_running_asks_then_waits_for_them_or_stops_them() {
     assert!(asked(&dir).ends_with("service delete\n"));
 }
 
+/// What a person pastes for a control plane's address, however it was copied (issue 344); and which CI a join ended in,
+/// by what this computer is called there, when its own address is another than what was pasted.
+#[test]
+fn an_address_is_taken_as_it_was_copied_and_the_ci_joined_is_known_by_this_computer() {
+    for yes in ["https://ci.acme.dev", " https://ci.acme.dev/a/?p=planes#x ", "ci.acme.dev/a", "ci.acme.dev:8443", "localhost:8976/?p=planes", "http://127.0.0.1:8976", "http://localhost"] { assert!(api::is_address(yes), "{yes:?}") }
+    for no in ["", "https://", "http://ci.acme.dev", "ftp://ci.acme.dev", "acmeci", "my control plane.", "http://localhost.acme.dev"] { assert!(!api::is_address(no), "{no:?}") }
+    assert_eq!(["Approve it.\nThis computer is h1 in office.\n", "This computer is h1 in office already.", "ok", ""].map(api::joined_as), ["h1", "h1", "", ""]);
+    let s: Status = serde_json::from_str(r#"{"state":"on","joins":[{"plane":"https://ci.acme.dev/ci/a","host":"h0","runner":"r","state":"on","name":"A"},{"plane":"https://ci.acme.dev/ci/b","host":"h1","runner":"r","state":"on","name":"B"}]}"#).unwrap();
+    let title = |plane: &str, host: &str| api::JustIn::of(Some(&s), plane, host).title;
+    assert_eq!([title("https://ci.acme.dev/b/?p=planes", "h1"), title("https://ci.acme.dev/ci/a/", ""), title("https://ci.acme.dev/b", "")], [Some("B".into()), Some("A".into()), None]);
+}
+
 #[cfg(unix)]
 #[test]
 fn pairing_says_its_code_until_approved_then_serves_or_says_why_not() {

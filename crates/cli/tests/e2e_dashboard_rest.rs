@@ -1503,3 +1503,46 @@ fn settings_lists_each_account_signed_in_and_signs_out_of_one_alone_when_nothing
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// What an answer's own form sends at a press of its button, as a browser does it.
+fn its_form(html: &str) -> Vec<(String, String)> {
+    let form = &html[html.find("<form").unwrap_or_else(|| panic!("no form: {html}"))..];
+    form[..form.find("</form>").unwrap()].split("<input type=\"hidden\" name=\"").skip(1).map(|i| {
+        let (name, rest) = i.split_once("\" value=\"").unwrap();
+        (name.to_string(), rest.split_once('"').unwrap().0.replace("&quot;", "\"").replace("&#34;", "\"").replace("&amp;", "&"))
+    }).collect()
+}
+
+/// An answer that asks before it does something is of the workspace it was asked in, where several are kept here: its
+/// button does it there, and its way back leads there, not to the first one.
+#[test]
+fn a_question_answered_is_of_the_workspace_it_was_asked_in() {
+    let served = serve(|_| {});
+    served.connect_github();
+    let home = common::signed_in(&served);
+    let first = home.join("workspaces/acme");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::copy(home.join("workspaces/default/sign-ins.json"), first.join("sign-ins.json")).unwrap();
+    let o = common::command(&home).args(["labels", "create", "spare", "--workspace=default"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let (id, queued) = served.github.queue("build", "spare", served.now_ms());
+    assert_eq!(served.webhook(queued), 202);
+    served.webhook(served.github.start(id));
+    served.webhook(served.github.finish(id, "success", "", served.now_ms()));
+    let (_child, link) = common::dashboard_args(&home, &["--workspace=default"], &[("SUPERCI_VIEWS_S", "0"), ("SUPERCI_PAUSE_MS", "1")]);
+    let changed = [("action", "max_cpu"), ("max_cpu", "16"), ("seen", r#"{"max_cpu":4}"#), ("seen_plane", superci_testkit::PLANE)];
+    let mut wrong = vec![];
+    for (what, path, asked) in [("a label jobs name", "/labels", &[("action", "remove"), ("label", "spare")][..]), ("a change over another's", "/routing", &changed[..])] {
+        let (status, _, html) = common::post(&link, &format!("{path}?w=default"), asked);
+        assert_eq!(status, 409, "{what}: {html}");
+        let form = its_form(&html);
+        let fields: Vec<(&str, &str)> = form.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let (status, to, said) = common::post(&link, path, &fields);
+        if status != 303 || !to.contains("w=default") { wrong.push(format!("{what}: {status} {to} {}", common::words(&said))) }
+        let card = &html[html.find("<section class=\"msg\"").unwrap()..];
+        for a in card.split("href=\"").skip(1).map(|h| h.split('"').next().unwrap()).filter(|h| h.starts_with('/')) { if !a.contains("w=default") { wrong.push(format!("{what}: back to {a}")) } }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(served.aws.settings(superci_testkit::PLANE).into_iter().find(|(k, _)| k == "LABELS").map(|(_, v)| v).as_deref(), Some(r#"["superci"]"#));
+    let _ = std::fs::remove_dir_all(&home);
+}

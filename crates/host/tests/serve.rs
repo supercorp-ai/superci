@@ -685,7 +685,7 @@ fn a_join_named_as_no_id_or_as_another_cis_computer_is_refused() {
 #[test]
 fn a_join_refused_says_why_or_what_answered() {
     for (answer, why) in [((429, r#"{"error":"Too many computers are waiting to be approved: try again in a few minutes"}"#), "Too many computers are waiting"),
-        ((404, "not here"), "answered 404: is it a SuperCI control plane")] {
+        ((404, "not here"), "Its address is in the dashboard, under Providers, Your computers, Add a computer.")] {
         let (plane, _) = scripted(vec![Some(answer)]);
         let (code, said) = ended(&["serve", &format!("--plane={plane}"), &format!("--folder={}", temp("refused").display())], &[]);
         assert!(code == Some(1) && said.contains(why), "{said}");

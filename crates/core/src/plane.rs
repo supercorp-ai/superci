@@ -156,6 +156,8 @@ pub const BUILD: Option<&str> = option_env!("SUPERCI_BUILD_ID");
 mod app_asks;
 #[path = "beside.rs"]
 mod beside;
+#[path = "gone_labels.rs"]
+mod gone_labels;
 #[path = "label_rows.rs"]
 mod label_rows;
 #[path = "route_jobs.rs"]
@@ -276,6 +278,12 @@ impl Config {
 
     /// What a label asks for, by any of its labels.
     pub fn parse(&self, label: &str) -> Option<std::result::Result<Spec, String>> { Spec::parse_among(label, &self.labels()) }
+
+    /// What the label of a job already taken asks for: by any of its labels, or by the one it was taken under, which may
+    /// have been taken out since (its job goes on).
+    pub fn parse_taken(&self, label: &str) -> Option<std::result::Result<Spec, String>> {
+        self.parse(label).or_else(|| { let base = gone_labels::base(label); Spec::parse(label, &base).filter(|_| gone_labels::can_be(&base)) })
+    }
 
     pub fn new(plane_id: String) -> Self {
         Config {
@@ -3681,8 +3689,9 @@ impl<'a> ControlPlane<'a> {
         let made = made.map(without_log);
         // Where its time went, once it has ended (a GitHub job's), and what its `superci-cache` moved (see `history`).
         let (record, moved) = if j.on_gitlab() { (None, None) } else { crate::history::of_job(self.store, j.job_id).await? };
-        // (What it would take on each row of its queue: shown only.)
-        let (estimates, skipped) = (self.estimates(&j).await.unwrap_or_default(), self.skipped(&j).await.unwrap_or_default());
+        // (What it would take on each row of its queue, and the computers it went past: shown only. `null`, not an empty
+        // list, where they could not be read.)
+        let (estimates, skipped) = (self.estimates(&j).await.ok(), self.skipped(&j).await.ok());
         let log = match fetched { Ok(l) => l, Err(e) => return Ok(Response::json(&serde_json::json!({ "error": e, "steps": steps, "record": record, "moved": moved, "estimates": estimates, "skipped": skipped }))) };
         // (Four MB at most: what the runtimes answer with, written as JSON, stays within their six.)
         let want = q("bytes").and_then(|b| b.parse::<usize>().ok()).unwrap_or(200_000).clamp(1_000, 4_000_000);
@@ -3860,6 +3869,8 @@ impl<'a> ControlPlane<'a> {
             "public_blocked": self.public_blocked().await,
             // Route jobs GitHub gave to no runner, still queued there: their runs wait, and no job of theirs is known here.
             "routes_waiting": self.routes_waiting().await?,
+            // Jobs that wait for a label this CI answers to no more (see `gone_labels`).
+            "labels_gone": self.labels_gone().await?,
             // Another SuperCI whose machines take jobs labelled for this one.
             "beside": self.beside(beside),
             "jobs": with_machines,
@@ -3874,7 +3885,7 @@ impl<'a> ControlPlane<'a> {
     /// What the code host's own runner of a job's size charges a minute: GitLab.com's for a GitLab job, else GitHub's
     /// (Linux x64 or arm64, Windows; with a GPU, GitHub's 4-core GPU runner).
     fn host_price(&self, j: &Job) -> f64 {
-        let spec = self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_else(|| self.config.machine.clone());
+        let spec = self.config.parse_taken(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_else(|| self.config.machine.clone());
         let (cpu, at) = (j.cpu.or(spec.cpu).unwrap_or(2), j.started_ms.unwrap_or(j.at_ms));
         if j.on_gitlab() { return gitlab_usd_per_minute(cpu, at) }
         if spec.gpu.is_some() { return github_gpu_usd_per_minute(at) }
@@ -4250,11 +4261,15 @@ impl<'a> ControlPlane<'a> {
         self.keep_there(&payload, app).await?;
         // (Every job's record, whatever ran it: see `history`.)
         self.keep_record(&payload).await;
-        let Some(ev) = github::our_job_among(&payload, &self.config.labels(), &app.owner) else { return Ok(Response::text(202, "not ours")) };
+        let ev = match github::our_job_among(&payload, &self.config.labels(), &app.owner) {
+            Some(ev) => ev,
+            // (One that names a label taken out of this CI waits for it, unless it was taken before: see `gone_labels`.)
+            None => match self.gone_job(&payload, app).await? { Some(ev) => ev, None => return Ok(Response::text(202, "not ours")) },
+        };
         // (Taken by another SuperCI's machine: kept, for the pages to say. Not kept, the next one is.)
         let _ = self.taken_beside(&ev).await;
         // A route job: answered here, with no machine (see `route`).
-        if self.is_route(&ev.label) {
+        if gone_labels::of_a_route(&ev.label) {
             match ev.action.as_str() {
                 "queued" => self.route_queued(&ev, app).await?,
                 "completed" => self.route_completed(&ev).await?,
@@ -4286,7 +4301,7 @@ impl<'a> ControlPlane<'a> {
     /// price (AWS at its standard prices in us-east-1: no AWS call while a page is read).
     async fn estimate_rows(&self, j: &Job) -> Result<Vec<crate::estimate::Row>> {
         use crate::estimate::{Cost, Place, Row};
-        let Some(Ok(label)) = self.config.parse(&j.label) else { return Ok(vec![]) };
+        let Some(Ok(label)) = self.config.parse_taken(&j.label) else { return Ok(vec![]) };
         let spec = Spec { gitlab: j.on_gitlab(), ..self.config.machine_for(&label) };
         let Ok(queue) = self.config.queue_for(spec.queue.as_deref()) else { return Ok(vec![]) };
         let aws = self.aws_connection().await?.is_some_and(|a| a.connected);
@@ -4536,7 +4551,10 @@ impl<'a> ControlPlane<'a> {
                 let (tags, status) = gitlab::job(self.http, gl, ev.project_id, ev.job_id).await?;
                 if status != "pending" { return Ok(Response::text(200, "not pending")) }
                 let ours: Vec<&String> = tags.iter().filter(|t| self.config.parse(t).is_some()).collect();
-                let [label] = ours.as_slice() else { return Ok(Response::text(200, "not ours")) };
+                let [label] = ours.as_slice() else {
+                    if ours.is_empty() { self.gone_gitlab_job(gl, &ev, &tags).await? }
+                    return Ok(Response::text(200, "not ours"))
+                };
                 let mut job = Job { job_id: ev.job_id, run_id: ev.pipeline_id, repo: ev.project.clone(), state: "launching".into(), at_ms: self.clock.now_ms(), label: label.to_string(),
                     provider: "gitlab".into(), gitlab: gl.id.clone(), project_id: Some(ev.project_id), tags: tags.clone(), name: ev.name.clone(), workflow: ev.stage.clone(), ..Default::default() };
                 // Claimed once, however many deliveries arrive.
@@ -4552,6 +4570,7 @@ impl<'a> ControlPlane<'a> {
                 self.start_soon(plane_url, &mut job).await?;
             }
             "running" | "success" | "failed" | "canceled" | "skipped" => {
+                self.gone_gitlab_over(gl, &ev).await?;
                 // The machine it runs on is its runner's, and a runner takes any job with its tags: the record that
                 // follows the machine is the one of the job the runner was made for (as with GitHub's runners).
                 let made_for = match ev.runner_id { Some(r) => get_json::<serde_json::Value>(self.store, &format!("glrunner:{}", gitlab::local(&gl.id, r))).await?.map(|v| (r, v["job"].as_u64())), None => None };
@@ -4926,7 +4945,7 @@ impl<'a> ControlPlane<'a> {
     async fn again_said(&self, j: &Job) -> &'static str {
         let (_, again) = lost_said(self.config.records.provider_of(&j.cloud));
         if self.config.records.provider_of(&j.cloud) != "aws" { return again }
-        let spec = Spec { gitlab: j.on_gitlab(), ..self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_default() };
+        let spec = Spec { gitlab: j.on_gitlab(), ..self.config.parse_taken(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_default() };
         // (Its queue gone meanwhile: none of its rows, and it is said as any job lost is.)
         let queue = self.config.queue_for(spec.queue.as_deref()).unwrap_or_default();
         match self.place((j.provider != "local").then_some(j.repo.as_str()), &queue, &spec, j.on_gitlab(), true, &SpotOut::default(), false, &[], None, (!j.on_gitlab()).then_some(j.public), Comes::Else).await {
@@ -4999,7 +5018,7 @@ impl<'a> ControlPlane<'a> {
 
     async fn gpu_machines_up(&self, account: &str, job_id: u64) -> bool {
         let jobs: Vec<Job> = self.live_jobs().await.unwrap_or_default().into_iter().map(|(_, j)| j).collect();
-        jobs.iter().any(|j| j.job_id != job_id && self.config.records.account_of(&j.cloud) == account && active(j) && self.config.parse(&j.label).and_then(|s| s.ok()).is_some_and(|s| s.gpu.is_some()))
+        jobs.iter().any(|j| j.job_id != job_id && self.config.records.account_of(&j.cloud) == account && active(j) && self.config.parse_taken(&j.label).and_then(|s| s.ok()).is_some_and(|s| s.gpu.is_some()))
     }
 
     /// Its own network in an AWS region (made by the dashboard), looked up at most every ten minutes; without one
@@ -5462,7 +5481,7 @@ impl<'a> ControlPlane<'a> {
         let Ok(creds) = self.aws_creds(plane_url, &a).await else { return };
         let (from, now) = (j.launched_ms.unwrap_or(j.at_ms), self.clock.now_ms());
         let hours = end.saturating_sub(from).max(60_000) as f64 / 3_600_000.0;
-        let spec = self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_default();
+        let spec = self.config.parse_taken(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_default();
         let machine = match j.zone.as_deref() {
             Some(zone) if !(spec.on_demand() || j.on_demand) => aws::spot_cost(self.http, &region, zone, &creds, &kind, spec.os(), from, end, now).await,
             _ => { let p = aws::on_demand_price(self.http, &creds, &region, &kind, spec.os(), now).await; self.note_permission(a.account(), "Prices", &p).await; p.map(|p| p * hours) }
@@ -6343,6 +6362,7 @@ impl<'a> ControlPlane<'a> {
             if let Some(a) = self.aws_connection_of(runner).await? { let creds = self.aws_creds(&base, &a).await?; self.remove_template(a.account(), &creds, region, name).await }
             return Ok(())
         }
+        if let Some(key) = what.strip_prefix("label ") { return self.label_back(&base, key).await }
         if let Some(id) = what.strip_prefix("route ") { return self.take_route(&format!("route:{id}")).await }
         let Some(key) = what.strip_prefix("start ") else { return Ok(()) };
         let Some(mut job) = get_json::<Job>(self.store, key).await? else { return Ok(()) };
@@ -6392,7 +6412,7 @@ impl<'a> ControlPlane<'a> {
         let key = job_key(job);
         let gitlab = job.on_gitlab();
         let label = if job.label.is_empty() { self.config.label.clone() } else { job.label.clone() };
-        let spec = match self.config.parse(&label) {
+        let spec = match self.config.parse_taken(&label) {
             Some(Ok(s)) => Ok(Spec { gitlab, ..self.config.machine_for(&s) }),
             Some(Err(e)) => Err(e),
             None => Err(format!("{label} is not this control plane's label")),
@@ -7317,7 +7337,7 @@ impl<'a> ControlPlane<'a> {
         // Known by its name, as a job's runner is: it may take another job with the label (see `failed_by_runner`).
         let _ = self.store.put_until(&format!("runner:{name}"), job.job_id.to_string(), self.clock.now_ms() + RUNNER_KEPT_MS).await;
         // macOS (only a Mac of one's own runs it): what to do, in so many words.
-        let mac = self.config.parse(&label).and_then(|s| s.ok()).is_some_and(|s| s.os() == "macos") && why.starts_with("nowhere to run");
+        let mac = self.config.parse_taken(&label).and_then(|s| s.ok()).is_some_and(|s| s.os() == "macos") && why.starts_with("nowhere to run");
         let called = self.config.name();
         let line = if mac { format!("::error title={called} could not run this job::{called} has no Mac taking macOS jobs: `superci-host serve` on a Mac, or runs-on: macos-latest for GitHub's own.") }
             // A limit for the month: what to do is raising it or waiting (the whole CI's says so itself).
@@ -8868,6 +8888,10 @@ impl<'a> ControlPlane<'a> {
         // The places connected that the order never had, written into it (on an update, each CI's order as it was
         // shown: see `save_connected`).
         if let Ok(connected) = self.connected_places().await { let _ = self.save_connected(&connected).await; }
+        // The labels answered to, kept; and the jobs that waited for one that is back, started before the live ones are
+        // read, to be counted among them (see `gone_labels`). A store that cannot list fails the upkeep here, said.
+        let _ = self.keep_labels().await;
+        self.labels_back(&plane_url).await?;
         let kept = self.live_jobs().await?;
         // Counts that could not be added to their day's totals when their jobs were written, added now (after the jobs
         // are read, as the labels' map below: a store that cannot list fails the upkeep there, said, not in this part).

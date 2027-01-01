@@ -38,6 +38,11 @@ fn a_port_given_is_another_each_time_and_below_what_the_system_gives_out() {
     let (a, b) = (free_port(), free_port());
     assert_ne!(a, b);
     assert!((20_000..32_000).contains(&a));
+    // (Held: another program that looks at it is refused it, as is whoever asks here again.)
+    assert!(!held(a) && !free(b));
+    // One that something listens on, given to no test.
+    let listens = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    assert!(!free(listens.local_addr().unwrap().port()));
 }
 
 #[test]

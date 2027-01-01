@@ -579,17 +579,23 @@ public sealed partial class MainWindow : Window
     {
         // (Open already: the link's address goes in it.)
         if (linked is { } take && take(plane)) return;
-        var address = new TextBox { Header = "Control plane address", Text = plane, PlaceholderText = "https://" };
+        var address = new TextBox { Header = "Control plane address", Text = plane, PlaceholderText = "https://…" };
         var name = new TextBox { Header = "Computer name", Text = Environment.MachineName };
         var why = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Tone("warn") };
         var form = new StackPanel { Spacing = 12, MinWidth = 380 };
-        form.Children.Add(Dim("Check the details from your dashboard."));
+        form.Children.Add(Dim("Paste the address from your dashboard: Providers, Your computers, Add a computer. On SuperCI Cloud, the address of any page of your workspace works."));
         form.Children.Add(address);
+        var cloud = new HyperlinkButton { Content = "Open SuperCI Cloud ↗", NavigateUri = new Uri("https://superci.dev/cloud"), Padding = new Thickness(0) };
+        form.Children.Add(cloud);
         form.Children.Add(name);
         form.Children.Add(why);
         const string title = "Pair this PC";
         var d = new ContentDialog { Title = title, Content = form, PrimaryButtonText = "Get pairing code", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary };
-        void Check() => d.IsPrimaryButtonEnabled = address.Text.Trim().StartsWith("https://", StringComparison.Ordinal);
+        void Check()
+        {
+            d.IsPrimaryButtonEnabled = IsAddress(address.Text.Trim());
+            cloud.Visibility = d.IsPrimaryButtonEnabled ? Visibility.Collapsed : Visibility.Visible;
+        }
         address.TextChanged += (_, _) => Check();
         Check();
         var waiting = false;
@@ -618,6 +624,11 @@ public sealed partial class MainWindow : Window
         await Native.CallAsync("cancel_pair");
         await Refresh();
     }
+
+    /// <summary>Whether a control plane can be asked for at what was typed (as the shared model's is_address has it).</summary>
+    static bool IsAddress(string t) =>
+        !t.Any(char.IsWhiteSpace) && Uri.TryCreate(t.Contains("://") ? t : "https://" + t, UriKind.Absolute, out var u) &&
+        (u.IsLoopback || (u.Scheme == "https" && (t.Contains("://") || u.Host.Contains('.'))));
 
     /// <summary>The code to approve and the time it has left, until the join ends: then served, or `back` with why not.</summary>
     void Waiting(ContentDialog d, Action<string> back)
