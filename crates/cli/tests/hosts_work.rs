@@ -321,7 +321,7 @@ fn a_job_waits_while_the_computers_are_off_or_busy_and_fails_when_none_could_run
 
     // Larger than any of its computers gives a job, and one has that much: it fails (Cloudflare, connected though turned off,
     // ends it at GitHub), saying which one could give it more. Larger than any has: it fails, saying that.
-    for (label, asks) in [("superci/cpu=8", "8 CPUs"), ("superci/ram=64", "16 CPUs and 64 GB")] {
+    for (label, asks) in [("superci/cpu=8", "8 CPUs"), ("superci/ram=64", "4 CPUs and 64 GB")] {
         let j = job(&served, queued(&served, label));
         assert!(j["state"] == "failed" && j["error"].as_str().unwrap().ends_with(&format!(": Cloudflare is turned off; build-box gives a job at most 4 CPUs and 16 GB of memory, and this one asks for {asks}: give a job more on build-box (SuperCI's Resources, or superci-host's --cpus and --memory-gb)")), "{j}");
     }

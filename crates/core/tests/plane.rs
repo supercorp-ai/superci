@@ -3625,7 +3625,8 @@ fn jobs_a_computer_gives_too_little_are_said_and_wait_for_it_or_are_counted() {
         computer_in(&store, "h1", "Office PC", ("windows", "x64"), serde_json::json!({ "github_sizing": true, "cpus": 4, "memory_mb": gb * 1024, "job_cpus": 4, "job_memory_mb": gb * 1024 }));
         let mut h: serde_json::Value = serde_json::from_str(&store.0.borrow()["host:h1"]).unwrap();
         (h["machine"]["cpus"], h["machine"]["memory_mb"]) = (4.into(), (15 * 1024).into());
-        store.0.borrow_mut().insert("host:h1".into(), h.to_string());
+        // (Written as the control plane writes it: a job takes its room only where the record is still the one it read.)
+        store.0.borrow_mut().insert("host:h1".into(), serde_json::to_string(&serde_json::from_value::<superci_core::hosts::Host>(h).unwrap()).unwrap());
     };
     let given = |id: u64| store.0.borrow().keys().any(|k| k.starts_with("hwork:h1:") && k.ends_with(&format!("-{id}")));
     pc(7);
