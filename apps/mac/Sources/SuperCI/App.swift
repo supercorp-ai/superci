@@ -108,8 +108,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func forward(_ w: NSWindow) {
         if w.isMiniaturized { w.deminiaturize(nil) }
         if !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(w.frame) }) { w.center() }
+        comesForward(w)
+    }
+    /// Above every other app's windows, and what is typed goes to it: a person just asked for it. macOS may leave an app
+    /// behind the one in front all the same: asked as it becomes an app with a Dock icon, or from its menu while it is not
+    /// in front itself, it only notes that it would like to be. So the window is put above the others whoever is in front,
+    /// and macOS is asked again until SuperCI is in front, for a second at most (after that, the person may have moved on).
+    func comesForward(_ w: NSWindow, _ left: Int = 10) {
+        if left == 10 { w.orderFrontRegardless() }
+        NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)
-        NSApp.activate()
+        guard left > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            probe("front \(left) active \(NSApp.isActive) key \(w.isKeyWindow) frontmost \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "none")") // PROBE
+            if w.isVisible, !NSApp.isActive || !w.isKeyWindow { self?.comesForward(w, left - 1) }
+        }
     }
     @objc func settings() { open(.general) }
 
@@ -136,9 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         refresh()
         let screens = MenuPlace.screens()
         if let b = item.button?.window { // PROBE
-            let s = "frame \(b.frame) visible \(b.isVisible) occluded \(!b.occlusionState.contains(.visible)) item \(item.isVisible) screen \(b.screen?.frame.debugDescription ?? "none") seen \(MenuPlace.seen(b.frame, screens)) pointer \(NSEvent.mouseLocation) active \(NSApp.isActive) level \(b.level.rawValue) alpha \(b.alphaValue)\n"
-            let at = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SUPERCI_HOME"] ?? "/tmp").appendingPathComponent("menu.txt")
-            try? ((try? String(contentsOf: at, encoding: .utf8)) ?? "").appending(s).write(to: at, atomically: true, encoding: .utf8)
+            probe("frame \(b.frame) visible \(b.isVisible) occluded \(!b.occlusionState.contains(.visible)) item \(item.isVisible) screen \(b.screen?.frame.debugDescription ?? "none") seen \(MenuPlace.seen(b.frame, screens)) pointer \(NSEvent.mouseLocation) active \(NSApp.isActive) level \(b.level.rawValue) alpha \(b.alphaValue)")
         }
         if let button = item.button, MenuPlace.seen(button.window?.frame, screens) {
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -228,8 +239,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             a.messageText = q.title
             a.informativeText = q.detail
             q.buttons.forEach { a.addButton(withTitle: $0) }
-            NSApp.activate(ignoringOtherApps: true)
-            switch a.runModal() {
+            switch asks(a) {
             case .alertFirstButtonReturn:
                 // (No new jobs; quit once the running ones end, checked as the menu is read again.)
                 if !HostProgram.paused { HostProgram.paused = true; defaults.set(true, forKey: "pausedToQuit") }
@@ -276,8 +286,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let a = NSAlert()
         a.messageText = title
         a.informativeText = text
-        NSApp.activate()
-        a.runModal()
+        _ = asks(a)
+    }
+    /// A question, in front of every other app, and what was answered.
+    func asks(_ a: NSAlert) -> NSApplication.ModalResponse {
+        DispatchQueue.main.async { self.comesForward(a.window) }
+        return a.runModal()
     }
 
     /// The window, at a page (brought forward when open).
@@ -340,8 +354,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         windows[which] = w
         // (In the Dock and the app switcher while a window is open, as other apps are; in the menu bar alone after.)
         NSApp.setActivationPolicy(.regular)
-        w.makeKeyAndOrderFront(nil)
-        NSApp.activate()
+        comesForward(w)
     }
 
     /// Each page, the popover and pairing as pictures (in the appearance SUPERCI_APP_LOOK names, light or dark), then
@@ -412,4 +425,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
 extension NSFont {
     var bold: NSFont { NSFontManager.shared.convert(self, toHaveTrait: .boldFontMask) }
+}
+
+func probe(_ s: String) { // PROBE
+    let at = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SUPERCI_HOME"] ?? "/tmp").appendingPathComponent("menu.txt")
+    try? ((try? String(contentsOf: at, encoding: .utf8)) ?? "").appending(s + "\n").write(to: at, atomically: true, encoding: .utf8)
 }
