@@ -365,10 +365,10 @@ fn a_machine_that_began_nothing_goes_by_what_gitea_says_of_its_job() {
     let w = after(&|w| { w.lab.begun(1, 999); let mut j = w.record(1); j["runner_id"] = Value::Null; w.keep("job:gt1", j); w.restarted(); });
     assert_eq!(w.record(1)["state"], "swept");
     // Running on the runner of another job here: that one's machine is known to be busy, and this one is for that job.
-    // (It not come up in its time, that job still waits, and gets another machine.)
-    for (later, comes) in [(4 * MINUTE, true), (20 * MINUTE, false)] {
+    // (However late that is found out.)
+    for later in [4 * MINUTE, 20 * MINUTE] {
         let w = at(later, &|w| { w.job(2, 2, "launched", j!({ "runner_id": 311, "at_ms": T })); w.runner(311, 2); w.lab.queued(2); w.lab.begun(1, 311); w.restarted(); });
-        assert!(w.record(2)["gitea_ran"] == 1 && (w.record(1)["for_job"] == 2) == comes && (w.record(1)["retries"] == 1) != comes, "{} {}", w.record(1), w.record(2));
+        assert!(w.record(2)["gitea_ran"] == 1 && w.record(1)["for_job"] == 2 && w.record(1)["state"] == "launched", "{} {}", w.record(1), w.record(2));
     }
     // Waiting for another job at Gitea, which is no word of its machine.
     let w = after(&|w| { w.lab.job(1, j!({ "status": "waiting" })); });
@@ -509,7 +509,7 @@ fn a_job_of_a_gitea_disconnected_meanwhile_gets_no_machine() {
     let log = |c: &Config, q: &str| { let r = w.ask(c, "GET", &format!("/job/log?id=1{q}"), j!({})); (r.status, r.body_text()) };
     assert!(log(&without(&c), "&gt=").1.contains("its Gitea is no longer connected"));
     assert_eq!(log(&c, "&gt=NO!").0, 400);
-    assert_eq!(log(&c, "&gt=work").0, 404);
+    assert!(log(&c, "&gt=work").1.contains("no such job"));
 }
 
 /// The jobs listed, from a job on, whichever code host each is from.
@@ -517,7 +517,7 @@ fn a_job_of_a_gitea_disconnected_meanwhile_gets_no_machine() {
 fn giteas_jobs_are_listed_among_the_others() {
     let (w, mut c) = (World::new(), config());
     c.app = Some(app());
-    for (key, id, at) in [("job:7", 7, T - 3_000), ("job:8", 8, T - 4_000)] { w.keep(key, j!({ "job_id": id, "run_id": 3, "repo": "acme/app", "state": "done", "at_ms": at, "installation_id": 42, "cloud": "aws-on-demand", "seen_in_progress": true, "ran": if id == 7 { 8 } else { 7 } })) }
+    for (key, id, at) in [("job:7", 7, T - 3_000), ("job:8", 8, T - 4_000)] { w.keep(key, j!({ "job_id": id, "run_id": 3, "repo": "acme/app", "state": "done", "at_ms": at, "installation_id": 42, "cloud": "aws-on-demand", "seen_in_progress": true, "ran": 15 - id, "ran_by": 15 - id })) }
     w.job(1, 1, "done", j!({ "at_ms": T - 2_000 }));
     w.job("1-r1", 1, "done", j!({ "at_ms": T - 1_000, "gitea_again": 1 }));
     w.job(2, 2, "done", j!({ "at_ms": T - 5_000 }));

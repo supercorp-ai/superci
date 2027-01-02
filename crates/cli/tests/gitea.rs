@@ -555,7 +555,8 @@ fn giteas_go_along_when_a_ci_moves() {
     until("both listed", &|| common::part(&link, "/?p=planes&inspect=deployments&fragment=1").1.contains(&new.url));
     let page = read(&link, "/?p=move&to=testplane0002&fragment=1");
     assert!(page.contains("Gitea and its webhooks") && !page.contains("GitHub App"), "{page}");
-    assert!(common::part(&link, "/?p=planes&inspect=deployments&fragment=1").1.contains("Gitea and its repositories' webhooks"));
+    let dialog = read(&link, "/?p=planes&inspect=deployments&fragment=1");
+    assert!(dialog.contains("Gitea and its repositories' webhooks") && !dialog.contains("Your GitHub App and its installations"), "{dialog}");
     let (status, to, said) = common::post(&link, "/plane/move", &[("plane", "testplane0002")]);
     assert!(status == 303 && to == "/?p=planes&inspect=deployments", "{status} {to} {}", common::words(&said));
     until("moved", &|| !served.store.under("moved_to").is_empty());
