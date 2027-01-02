@@ -22353,6 +22353,47 @@ fn every_page_and_dialog_holds_together_at(width: u32, height: u32) {
     assert!(found.is_empty(), "{} findings:\n{}", found.len(), found.join("\n"));
 }
 
+/// The pages of a control plane on a server of one's own, each with its dialogs: where one is connected, the one in use and
+/// one beside it, how it moves there, and how it is updated, behind and up to date. On a phone and a computer, light and dark.
+#[test]
+fn the_pages_of_a_control_plane_on_a_server_hold_together() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let (served, other) = (serve(|_| {}), superci_testkit::serve_as("testplane0002", |_| {}));
+    served.connect_github();
+    let home = common::home(&served);
+    let on = |s: &superci_testkit::Served, id: &str| serde_json::json!({ "Server": { "url": s.url, "plane_id": id, "label": "superci" } });
+    let file = home.join("workspaces/default/sign-ins.json");
+    let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    (kept["plane"], kept["planes_more"]) = (on(&served, superci_testkit::PLANE), serde_json::json!([on(&other, "testplane0002")]));
+    kept["key"]["planes"] = serde_json::json!([superci_testkit::PLANE, "testplane0002"]);
+    std::fs::write(&file, kept.to_string()).unwrap();
+    let mut found = vec![];
+    for behind in [false, true] {
+        if behind { served.answer_as("0.30.0", &[]) }
+        let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+        let base = link.split("/?k=").next().unwrap().to_string();
+        for (width, height) in [(1300, 900), (390, 844)] {
+            b.call("Emulation.setDeviceMetricsOverride", serde_json::json!({ "width": width, "height": height, "deviceScaleFactor": 1, "mobile": width < 768 })).unwrap();
+            for look in ["light", "dark"] {
+                b.call("Emulation.setEmulatedMedia", serde_json::json!({ "features": [{ "name": "prefers-color-scheme", "value": look }, { "name": "prefers-reduced-motion", "value": "reduce" }] })).unwrap();
+                b.goto(&link);
+                for (page, says) in [("p=server", "No code?"), ("p=update", if behind { "Update to" } else { "Up to date" }), ("p=move&to=testplane0002", if behind { "Move" } else { "Let it go on its server" }), ("p=planes&inspect=deployments", "Your server")] {
+                    b.goto(&format!("{base}/?{page}"));
+                    b.wait(&shows(says));
+                    b.eval(include_str!("design_checks.js"));
+                    let said = b.eval("(() => { const all = window.superciDesign(document.body).map(f => 'page: ' + f);
+                        for (const d of document.querySelectorAll('dialog')) { try { d.showModal() } catch (e) { continue } all.push(...window.superciDesign(d).map(f => 'dialog #' + d.id + ': ' + f)); d.close() }
+                        return all })()");
+                    found.extend(said.as_array().into_iter().flatten().filter_map(|f| f.as_str()).map(|f| format!("{look} {width}px {page}{} \u{b7} {f}", if behind { " (behind)" } else { "" })));
+                }
+            }
+        }
+        let _ = child.kill();
+    }
+    let _ = std::fs::remove_dir_all(&home);
+    assert!(found.is_empty(), "{} findings:\n{}", found.len(), found.join("\n"));
+}
+
 /// The system goes from dark to light with a page open: what slides behind the tab picked has the new look's colour too,
 /// as on a page opened in it. (It kept the old one: black behind black words.)
 #[test]
