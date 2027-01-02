@@ -9,7 +9,7 @@
 
 # SuperCI
 
-**OpenRouter for CI.** List the places where your GitHub Actions and GitLab CI jobs may run: your own Mac, AWS spot, Cloudflare, Blacksmith, GitHub's runners and 40 more. Each job goes to the first one that has room.
+**OpenRouter for CI.** List the places where your GitHub Actions, GitLab CI and Gitea Actions jobs may run: your own Mac, AWS spot, Cloudflare, Blacksmith, GitHub's runners and 40 more. Each job goes to the first one that has room.
 
 You change one line in a workflow:
 
@@ -186,7 +186,7 @@ printf 'SUPERCI_ADDRESS=https://ci.acme.dev\nCOMPOSE_PROFILES=caddy\n' > .env
 docker compose up -d && docker compose logs control-plane
 ```
 
-Its log gives the command that connects your computer. Everything is kept in one file on that server, with a copy made each day.
+Its log gives the command that connects your computer. Everybody else signs in with GitHub, GitLab or Gitea, and an update is one press in the dashboard. Everything is kept in one file on that server, with a copy made each day.
 
 **[Set one up →](https://superci.dev/docs/your-own-server)**
 
@@ -212,7 +212,7 @@ Its log gives the command that connects your computer. Everything is kept in one
 
 When a [route job](#route-jobs) sends a job to GitHub's runners, Blacksmith or another such provider, that provider starts the machine.
 
-The control plane is one small function in your own AWS, Cloudflare or Modal account. [SECURITY.md](SECURITY.md) says what each part may do.
+The control plane is one small function in your own AWS, Cloudflare or Modal account, or a container on your server. [SECURITY.md](SECURITY.md) says what each part may do.
 
 ## More
 

@@ -1,6 +1,6 @@
 ---
 name: superci
-description: Moves a repository's GitHub Actions or GitLab CI jobs to SuperCI runners (your own Mac, Linux or Windows computers, your AWS, Cloudflare or Modal account, or another provider), from GitHub's hosted or larger runners, Blacksmith, Depot, Namespace, WarpBuild, Ubicloud, BuildJet, RunsOn or actuated. Also runs a repository's workflows from the working tree without pushing. Use when asked to switch CI runners, lower CI costs, run jobs on the user's own machines or cloud, run CI before a push on SuperCI, or find out why a SuperCI job did not start.
+description: Moves a repository's GitHub Actions, GitLab CI or Gitea Actions jobs to SuperCI runners (your own Mac, Linux or Windows computers, your AWS, Cloudflare or Modal account, or another provider), from GitHub's hosted or larger runners, Blacksmith, Depot, Namespace, WarpBuild, Ubicloud, BuildJet, RunsOn or actuated. Also runs a repository's workflows from the working tree without pushing. Use when asked to switch CI runners, lower CI costs, run jobs on the user's own machines or cloud, run CI before a push on SuperCI, or find out why a SuperCI job did not start.
 license: MIT
 ---
 
@@ -19,11 +19,11 @@ npx @superci/cli runners list --json  # where jobs may go, in order
 npx @superci/cli hosts list --json    # the user's own computers, if any
 ```
 
-With several workspaces on the machine, the command says so: ask the user which and add `--workspace=ID`. Use the first label from `labels list` everywhere below (`superci` unless the user made their own). Exit status 3 means a person is needed: tell the user the `needs` command and stop. Only a person can sign in to a cloud, create the GitHub App (`superci connections create github OWNER` opens GitHub's pages), or make a GitLab token. With nothing set up, tell them to run `npx @superci/cli dashboard`. Never ask for a cloud key, a token or a password in the conversation.
+With several workspaces on the machine, the command says so: ask the user which and add `--workspace=ID`. Use the first label from `labels list` everywhere below (`superci` unless the user made their own). Exit status 3 means a person is needed: tell the user the `needs` command and stop. Only a person can sign in to a cloud, create the GitHub App (`superci connections create github OWNER` opens GitHub's pages), or make a GitLab or Gitea token. With nothing set up, tell them to run `npx @superci/cli dashboard`. Never ask for a cloud key, a token or a password in the conversation.
 
 ## 2. Find every runner
 
-Search `.github/workflows/` (and `.gitlab-ci.yml` with its `include:` files) for `runs-on`, matrix values that feed it, reusable workflows and composite actions. Change matrix values rather than `runs-on: ${{ matrix.os }}`, and a reusable workflow where it is defined. One label per job, not a list.
+Search `.github/workflows/` (and `.gitlab-ci.yml` with its `include:` files, or `.gitea/workflows/`) for `runs-on`, matrix values that feed it, reusable workflows and composite actions. Change matrix values rather than `runs-on: ${{ matrix.os }}`, and a reusable workflow where it is defined. One label per job, not a list.
 
 `npx @superci/cli workflows update --dry-run` says what the CLI itself would change: the `runs-on` line of each plain job, with forks' pull requests kept on GitHub's runners. Use it for those once step 5 agrees with every line it would change, and edit the rest (matrix values, vendor labels) by hand. Leave a workflow that another tool generates (cargo-dist's `release.yml`, for one) as it is, and say so.
 
@@ -110,6 +110,8 @@ Leave these jobs alone, each with a `# stays on GitHub: <why>` (or `# stays on G
 - on a public repository, fork pull requests and `pull_request_target`, which SuperCI refuses: `runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}`. A public repository also has to be allowed first (`superci public_repos create OWNER/REPO`).
 
 For GitLab, tag jobs `superci` (replacing `saas-linux-*`, or once in `default: tags`): `superci/cpu=4` for medium, `superci/cpu=8` for large, `superci/cpu=16` for xlarge, `superci/arch=arm64` for arm64. Keep `image:` and `services:`. Those jobs run in Docker, so not on Modal. A tag that names a system or an image runs the job on that machine itself, without Docker: `superci/os=windows`, `superci/image=xcode-27` in place of `image: macos-27-xcode-27` on `saas-macos-*`.
+
+For Gitea, change the `runs-on` line as for GitHub, to SuperCI's label alone. Only Linux jobs move: they run in Docker, on AWS or the user's own computers. Each repository is turned on once: `npx @superci/cli repositories update OWNER/NAME --enabled=true`.
 
 ## 6. Run it before pushing
 
