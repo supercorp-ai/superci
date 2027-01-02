@@ -22361,7 +22361,9 @@ fn every_page_and_dialog_holds_together_at(width: u32, height: u32) {
 #[test]
 fn what_an_aws_account_allows_is_readable_on_a_phone_while_aws_is_asked_again() {
     let Some(mut b) = Browser::open(390, 844) else { eprintln!("no Chrome here: skipped"); return };
-    let served = serve(|_| {});
+    let served = serve(|c| {
+        (c.aws_own, c.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())), Some(superci_core::aws::Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: Some("tok".into()), expires_at_ms: u64::MAX }));
+    });
     let home = signed_in(&served);
     let (mut child, link) = common::dashboard_with(&home, &[]);
     b.call("Emulation.setDeviceMetricsOverride", serde_json::json!({ "width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": true })).unwrap();
