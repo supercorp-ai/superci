@@ -12,21 +12,22 @@ use superci_core::crypto::{b64, hex};
 pub struct Releases { pub url: String, files: Arc<Mutex<HashMap<String, Vec<u8>>>>, key: SigningKey }
 
 impl Releases {
+    #[allow(clippy::new_without_default)]
     pub fn new() -> Releases {
         let door = TcpListener::bind("127.0.0.1:0").unwrap();
         let (url, files) = (format!("http://{}", door.local_addr().unwrap()), Arc::<Mutex<HashMap<String, Vec<u8>>>>::default());
         let has = files.clone();
-        std::thread::spawn(move || for client in door.incoming().map_while(Result::ok) {
-            let has = has.clone();
-            std::thread::spawn(move || -> std::io::Result<()> {
-                let mut lines = BufReader::new(client.try_clone()?).lines().map_while(Result::ok);
+        std::thread::spawn(move || loop {
+            let (has, client) = (has.clone(), door.accept().unwrap().0);
+            std::thread::spawn(move || {
+                let mut lines = BufReader::new(client.try_clone().unwrap()).lines().map_while(Result::ok);
                 let path = lines.next().unwrap_or_default().split(' ').nth(1).unwrap_or_default().to_string();
                 lines.take_while(|l| !l.is_empty()).for_each(drop);
                 // (Held while the test holds them: see `held`.)
                 let file = has.lock().unwrap().get(&path).cloned();
+                let head = format!("HTTP/1.1 {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", if file.is_some() { "200 OK" } else { "404 Not Found" }, file.as_ref().map_or(0, Vec::len));
                 let mut to = client;
-                to.write_all(format!("HTTP/1.1 {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", if file.is_some() { "200 OK" } else { "404 Not Found" }, file.as_ref().map_or(0, Vec::len)).as_bytes())?;
-                to.write_all(&file.unwrap_or_default())
+                let _ = to.write_all(&[head.into_bytes(), file.unwrap_or_default()].concat());
             });
         });
         Releases { url, files, key: SigningKey::from_slice(&[7; 32]).unwrap() }
@@ -39,10 +40,16 @@ impl Releases {
     pub fn has(&self, version: &str, program: &[u8]) { self.has_signed(version, program, program) }
     /// The same, with the signature of something else.
     pub fn has_signed(&self, version: &str, program: &[u8], signed: &[u8]) {
-        let sig: Signature = self.key.sign(signed);
+        for (ending, file) in [(".sig", self.signature(signed)), ("", program.to_vec())] { self.has_instead(version, ending, Some(&file)) }
+    }
+    /// What its key says of that.
+    pub fn signature(&self, of: &[u8]) -> Vec<u8> { let sig: Signature = self.key.sign(of); b64(sig.to_der().as_bytes()).into_bytes() }
+    /// A version's program (an empty ending) or its signature (`.sig`) is this, or is not there.
+    pub fn has_instead(&self, version: &str, ending: &str, file: Option<&[u8]>) {
         for cpu in ["x64", "arm64"] {
-            let at = format!("/v{version}/superci-control-plane-linux-{cpu}");
-            self.files.lock().unwrap().extend([(format!("{at}.sig"), b64(sig.to_der().as_bytes()).into_bytes()), (at, program.to_vec())]);
+            let (mut files, at) = (self.files.lock().unwrap(), format!("/v{version}/superci-control-plane-linux-{cpu}{ending}"));
+            files.remove(&at);
+            files.extend(file.map(|f| (at, f.to_vec())));
         }
     }
     /// Nobody gets an answer while this is kept.
@@ -53,4 +60,3 @@ impl Releases {
     /// One that says it is that version, and then does this (in sh).
     pub fn that_does(version: &str, does: &str) -> Vec<u8> { format!("#!/bin/sh\n[ \"$1\" = version ] && {{ echo superci-control-plane {version}; exit 0; }}\n{does}\n").into_bytes() }
 }
-impl Default for Releases { fn default() -> Self { Releases::new() } }

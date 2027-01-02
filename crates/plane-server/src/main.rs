@@ -25,7 +25,7 @@ pub fn version() -> &'static str {
     #[cfg(debug_assertions)]
     {
         static SAID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-        let said = || { let all = std::fs::read(std::env::current_exe().ok()?).ok()?; String::from_utf8_lossy(&all[all.len().saturating_sub(64)..]).rsplit_once("\nsuperci-is:").map(|(_, v)| v.trim().to_string()) };
+        let said = || std::env::current_exe().and_then(std::fs::read).ok().and_then(|all| String::from_utf8_lossy(&all[all.len().saturating_sub(64)..]).rsplit_once("\nsuperci-is:").map(|(_, v)| v.trim().to_string()));
         if let Some(v) = SAID.get_or_init(said) { return v }
     }
     VERSION

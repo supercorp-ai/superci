@@ -42,16 +42,20 @@ const BY_HAND: &str = "docker compose pull && docker compose up -d";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Started { Trial, Live }
-impl Started { pub fn of(said: &str) -> Option<Started> { match said { "trial" => Some(Started::Trial), "live" => Some(Started::Live), _ => None } } }
+impl Started {
+    pub fn of(said: &str) -> Option<Started> { match said { "trial" => Some(Started::Trial), "live" => Some(Started::Live), _ => None } }
+    fn word(self) -> &'static str { match self { Started::Trial => "trial", Started::Live => "live" } }
+}
 
 // (A debug build may be pointed elsewhere, for its tests.)
 fn or_tests(name: &str, is: &str) -> String { let _ = name; #[cfg(debug_assertions)] if let Some(v) = std::env::var(name).ok().filter(|v| !v.is_empty()) { return v } is.into() }
-fn trial() -> Duration { or_tests("SUPERCI_TRIAL_S", "").parse().map_or(TRIAL, Duration::from_secs) }
+fn seconds(name: &str, are: Duration) -> Duration { or_tests(name, "").parse().map_or(are, Duration::from_secs) }
 
 /// The release's file for this server. None: a release has none for it.
-fn asset() -> Option<String> {
-    let cpu = match std::env::consts::ARCH { "x86_64" => "x64", "aarch64" => "arm64", _ => return None };
-    (std::env::consts::OS == "linux").then(|| format!("{NAME}-linux-{cpu}"))
+fn asset() -> Option<String> { asset_for(std::env::consts::OS, &or_tests("SUPERCI_CPU", std::env::consts::ARCH)) }
+fn asset_for(os: &str, cpu: &str) -> Option<String> {
+    let cpu = match cpu { "x86_64" => "x64", "aarch64" => "arm64", _ => return None };
+    (os == "linux").then(|| format!("{NAME}-linux-{cpu}"))
 }
 
 /// What its folder says of versions: the one that runs in place of the program it was given, the one being tried, and what
@@ -93,11 +97,13 @@ fn kept(dir: &Path, version: &str) -> Result<PathBuf> {
     Ok(at)
 }
 
-/// The newer one that runs in place of this program, where there is one.
-fn newer(said: &Said) -> Option<PathBuf> {
+/// The newer one that runs in place of this program, where there is one: which, and where it is.
+fn newer(said: &Said) -> Option<(String, PathBuf)> {
     let runs = Notes::of(&said.dir).runs.filter(|v| !said.by_image && compare(version(), v).is_lt())?;
-    kept(&said.dir, &runs).map_err(|e| eprintln!("The control plane was updated to {runs}, and that program is not started: {e}. {BY_HAND} brings its image to it.")).ok()
+    kept(&said.dir, &runs).map_err(|e| is_not_started(&runs, &e)).ok().map(|at| (runs, at))
 }
+/// (This program goes on in its place, as far as it can with what that one kept.)
+fn is_not_started(runs: &str, why: &str) { eprintln!("The control plane was updated to {runs}, and that program is not started: {why}. {BY_HAND} brings its image to it.") }
 
 /// Everything of other versions taken away.
 fn keeps_only(dir: &Path, version: Option<&str>) {
@@ -119,12 +125,13 @@ impl Updater {
     /// Why it takes none itself, if so.
     fn cannot(&self) -> Option<String> {
         if self.said.by_image { return Some("Its version is its image's (SUPERCI_UPDATES=image)".into()) }
-        if asset().is_none() || cfg!(not(unix)) { return Some("There is no newer program for this kind of computer in SuperCI's releases".into()) }
+        if asset().is_none() { return Some("There is no newer program for this kind of computer in SuperCI's releases".into()) }
         None
     }
 
-    /// Takes it, has it say who it is, and leaves the rest to whoever starts next.
-    fn takes(&self, to: &str) -> Result<()> {
+    /// Takes it, has it say who it is, and leaves the rest to whoever starts next. Only why not, where it does not.
+    fn takes(&self, to: &str) -> Result<std::convert::Infallible> {
+        let here = lock(&self.here).upgrade().ok_or("it is stopping")?;
         let dir = &self.said.dir;
         let (at, url) = (program(dir, to), format!("{}/v{to}/{}", or_tests("SUPERCI_RELEASES", updates::RELEASES), asset().unwrap_or_default()));
         std::fs::create_dir_all(folder(dir)).map_err(|e| format!("{} could not be made: {e}", folder(dir).display()))?;
@@ -133,10 +140,9 @@ impl Updater {
         kept(dir, to).map_err(|_| format!("What {url} gave is not signed by SuperCI: it was not started"))?;
         says_it_is(&at, to)?;
         *lock(&self.now) = Some((to.into(), "starting"));
-        let here = lock(&self.here).upgrade().ok_or("it is stopping")?;
         println!("The control plane goes from {} to {to}.", version());
         // (From here on it takes nothing more: whatever comes of it, one is started anew.)
-        let ready = here.stops(ENDS_FIRST).then_some(()).ok_or_else(|| "something it was at did not end in time. Try again in a few minutes".to_string())
+        let ready = here.stops(seconds("SUPERCI_ENDS_FIRST_S", ENDS_FIRST)).then_some(()).ok_or_else(|| "something it was at did not end in time. Try again in a few minutes".to_string())
             .and_then(|()| { let to = folder(dir).join(BEFORE); let _ = std::fs::remove_file(&to); here.records.copy_to(&to) })
             .and_then(|()| Notes { trying: Some(Trying { version: to.into(), begun: false }), failed: None, ..Notes::of(dir) }.keep(dir));
         if let Err(why) = ready { self.fails(to, why); }
@@ -162,8 +168,9 @@ fn downloaded(url: &str, most: u64) -> Result<Vec<u8>> {
 
 /// A program just taken, asked what it is: it starts here at all, and is the version that was asked for.
 fn says_it_is(at: &Path, to: &str) -> Result<()> {
+    // (A disk that keeps no such thing may start it all the same: trying says.)
     #[cfg(unix)]
-    std::fs::set_permissions(at, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(|e| format!("{}: {e}", at.display()))?;
+    let _ = std::fs::set_permissions(at, std::os::unix::fs::PermissionsExt::from_mode(0o700));
     let o = std::process::Command::new(at).arg("version").env_remove(STARTED).stdin(std::process::Stdio::null()).output().map_err(|e| match e.kind() {
         std::io::ErrorKind::PermissionDenied => format!("the disk its folder is on starts no programs (it is mounted noexec). On its server, {BY_HAND} updates it"),
         _ => format!("the new program does not start here: {e}"),
@@ -189,11 +196,12 @@ impl Updater {
         if let Some(why) = self.cannot() { return Err(format!("{why}. On its server, {BY_HAND} updates it")) }
         let mut now = lock(&self.now);
         if let Some((to, _)) = &*now { return Err(format!("It is going to {to} already")) }
-        *now = Some((to.into(), "taking"));
         *lock(&self.failed) = None;
-        let (its, to) = (self.clone(), to.to_string());
-        let begun = std::thread::Builder::new().spawn(move || if let Err(why) = its.takes(&to) { its.fails(&to, why); *lock(&its.now) = None; });
-        begun.map(|_| ()).map_err(|e| { *now = None; format!("This server has no room for another thread: {e}") })
+        let (its, of) = (self.clone(), to.to_string());
+        // (Said to be under way once it is: what it says of it waits for this.)
+        std::thread::spawn(move || { let Err(why) = its.takes(&of); its.fails(&of, why); *lock(&its.now) = None; });
+        *now = Some((to.into(), "taking"));
+        Ok(())
     }
 }
 
@@ -202,8 +210,7 @@ impl Updater {
 /// This program ends, and its folder says which one goes on: by whoever looks after it, or itself in its own place.
 fn starts_another(said: &Said) -> ! {
     if said.started.is_some() { std::process::exit(ANOTHER) }
-    let why = becomes(&std::env::current_exe().unwrap_or_default());
-    eprintln!("The control plane could not start again by itself: {why}");
+    eprintln!("The control plane could not start again by itself: {}", becomes(&std::env::current_exe().unwrap_or_default()));
     std::process::exit(1)
 }
 /// The same process goes on as that program, told what this one was. Only why not, where it does not.
@@ -217,18 +224,14 @@ fn becomes(program: &Path) -> std::io::Error {
 }
 
 /// A command (`code`, `copy`…) is the newer program's too, where one runs in this one's place.
-pub fn hands_on(said: &Said) {
-    if said.started.is_some() { return }
-    if let Some(program) = newer(said) { eprintln!("{}: {}", program.display(), becomes(&program)); std::process::exit(1) }
-}
+pub fn hands_on(said: &Said) { if let Some((runs, at)) = newer(said) { is_not_started(&runs, &becomes(&at).to_string()) } }
 
 /// Runs the control plane: as this program, or looking after a newer one in its folder. `itself`: as this program.
 pub fn starts(said: &Said, itself: impl Fn(&Said) -> Result<()>) -> Result<()> {
     if said.started.is_some() { return itself(said) }
     #[cfg(unix)]
     loop {
-        let mut runs = tries(said)?;
-        if runs.is_none() { runs = newer(said).map(|p| its::begins(&p, Started::Live)).transpose()? }
+        let runs = tries(said)?.or_else(|| newer(said).and_then(|(runs, at)| its::begins(&at, Started::Live).map_err(|e| is_not_started(&runs, &e)).ok()));
         // (Asked to end before there was anything to pass that on to.)
         let Some(child) = runs else { if its::is_asked_to_end() { return Ok(()) } break };
         match child.ends() { ANOTHER => {} code => std::process::exit(code) }
@@ -253,7 +256,7 @@ fn tries(said: &Said) -> Result<Option<its::Child>> {
         notes.trying = Some(Trying { begun: true, ..t.clone() });
         notes.keep(dir)?;
         let mut child = its::begins(&program, Started::Trial)?;
-        child.works(&said.listen, trial())?;
+        child.works(&said.listen, seconds("SUPERCI_TRIAL_S", TRIAL))?;
         Notes { runs: Some(t.version.clone()), trying: None, failed: None }.keep(dir)?;
         child.goes_live();
         Ok(child)
@@ -292,7 +295,7 @@ fn puts_back(dir: &Path) -> Result<()> {
 mod its {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream, ToSocketAddrs};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering::SeqCst};
@@ -311,13 +314,11 @@ mod its {
         // SAFETY: `asked` only writes to two numbers.
         for s in [libc::SIGTERM, libc::SIGINT] { unsafe { libc::signal(s, asked as extern "C" fn(libc::c_int) as libc::sighandler_t); } }
         // (In a group of its own: a terminal's Ctrl-C comes to it once, through this one.)
-        let mut runs = Command::new(program).args(std::env::args_os().skip(1)).env(STARTED, if how == Started::Trial { "trial" } else { "live" }).stdin(Stdio::piped()).stderr(Stdio::piped()).process_group(0)
+        let mut runs = Command::new(program).args(std::env::args_os().skip(1)).env(STARTED, how.word()).stdin(Stdio::piped()).stderr(Stdio::piped()).process_group(0)
             .spawn().map_err(|e| format!("{} does not start: {e}", program.display()))?;
         let last = Arc::new(Mutex::new(String::new()));
-        if let Some(says) = runs.stderr.take() {
-            let last = last.clone();
-            std::thread::spawn(move || for l in BufReader::new(says).lines().map_while(std::io::Result::ok) { let _ = writeln!(std::io::stderr(), "{l}"); if !l.trim().is_empty() { *lock(&last) = l } });
-        }
+        let (says, its) = (runs.stderr.take(), last.clone());
+        std::thread::spawn(move || for l in says.into_iter().flat_map(|s| BufReader::new(s).lines()).map_while(std::io::Result::ok) { let _ = writeln!(std::io::stderr(), "{l}"); if !l.trim().is_empty() { *lock(&its) = l } });
         Ok(Child { runs, last, passed: 0 })
     }
 
@@ -350,22 +351,22 @@ mod its {
             let _ = self.runs.wait();
             Err(why)
         }
-        pub fn goes_live(&mut self) { if let Some(i) = &mut self.runs.stdin { let _ = i.write_all(b"live\n").and_then(|()| i.flush()); } }
+        pub fn goes_live(&mut self) { self.runs.stdin.iter_mut().for_each(|i| { let _ = i.write_all(b"live\n").and_then(|()| i.flush()); }) }
     }
 
     /// Whether it says at the address it listens at that it works.
     fn is_ready(listen: &str) -> bool {
-        let Some(mut at) = listen.to_socket_addrs().ok().and_then(|mut all| all.next()) else { return false };
-        if at.ip().is_unspecified() { at.set_ip(if at.is_ipv4() { IpAddr::V4(Ipv4Addr::LOCALHOST) } else { IpAddr::V6(Ipv6Addr::LOCALHOST) }) }
-        let asks = || -> std::io::Result<Vec<u8>> {
-            let mut s = TcpStream::connect_timeout(&at, Duration::from_secs(2))?;
-            s.set_read_timeout(Some(Duration::from_secs(5)))?;
-            s.write_all(format!("GET /ready HTTP/1.1\r\nhost: {at}\r\nconnection: close\r\n\r\n").as_bytes())?;
-            let mut got = vec![0; 16];
-            s.read_exact(&mut got[..12])?;
-            Ok(got)
-        };
-        asks().is_ok_and(|got| got.starts_with(b"HTTP/1.1 200"))
+        let says = |at: SocketAddr| TcpStream::connect_timeout(&at, Duration::from_secs(2)).and_then(|mut s| {
+            let _ = s.set_read_timeout(Some(Duration::from_secs(5))).and_then(|()| s.write_all(format!("GET /ready HTTP/1.1\r\nhost: {at}\r\nconnection: close\r\n\r\n").as_bytes()));
+            let mut got = [0; 12];
+            s.read_exact(&mut got).map(|()| got == *b"HTTP/1.1 200")
+        });
+        reached(listen).is_some_and(|at| says(at).unwrap_or(false))
+    }
+    /// Where what listens there is reached from this computer.
+    pub fn reached(listen: &str) -> Option<SocketAddr> {
+        let at = listen.to_socket_addrs().ok()?.next()?;
+        Some(SocketAddr::new(match at.ip() { IpAddr::V4(Ipv4Addr::UNSPECIFIED) => Ipv4Addr::LOCALHOST.into(), IpAddr::V6(Ipv6Addr::UNSPECIFIED) => Ipv6Addr::LOCALHOST.into(), ip => ip }, at.port()))
     }
 }
 
@@ -377,4 +378,72 @@ pub fn listens_to_it(here: Arc<Here>) {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| here.stops(crate::here::ENDS_WITHIN)));
         std::process::exit(0)
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::tests::Folder;
+
+    #[test]
+    fn a_release_has_a_program_for_linux_on_two_kinds_of_processor() {
+        for (os, cpu, file) in [("linux", "x86_64", Some("superci-control-plane-linux-x64")), ("linux", "aarch64", Some("superci-control-plane-linux-arm64")), ("linux", "riscv64", None), ("macos", "aarch64", None)] {
+            assert_eq!(asset_for(os, cpu).as_deref(), file, "{os} {cpu}");
+        }
+    }
+
+    #[test]
+    fn how_another_version_started_it_is_one_of_two_words() {
+        for how in [Started::Trial, Started::Live] { assert_eq!(Started::of(how.word()), Some(how)) }
+        assert_eq!(Started::of("later"), None);
+    }
+
+    /// Whole, or not at all: with something in the way of what is written first, or of where it goes, what was there stays.
+    #[test]
+    fn a_file_is_put_in_its_place_or_it_is_said() {
+        let f = Folder::new();
+        let at = f.0.join("notes.json");
+        puts(&at, b"one").unwrap();
+        puts(&at, b"two").unwrap();
+        std::fs::create_dir_all(f.0.join("notes.json.part/x")).unwrap();
+        assert!(puts(&at, b"three").unwrap_err().contains("could not be written"));
+        assert_eq!(std::fs::read(&at).unwrap(), b"two");
+        std::fs::create_dir_all(f.0.join("another/x")).unwrap();
+        assert!(puts(&f.0.join("another"), b"one").unwrap_err().contains("could not be written") && f.0.join("another/x").exists());
+    }
+
+    /// One that cannot be read, or that is not SuperCI's, or whose name is no version, is not started; and what is of another
+    /// version is taken away, where there is anything at all.
+    #[test]
+    fn only_what_superci_signed_is_kept_to_be_started() {
+        let f = Folder::new();
+        let (at, why) = (program(&f.0, "0.2.0"), |v: &str| kept(&f.0, v).unwrap_err());
+        keeps_only(&f.0, None);
+        assert!(why("0.2.0").contains("0.2.0 cannot be read: "));
+        std::fs::create_dir_all(folder(&f.0)).unwrap();
+        std::fs::write(&at, "a program").unwrap();
+        assert!(why("0.2.0").contains("0.2.0.sig cannot be read: "));
+        std::fs::write(signature(&at), "no signature").unwrap();
+        std::fs::write(program(&f.0, "latest"), "a program").unwrap();
+        assert!(why("0.2.0").contains("is not as SuperCI signed it") && why("latest").contains("is not as SuperCI signed it"));
+        keeps_only(&f.0, Some("0.2.0"));
+        assert!(at.exists() && signature(&at).exists() && !program(&f.0, "latest").exists());
+    }
+
+    #[test]
+    fn one_that_is_stopping_takes_none() {
+        let f = Folder::new();
+        let said = Said { at: "https://ci.test".into(), dir: f.0.clone(), listen: "127.0.0.1:0".into(), key_file: None, admin_key: None, by_image: false, started: None };
+        assert_eq!(Updater::of(&said).takes("0.2.0").unwrap_err(), "it is stopping");
+        assert!(!folder(&f.0).exists());
+    }
+
+    /// It is asked on this computer, wherever it listens.
+    #[cfg(unix)]
+    #[test]
+    fn what_listens_everywhere_is_reached_here() {
+        for (listen, at) in [("0.0.0.0:8978", Some("127.0.0.1:8978")), ("[::]:8978", Some("[::1]:8978")), ("127.0.0.2:81", Some("127.0.0.2:81")), ("nowhere", None)] {
+            assert_eq!(its::reached(listen).map(|a| a.to_string()).as_deref(), at, "{listen}");
+        }
+    }
 }
