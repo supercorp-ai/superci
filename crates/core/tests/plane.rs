@@ -17802,6 +17802,10 @@ fn slice() -> (usize, usize) {
 
 macro_rules! tests { ($($t:ident),* $(,)?) => { &[$((stringify!($t), $t as fn())),*] } }
 
+/// Gitea's jobs, in a file of their own.
+#[path = "plane/gitea.rs"]
+mod gitea;
+
 /// Every other test of this file, as written, run again for each call to a fake cloud and each store operation it
 /// made, that one failing (a call answered with its service's error, or dropped; a store operation, or a wake asked
 /// of the timer, not answered), then with every call from each on failing, every store operation from each on, and
@@ -18176,7 +18180,8 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         "a_job_waits_for_a_provider_that_does_not_answer_and_no_sweep_uses_its_tries_up", "a_job_waits_an_hour_for_github_to_answer",
         // (And one that measures, over a thousand jobs: a fault would only make it slower.)
         "a_busy_request_costs_the_same_however_many_jobs_are_kept_and_fits_what_waits_for_it", "a_filter_few_jobs_hold_is_read_a_bounded_page_at_a_time", "jobs_that_wait_for_hours_cost_little_whatever_they_wait_for_and_start_once_it_is_over", "runs_all_begun_before_a_page_reads_go_on_from_where_its_reading_stopped"];
-    let all: Vec<&str> = include_str!("plane.rs").split("#[test]\nfn ").skip(1).filter_map(|t| t.split('(').next()).collect();
+    let tests: Vec<Swept> = tests.iter().chain(gitea::ALL).copied().collect();
+    let all: Vec<&str> = [include_str!("plane.rs"), include_str!("plane/gitea.rs")].into_iter().flat_map(|f| f.split("#[test]\nfn ").skip(1)).filter_map(|t| t.split('(').next()).collect();
     let missing: Vec<&&str> = all.iter().filter(|t| !stepping.contains(t) && !tests.iter().any(|(n, _)| n == *t)).collect();
     assert!(missing.is_empty(), "tests not in the sweep: {missing:?}");
     if std::env::var("SUPERCI_SWEEP_FAULTS").ok().as_deref() != Some("1") { return }
