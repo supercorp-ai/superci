@@ -22353,6 +22353,31 @@ fn every_page_and_dialog_holds_together_at(width: u32, height: u32) {
     assert!(found.is_empty(), "{} findings:\n{}", found.len(), found.join("\n"));
 }
 
+/// What an AWS account allows, on a phone, while AWS is asked again: what it said last stays readable beside that it is
+/// being asked. (The pages above are seen in it only by chance, where AWS takes its time.)
+#[test]
+fn what_an_aws_account_allows_is_readable_on_a_phone_while_aws_is_asked_again() {
+    let Some(mut b) = Browser::open(390, 844) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    let home = signed_in(&served);
+    let (mut child, link) = common::dashboard_with(&home, &[]);
+    b.call("Emulation.setDeviceMetricsOverride", serde_json::json!({ "width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": true })).unwrap();
+    b.goto(&link);
+    b.goto(&format!("{link}&p=provider&id=aws"));
+    b.wait("document.querySelector('#aws-account form[action=\"/aws/look\"] button')");
+    let held = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let still = held.clone();
+    served.aws.during("DescribeVpcs", move || { let end = std::time::Instant::now() + std::time::Duration::from_secs(30); while still.load(std::sync::atomic::Ordering::SeqCst) && std::time::Instant::now() < end { std::thread::sleep(std::time::Duration::from_millis(20)) } });
+    b.eval("document.querySelector('#aws-account form[action=\"/aws/look\"] button').click()");
+    b.wait("document.querySelector('#aws-account .waiting-for')");
+    b.eval(include_str!("design_checks.js"));
+    let said = b.eval("window.superciDesign(document.querySelector('#aws-account'))");
+    held.store(false, std::sync::atomic::Ordering::SeqCst);
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!(said, serde_json::json!([]));
+}
+
 /// The system goes from dark to light with a page open: what slides behind the tab picked has the new look's colour too,
 /// as on a page opened in it. (It kept the old one: black behind black words.)
 #[test]
