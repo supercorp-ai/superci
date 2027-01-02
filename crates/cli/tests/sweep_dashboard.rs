@@ -266,6 +266,9 @@ forms! {
     aws_runners_taken_out_hold_with_each_call_and_store_operation_failing: "AWS runners taken out", none, "/runners/remove", &[("cloud", "aws")], anything;
     the_image_copied_holds_with_each_call_and_store_operation_failing: "the image copied", |s: &Served, _: &std::path::Path| s.aws.replaying(include_str!("../fixtures/aws/images/01-create.jsonl"), &[]), "/aws/image", &[("account", "111111111111"), ("region", "ca-central-1"), ("next", "?p=planes")], anything;
     gitlab_disconnected_holds_with_each_call_and_store_operation_failing: "GitLab disconnected", |s: &Served, _: &std::path::Path| s.connect_gitlab(), "/gitlab/disconnect", &[("gitlab", "")], |s| setting(s, "GITLAB").is_none_or(|g| g == "off");
+    gitea_connected_holds_with_each_call_and_store_operation_failing: "Gitea connected", none, "/gitea/connect", &[("url", "https://gitea.com"), ("token", superci_testkit::gitea::TOKEN)], |s| setting(s, "GITEA").is_some();
+    gitea_connected_again_holds_with_each_call_and_store_operation_failing: "Gitea connected again", |s: &Served, _: &std::path::Path| s.connect_gitea(), "/gitea/connect", &[("url", "https://gitea.com"), ("token", superci_testkit::gitea::TOKEN)], |s| setting(s, "GITEA").is_some();
+    gitea_disconnected_holds_with_each_call_and_store_operation_failing: "Gitea disconnected", |s: &Served, _: &std::path::Path| s.connect_gitea(), "/gitea/disconnect", &[("gitea", "")], |s| setting(s, "GITEA").is_none_or(|g| g == "off");
 }
 
 /// globex's App beside acme's.

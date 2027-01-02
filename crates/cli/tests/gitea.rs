@@ -484,6 +484,10 @@ fn a_gitea_that_cannot_be_connected_or_taken_out_says_why() {
         assert!(status >= 400 && said.contains("not authorized"), "{which}: {status} {said}");
     }
     served.aws.fail_none();
+    // Written, and the control plane never showing it: said, not taken as done.
+    served.answer_as("0.36.0", &["giteas.*.url"]);
+    let (status, said) = connect(gitea::TOKEN);
+    assert!(status >= 400 && said.contains("did not show it within twenty seconds"), "{status} {said}");
     // A control plane from before Gitea: update it first, on the page too.
     served.answer_as("0.35.0", &["giteas"]);
     let (status, said) = connect(gitea::TOKEN);
