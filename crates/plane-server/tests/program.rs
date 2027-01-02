@@ -369,7 +369,8 @@ fn it_brings_itself_to_a_newer_version() {
     let id = plane.id();
     for v in ["0.0.2", "0.0.3"] { e.out.has(v, &Early::a(v)) }
     assert!(plane.is("0.0.1") && plane.stands() == json!({ "can": true, "why": null, "to": null, "step": null, "failed": null }), "{}", plane.stands());
-    assert_eq!((plane.get("/update").status, asks(plane.port, "POST", "/update", &[], b"{}").status), (401, 401));
+    // (Nobody without a key is told that there is such a thing.)
+    assert_eq!((plane.get("/update").status, asks(plane.port, "POST", "/update", &[], b"{}").status), (404, 404));
     assert_eq!(["latest", "", "0.0.1", "0.0.0"].map(|v| plane.told(v).status), [400, 400, 409, 409]);
     {
         let _held = e.out.held();

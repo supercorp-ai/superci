@@ -11763,7 +11763,7 @@ fn respond(hub: &Hub, req: &Req) -> Response {
     // (A team's CI joined from here has its pages on the team's dashboard.)
     let kept = hub.root.as_ref().map(|r| Store::under(r, &name).read()).unwrap_or_default();
     // (Signed in to a control plane on a server: here too they may do what their role says, and the pages are drawn so.)
-    let who = kept.person.filter(|p| kept.plane.as_ref().is_some_and(|x| x.url() == p.at)).map(|p| p.asks());
+    let mut who = kept.person.filter(|p| kept.plane.as_ref().is_some_and(|x| x.url() == p.at)).map(|p| p.asks());
     if let Some(j) = kept.joined {
         return match &j.dashboard {
             Some(at) if page => Response::redirect(at),
@@ -11773,6 +11773,12 @@ fn respond(hub: &Hub, req: &Req) -> Response {
     }
     let shared = hub.board(&name);
     HERE.with(|h| h.borrow_mut().clone_from(&name));
+    // (What they may not do by the role last read is asked there again: an Admin may have given them another since.)
+    if who.as_ref().is_some_and(|p| p.role < asking::needs(&req.method, &req.path)) {
+        let mut d = lock(&shared);
+        d.reads_role();
+        who = d.person().map(|p| p.asks());
+    }
     // (A page's frame says what the workspace is called before its control plane was asked.)
     if lock(called()).is_empty() { if let Ok(d) = shared.try_lock() { lock(called()).clone_from(&d.about.name); lock(pictured()).clone_from(&d.about.picture) } }
     let answer = asking::by(who, || respond_in(&shared, req));

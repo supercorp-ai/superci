@@ -148,9 +148,12 @@ impl Dashboard {
         let Some(at) = self.plane().ok().map(|p| p.url().to_string()) else { return Ok(()) };
         let may = |d: &Dashboard| d.person_at(&at).is_none_or(|p| p.role >= needs);
         // (An Admin may have given them another since.)
-        if !may(self) { if let Ok(p) = self.plane() { let v = view::plane_view(&p, Some(&self.status_key)); self.notes_person(&v); } }
+        if !may(self) { self.reads_role() }
         if may(self) { Ok(()) } else { Err(format!("{}.", asking::only(needs))) }
     }
+
+    /// Asks the control plane what they may do there now.
+    pub(super) fn reads_role(&mut self) { if let Ok(p) = self.plane() { let v = view::plane_view(&p, Some(&self.status_key)); self.notes_person(&v); } }
 
     /// A move takes what a control plane keeps, keys too: not as one of its people.
     pub(super) fn person_moves(&self, to: &Plane) -> Option<String> {

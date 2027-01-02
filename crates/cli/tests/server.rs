@@ -319,8 +319,9 @@ fn a_servers_pages_say_how_it_is_connected_moved_and_updated() {
     assert!(body.contains(r#"<input name="token" form="move" required"#) && words(&body).contains("Move to your own server") && words(&body).contains("superci-control-plane leave"), "{}", words(&body));
     let (status, _, said) = post(&link, "/plane/move", &[("plane", &next.id())]);
     assert!(status == 409 && words(&said).contains("Its server lets it go"), "{status}");
-    // (Beside them too, one that is older, and not in use: that is said, and nothing here to update it with.)
+    // (Beside them too, one that is older, and not in use, and updated on its server alone: that is said, and nothing here to update it with.)
     let mut third = Server::new(&served);
+    third.with = vec![("SUPERCI_UPDATES", "image".into())];
     of_version(&mut third, &format!("0.1{}.0", "0".repeat(env!("CARGO_PKG_VERSION").len() - 5)));
     third.starts();
     assert_eq!(post(&link, "/plane/server", &[("at", &third.at), ("code", &third.code())]).0, 303);
@@ -431,6 +432,20 @@ fn an_older_server_is_updated_from_here() {
     }
     comes("Up to date");
     assert!(version(&server) == now && server.id() == id, "{}", version(&server));
+    // One beside it, not in use, from its row.
+    let mut beside = Server::new(&served);
+    (beside.program, beside.with) = (server.program.clone(), server.with.clone());
+    beside.starts();
+    assert_eq!(post(&link, "/plane/server", &[("at", &beside.at), ("code", &beside.code()), ("c", &id)]).0, 303);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let of_it = format!(r#"<input type="hidden" name="plane" value="{}"><input type="hidden" name="next"><button class="button secondary sm">Update to"#, beside.id());
+    while !get(&link, "/?p=planes&inspect=deployments&fragment=1").2.contains(&of_it) { assert!(std::time::Instant::now() < until, "no button to update the one beside it"); std::thread::sleep(std::time::Duration::from_millis(200)) }
+    assert_eq!((version(&beside).as_str(), post(&link, "/plane/update", &[("plane", &beside.id())]).0), ("0.35.9", 303));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    // (Away for a moment as it starts again: asked only whether it is there.)
+    let is = || std::process::Command::new("curl").args(["-q", "-s", "-m", "5", &format!("{}/health", beside.at)]).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&format!(r#""version":"{now}""#)));
+    while !is() { assert!(std::time::Instant::now() < until, "the one beside it is not {now}"); std::thread::sleep(std::time::Duration::from_millis(200)) }
+    assert_eq!(kept(&home, "default")["plane"]["Server"]["url"], server.at);
     let _ = std::fs::remove_dir_all(own);
 }
 
@@ -574,7 +589,7 @@ fn people_sign_in_to_a_server_from_their_own_computers() {
     assert_eq!((&its["person"]["id"], &its["person"]["role"], &its["plane"]["Server"]["url"]), (&json!("gh:12"), &json!("viewer"), &json!(server.at)));
     assert!(did(&bens, &["status"]).contains("Your server · 127.0.0.1:"));
     did(&bens, &["jobs", "list"]);
-    for args in [&["secrets", "create", "NPM_TOKEN", "--value-env=SUPERCI_HOME"][..], &["sign_ins", "delete", "github", "--confirm"], &["people", "create", "github", "cyd"]] { let said = refused(&bens, args); assert!(said.contains("Only an Admin"), "{args:?}: {said}") }
+    for args in [&["secrets", "create", "NPM_TOKEN", "--value-env=SUPERCI_HOME"][..], &["sign_ins", "delete", "github", "--confirm"], &["people", "create", "github", "cyd", "--role=viewer"]] { let said = refused(&bens, args); assert!(said.contains("Only an Admin"), "{args:?}: {said}") }
 
     // Made an Admin, what an Admin does is done from there at once; but what is for a computer let in with a code.
     did(&home, &["people", "update", "gh:12", "--role=admin"]);
