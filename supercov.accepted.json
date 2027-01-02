@@ -185,5 +185,13 @@
   { "id": "crates/core/src/git.rs:307:19-307:20:BinaryOperator:>=", "reason": "what stands for a large file is about 130 bytes, never exactly 1 KB" },
   { "id": "crates/host/src/macos.rs:145:53-145:54:BinaryOperator:/", "reason": "how long an image waits for one of Apple's two places: hours, longer than a test" },
   { "id": "crates/host/src/xcodes.rs:85:73-85:74:BinaryOperator:==", "reason": "which Xcodes are here, looked at again within half a minute or not: the same" },
-  {"id": "crates/core/src/people.rs:83:105-83:107:BinaryOperator:==", "reason": "no route of the table is both said whole and with a step left open for one method: whichever is looked for first, the same is found"}
+  {"id": "crates/core/src/people.rs:83:105-83:107:BinaryOperator:==", "reason": "no route of the table is both said whole and with a step left open for one method: whichever is looked for first, the same is found"},
+  { "id": "crates/cli/src/dashboard/server_view.rs:64:74-64:75:BinaryOperator:<=", "reason": "a key that has its days left to the very second: renewed in that second or the next" },
+  { "id": "crates/plane-server/src/door.rs:54:100-54:101:BinaryOperator:>=", "reason": "a wait that ends at the very nanosecond it was given, or after" },
+  { "id": "crates/plane-server/src/here.rs:164:114-164:115:BinaryOperator:<=", "reason": "a token used in the very millisecond its hour is over" },
+  { "id": "crates/plane-server/src/here.rs:265:19-265:20:BinaryOperator:>=", "reason": "ten minutes without a sweep to the millisecond, or one more" },
+  { "id": "crates/plane-server/src/here.rs:320:65-320:66:BinaryOperator:>=", "reason": "a wait that ends at the very nanosecond it was given, or after" },
+  { "id": "crates/plane-server/src/main.rs:100:70-100:71:BinaryOperator:<=", "reason": "a wait that ends at the very nanosecond it was given, or after" },
+  { "id": "crates/plane-server/src/records.rs:61:117-61:118:BinaryOperator:<=", "reason": "a wait that ends at the very nanosecond it was given, or after" },
+  { "id": "crates/plane-server/src/records.rs:69:89-69:90:BinaryOperator:^", "reason": "two flags with no bit in common: both together, either way" }
 ]
