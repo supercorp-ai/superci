@@ -16819,6 +16819,52 @@ fn route_github(r: &Request, body: &str) -> Option<Response> {
     }
 }
 
+/// Each provider that takes jobs by its own label, alone in the order: with its GitHub App where the repository is, a route
+/// job gives each job a label of that provider's with the CPUs asked at least; without it, none, and it says so with the App's
+/// page. (Every provider of the registry, so that one added later is held to it too.)
+#[test]
+fn a_route_gives_every_providers_own_label_where_its_app_is_and_says_where_it_is_not() {
+    use superci_core::vendors;
+    let there = std::cell::Cell::new("");
+    let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| match (r.method.as_str(), r.url.split('?').next().unwrap_or_default()) {
+        ("POST", u) if u.ends_with("/acquirejob") => answer(200, route_job_message("acme/app", true)),
+        _ if route_github(r, body).is_some() => route_github(r, body),
+        ("GET", "https://api.github.com/orgs/acme/installations") => answer(200, serde_json::json!({ "total_count": 1, "installations": [{ "id": 1, "app_slug": there.get() }] })),
+        ("DELETE", u) if u.contains("/actions/runners/") => Some(Response::new(204, "application/json", "")),
+        _ => None,
+    });
+    // (Once every provider's rows of the registry have begun.)
+    let now = vendors::VENDORS.iter().flat_map(|v| v.labeled()).map(|m| m.from_ms).max().unwrap().max(1_798_300_000_000) + 86_400_000;
+    let mut id = 0;
+    for v in vendors::VENDORS.iter().filter(|v| v.app.is_some()) {
+        for app in v.apps().map(Some).chain([None]) {
+            there.set(app.unwrap_or("somebody-else"));
+            let (store, wakes, cache, clock) = (Mem::default(), Wakes::default(), Cache::default(), MovingClock(std::cell::Cell::new(now)));
+            let mut config = Config::new(PLANE_ID.into());
+            config.app = Some(self::app());
+            config.routing.order = vec![Pool { free: Some(false), monthly_usd: Some(1_000.0), ..Pool::of(v.word) }];
+            // (Its Linux x64 machines, each size once: what a label with no more in it than a size asks for.)
+            let sizes: std::collections::BTreeSet<u32> = v.labeled().filter(|m| m.os == "linux" && m.arch == "x64" && m.gpu.is_none() && !m.by_label_only && m.until_ms.is_none_or(|until| now < until)).map(|m| m.cpu).collect();
+            for cpu in sizes {
+                id += 1;
+                route_lists(&format!("job: superci/provider={}/cpu={cpu}", v.word));
+                clouds.0.calls.borrow_mut().clear();
+                let asked = block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None }.handle(labelled("queued", id, "acme/app", None, "superci/route")));
+                assert_eq!(asked.status, 202);
+                let ended = clouds.0.calls.borrow().iter().rfind(|c| c.1.ends_with("/completejob")).map(|c| serde_json::from_str::<serde_json::Value>(&c.2).unwrap()).unwrap();
+                let out: serde_json::Value = serde_json::from_str(ended["outputs"]["runs-on"]["value"].as_str().unwrap_or("null")).unwrap();
+                let given = out["job"].as_str().and_then(vendors::of_label);
+                match app {
+                    Some(app) => assert!(given.is_some_and(|(its, m)| its.word == v.word && m.os == "linux" && m.arch == "x64" && m.cpu >= cpu), "{} of {cpu} CPUs, with {app}: {ended}", v.word),
+                    None => assert!(given.is_none() && ended.to_string().contains(&format!("{} is not installed on acme", v.name)) && ended.to_string().contains(&format!("/apps/{}", v.app.unwrap())), "{} of {cpu} CPUs: {ended}", v.word),
+                }
+            }
+        }
+    }
+    assert!(id > 50, "{id}");
+}
+
 /// Free only, as a runner service's row is unless set, at one that goes on past its free amount and charges: within its
 /// credit by SuperCI's own count (every month's jobs together, of one given once), and no job at all where nothing is free.
 #[test]
@@ -18120,7 +18166,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
     let stepping = ["a_sandbox_machine_given_another_job_as_it_starts_is_deleted_once_that_job_is_over", "a_limit_on_jobs_at_once_holds_for_jobs_that_start_in_the_same_moment", "a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
-        "a_job_that_runs_and_ends_at_any_step_of_a_sweep_stays_done", "a_machine_whose_job_went_elsewhere_and_whose_runner_takes_another_at_any_step_of_a_sweep_keeps_it", "a_job_whose_runner_took_one_waiting_for_its_machine_gets_one_whatever_step_of_a_sweep_it_was_taken_at", "reassignment_holds_in_every_order_of_githubs_events", "a_waiting_job_taken_by_another_runner_while_its_own_machine_starts_never_ends_that_machine_under_a_third", "a_machine_running_another_legs_job_is_not_ended_when_github_fails_one_answer", "a_machine_that_goes_to_another_job_at_any_step_of_a_sweep_is_not_ended_by_what_the_sweep_read_before", "a_gitlab_job_cancelled_at_any_step_of_its_start_leaves_no_machine_and_no_runner", "every_test_here_holds_with_each_call_and_store_operation_failing",
+        "a_route_gives_every_providers_own_label_where_its_app_is_and_says_where_it_is_not", "a_job_that_runs_and_ends_at_any_step_of_a_sweep_stays_done", "a_machine_whose_job_went_elsewhere_and_whose_runner_takes_another_at_any_step_of_a_sweep_keeps_it", "a_job_whose_runner_took_one_waiting_for_its_machine_gets_one_whatever_step_of_a_sweep_it_was_taken_at", "reassignment_holds_in_every_order_of_githubs_events", "a_waiting_job_taken_by_another_runner_while_its_own_machine_starts_never_ends_that_machine_under_a_third", "a_machine_running_another_legs_job_is_not_ended_when_github_fails_one_answer", "a_machine_that_goes_to_another_job_at_any_step_of_a_sweep_is_not_ended_by_what_the_sweep_read_before", "a_gitlab_job_cancelled_at_any_step_of_its_start_leaves_no_machine_and_no_runner", "every_test_here_holds_with_each_call_and_store_operation_failing",
         "jobs_written_while_one_process_reads_its_live_ones_are_among_them",
         // (And two that go round for an hour with what they ask not answering: each fault is what they are about.)
         "a_job_waits_for_a_provider_that_does_not_answer_and_no_sweep_uses_its_tries_up", "a_job_waits_an_hour_for_github_to_answer",
