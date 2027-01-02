@@ -308,7 +308,9 @@ fn a_servers_pages_say_how_it_is_connected_moved_and_updated() {
 
     // Beside it, one to move to: its server lets go of it first.
     let next = Server::started(&served);
-    assert_eq!(post(&link, "/plane/server", &[("at", &next.at), ("code", &next.code())]).1, "/?p=planes&inspect=deployments");
+    // (Joined on the page of the one in use, which says so with its id: that one stays in use.)
+    assert_eq!(post(&link, "/plane/server", &[("at", &next.at), ("code", &next.code()), ("c", &server.id())]).1, "/?p=planes&inspect=deployments");
+    assert_eq!(kept(&home, "default")["plane"]["Server"]["url"], server.at);
     let move_it = format!("/?p=move&to={}&fragment=1", next.id());
     let body = get(&link, &move_it).2;
     assert!(body.contains(r#"<input name="token" form="move" required"#) && words(&body).contains("Move to your own server") && words(&body).contains("superci-control-plane leave"), "{}", words(&body));
