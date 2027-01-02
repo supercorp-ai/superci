@@ -226,9 +226,11 @@ fn its_service_is_started_again_when_its_serve_ends_and_after_an_update() {
     let (ok, out) = said(&["service", "create", &f, "--jobs=1", "--by-app"], &envs);
     assert!(ok, "{out}");
     until(Duration::from_secs(30), "it does not serve", || served() == 1 && serves(&folder).len() == 1, seen);
-    let first = serves(&folder)[0].0;
-    end(first);
-    until(Duration::from_secs(100), "it was not started again", || served() == 2 && serves(&folder).iter().any(|s| s.0 != first), seen);
+    // (By what its log says, not by its process's number: Windows gives a number again at once, the one that ended's to
+    // the one that follows it.)
+    end(serves(&folder)[0].0);
+    until(Duration::from_secs(10), "it did not end", || serves(&folder).is_empty() || served() == 2, seen);
+    until(Duration::from_secs(100), "it was not started again", || served() == 2 && serves(&folder).len() == 1, seen);
     // An update: the new version, started apart with the same words, waits until the one in the task has ended.
     let second = serves(&folder)[0].0;
     let mut apart = Command::new(home.join("bin/superci-host.exe")).args(["serve", &f, "--jobs=1", &format!("--log={}", folder.join("serve.log").display())]).env("SUPERCI_HOST_EVERY_MS", "200").spawn().unwrap();

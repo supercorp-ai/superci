@@ -795,10 +795,15 @@ mod tests {
         let failed = |http: &dyn Http, since: u64| run(undelivered(http, &real, "jwt", since));
         let of = |id: u64| Undelivered { id, guid: format!("g-{id}"), at_ms: 1_789_948_800_000 };
         assert_eq!(failed(&Answers(|r| answer(200, if r.url.ends_with("=success") { serde_json::json!([{ "status_code": 302, "delivered_at": "2026-09-21T00:00:02Z" }, { "status_code": 202, "delivered_at": "2026-09-21T00:00:01Z" }]) } else {
-            serde_json::json!([{ "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" }, { "id": 5, "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" },
+            serde_json::json!([{ "guid": "g-4", "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" }, { "id": 5, "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" },
                 { "id": 6, "guid": "g-6", "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" }]) })), 0).unwrap(), (vec![of(6)], Some(1_789_948_801_000)));
         assert!(app_token(&app("not a key".into()), 1_790_000_000_000).is_err() && app_token(&app(String::new()), 1_790_000_000_000) == Ok(String::new()));
         assert!(failed(&Answers(|_| answer(502, serde_json::json!({ "message": "Server Error" }))), 0).unwrap_err().contains("502"));
+        // (A server that takes neither question is asked once each way, and what it said is said.)
+        static ASKED: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(vec![]);
+        let neither = Answers(|r| { ASKED.lock().unwrap().push(r.url.contains("status=failure")); answer(422, serde_json::json!({ "message": "Invalid request." })) });
+        assert!(failed(&neither, 0).unwrap_err().contains("422"));
+        assert_eq!(*ASKED.lock().unwrap(), [true, false]);
         assert!(failed(&Answers(|_| Ok(crate::io::Response::new(200, "application/json", "not json"))), 0).unwrap_err().starts_with("GitHub /app/hook/deliveries?per_page=100&status=failure: "));
         // Whether others came, not said: not known, as where GitHub answers nothing at all.
         for amiss in [Answers(|r| if r.url.ends_with("=success") { answer(500, serde_json::json!({})) } else { answer(200, serde_json::json!([{ "id": 6, "guid": "g-6", "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" }])) }),
