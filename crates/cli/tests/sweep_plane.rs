@@ -74,7 +74,7 @@ fn gitlab_job(fault: Fault) -> Outcome {
     let ended = served.gitlab.job(id)["status"].clone();
     out.check(j.as_ref().is_none_or(|j| j["state"] != "done" || j["conclusion"] == ended), || format!("done, but not as GitLab says it ended ({ended}): {}", j.clone().unwrap_or_default()));
     let runners = served.store.under("glrunner:");
-    out.check(runners.is_empty(), || format!("GitLab runners kept long past their machine's time: {runners:?}"));
+    out.check(runners.is_empty() && served.gitlab.runners().is_empty(), || format!("GitLab runners kept long past their machine's time: {runners:?} {:?}", served.gitlab.runners()));
     out
 }
 
