@@ -36,9 +36,9 @@ pub fn known(name: &str) -> bool {
     WHOLE.contains(&name) || BEGIN.iter().any(|p| name.strip_prefix(p).is_some_and(|rest| (1..=120).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')))
 }
 
-/// The most said in one request, and the longest a computer's key may last from now (`people`: a teammate's as long).
+/// The most said in one request, and the longest a computer's key may last from now: 90 days (`people`: a teammate's as long).
 const AT_ONCE: usize = 200;
-const DEVICE_MS: u64 = 90 * 86_400_000;
+const DEVICE_MS: u64 = 7_776_000_000;
 /// The fewest characters of a computer's key: nobody can guess one of them.
 const KEY_LEAST: usize = 32;
 
@@ -156,6 +156,16 @@ mod tests {
         let mut c = Config::new("acme".into());
         c.device_keys = vec![(1_000, key.clone()), (u64::MAX, "short".into())];
         assert!(takes(&c, 999, &key) && !takes(&c, 1_000, &key) && !takes(&c, 999, &other) && !takes(&c, 999, "short"));
+    }
+
+    /// A computer's key lasts from a moment to 90 days, both told to the millisecond.
+    #[test]
+    fn a_computers_key_lasts_90_days_at_most() {
+        let (key, now) = ("k".repeat(KEY_LEAST), 1_790_000_000_000);
+        let of = |end_s: u64, now: u64| no_key(now, &format!("DEVICE_KEY_{end_s}_A"), &key);
+        let (soon, last) = (1_790_000_001, 1_790_000_000 + 90 * 86_400);
+        assert_eq!((of(soon, now), of(last, now)), (None, None));
+        assert!(of(soon, now + 1_000).is_some() && of(last, now - 1).unwrap().contains("at most 90 days"));
     }
 
     /// Whatever a control plane reads of its settings can be put here, but for what is written another way: where jobs run

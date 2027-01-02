@@ -203,8 +203,9 @@ pub async fn run_facts(http: &dyn Http, g: &Gitea, repo: &str, run: u64) -> Resu
     if let Some(branch) = git_ref.strip_prefix("refs/heads/") { facts.branch = branch.to_string(); return Ok((facts, false)) }
     let Some(pull) = git_ref.strip_prefix("refs/pull/").and_then(|r| r.split('/').next()).and_then(|n| n.parse::<u64>().ok()) else { facts.fork = true; facts.branch = git_ref.to_string(); return Ok((facts, false)) };
     let p = api(http, g, "GET", &format!("/repos/{repo}/pulls/{pull}"), None).await?;
-    let (head, base) = (p["head"]["repo_id"].as_i64().filter(|i| *i > 0), p["base"]["repo_id"].as_i64().filter(|i| *i > 0));
-    facts.fork |= head.is_none() || head != base;
+    // (A repository deleted since is said to be none of them, by 0 or less: whoever's it was, it is not this one.)
+    let head = p["head"]["repo_id"].as_i64().filter(|i| *i > 0);
+    facts.fork |= head.is_none() || head != p["base"]["repo_id"].as_i64();
     facts.branch = p["head"]["ref"].as_str().unwrap_or_default().to_string();
     Ok((facts, false))
 }
@@ -478,10 +479,11 @@ mod tests {
         assert_eq!((busy(200, serde_json::json!({ "busy": true })), busy(200, serde_json::json!({ "busy": false })), busy(404, serde_json::Value::Null)), (Ok(Some(true)), Ok(Some(false)), Ok(None)));
         // No registration token, which registers nothing.
         assert!(run(register(&Answers(|_: &Request| (200, serde_json::json!({ "token": "" }))), &at(), "acme/app", "n", "superci", "i")).unwrap_err().contains("no registration token"));
-        // A tag has no newer run of its branch; of a branch's, the newer one that goes on, of the same workflow.
+        // A tag has no newer run of its branch; of a branch's, the newer one that goes on, of the same workflow (and not
+        // itself, should the list be a moment behind).
         let ended = |path: &str, status: &str| {
             let it = serde_json::json!({ "id": 3, "path": path, "status": status, "conclusion": "failure" });
-            let runs = serde_json::json!({ "workflow_runs": [{ "id": 2, "path": path, "status": "in_progress" }, { "id": 4, "path": "other.yml@refs/heads/main", "status": "in_progress" }, { "id": 5, "path": path, "status": "completed" }, { "id": 6, "path": path, "status": "queued" }] });
+            let runs = serde_json::json!({ "workflow_runs": [{ "id": 2, "path": path, "status": "in_progress" }, { "id": 3, "path": path, "status": "in_progress" }, { "id": 4, "path": "other.yml@refs/heads/main", "status": "in_progress" }, { "id": 5, "path": path, "status": "completed" }, { "id": 6, "path": path, "status": "queued" }] });
             run(run_ended(&Answers(move |r: &Request| (200, if r.url.contains("/runs/3") { it.clone() } else { runs.clone() })), &at(), "acme/app", 3))
         };
         assert_eq!(ended("ci.yml@refs/heads/main", "in_progress"), Ok((None, None)));
@@ -494,7 +496,7 @@ mod tests {
         };
         assert_eq!([cancel("completed", "queued", 200), cancel("queued", "in_progress", 200), cancel("queued", "completed", 404), cancel("queued", "completed", 405), cancel("queued", "completed", 202)],
             [Ok(Cancelled::Over), Ok(Cancelled::Later), Ok(Cancelled::Never), Ok(Cancelled::Never), Ok(Cancelled::Done)]);
-        assert!(cancel("queued", "waiting", 500).unwrap_err().contains("500"));
+        for not in [500, 300] { assert!(cancel("queued", "waiting", not).unwrap_err().contains(&not.to_string())) }
         assert!(job_image("ubuntu24").ends_with("ubuntu-24.04") && job_image("ubuntu26").ends_with("ubuntu-26.04"));
     }
 
@@ -508,10 +510,13 @@ mod tests {
                 "actions/runs/3" => run("pull_request", "ci.yml@refs/pull/5/head"), "actions/runs/4" => run("pull_request", "ci.yml@refs/pull/6/head"),
                 "actions/runs/5" => run("pull_request_target", "ci.yml@refs/heads/main"), "actions/runs/6" => run("push", "ci.yml@refs/for/main"),
                 "actions/runs/7" => run("pull_request", "ci.yml@refs/pull/7/head"), "actions/runs/8" => run("", "ci.yml@refs/heads/main"), "actions/runs/9" => run("push", "ci.yml"),
+                "actions/runs/11" => run("pull_request", "ci.yml@refs/pull/8/head"), "actions/runs/12" => run("pull_request", "ci.yml@refs/pull/9/head"),
                 "pulls/5" => (200, serde_json::json!({ "head": { "repo_id": 1, "ref": "fix" }, "base": { "repo_id": 1 } })),
                 "pulls/6" => (200, serde_json::json!({ "head": { "repo_id": 2, "ref": "main" }, "base": { "repo_id": 1 } })),
                 // (Its fork deleted since.)
                 "pulls/7" => (200, serde_json::json!({ "head": { "repo_id": -1, "ref": "main" }, "base": { "repo_id": -1 } })),
+                "pulls/8" => (200, serde_json::json!({ "head": { "repo_id": 0, "ref": "main" }, "base": { "repo_id": 0 } })),
+                "pulls/9" => (200, serde_json::json!({ "head": { "ref": "main" }, "base": {} })),
                 _ => (404, serde_json::Value::Null),
             }
         });
@@ -522,7 +527,7 @@ mod tests {
         assert_eq!(of(4), Ok(("main".into(), true, false)));
         assert_eq!(of(5), Ok(("main".into(), true, false)));
         assert_eq!(of(6), Ok(("refs/for/main".into(), true, false)));
-        assert_eq!(of(7), Ok(("main".into(), true, false)));
+        for gone in [7, 11, 12] { assert_eq!(of(gone), Ok(("main".into(), true, false)), "{gone}") }
         assert!(of(8).is_err() && of(9).is_err() && of(10).is_err());
         assert_eq!(workflow_path("ci.yml", &[]), ".gitea/workflows/ci.yml");
         assert_eq!(workflow_path("ci.yml", &[".github/workflows/other.yml".into(), ".github/workflows/ci.yml".into()]), ".github/workflows/ci.yml");
@@ -551,7 +556,7 @@ mod tests {
             assert!(with(200, v).unwrap_err().contains(why));
             assert_eq!(asked.borrow().last().unwrap(), "DELETE /v1/repos/acme/app/actions/runners/9");
         }
-        assert!(with(200, serde_json::json!({})).unwrap_err().contains("made no runner"));
+        for none in [serde_json::json!({}), serde_json::json!({ "runner": { "id": "0", "uuid": "u", "token": "own", "ephemeral": true } })] { assert!(with(200, none).unwrap_err().contains("made no runner")) }
         let refused = with(403, serde_json::json!({ "message": "bad the-registration-token" })).unwrap_err();
         assert!(refused.contains("403") && !refused.contains("the-registration-token"), "{refused}");
     }
