@@ -51,7 +51,7 @@ struct RecentJob: Identifiable {
             let values = header.dropFirst("SuperCI allocation ".count).split(separator: " ").compactMap { UInt($0) }
             if values.count == 3 {
                 standardPrivate = values[0] == 2 && values[1] == 8192
-                allocation = "\(values[0]) CPUs · \(values[1] / 1024) GB memory · \(values[2]) GB disk limit"
+                allocation = "\(values[0]) cores · \(values[1] / 1024) GB memory · \(values[2]) GB disk limit"
             }
         }
         if let marker = lines.first(where: { $0.hasPrefix("SuperCI run ") }) {
@@ -134,7 +134,7 @@ struct GitHubCost: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Up to \(Self.said(jobs.compactMap(\.githubEstimate).reduce(0, +))) on GitHub").font(.inter(13, .semibold))
             Text(Self.counted(jobs)).font(.inter(12, .medium))
-            Text("Counted: Linux jobs of private repositories with 2 CPUs and 8 GB, at GitHub's price for its arm64 machine of that size, \(Self.said(0.005)) a minute. Minutes included in your GitHub plan may make it nothing.")
+            Text("Counts Linux jobs from private repositories with 2 cores and 8 GB of memory, at GitHub's price for the same arm64 machine: \(Self.said(0.005)) a minute. While your GitHub plan has free minutes left, they would cost nothing there.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text("Not counted: public repositories, and jobs of other sizes.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

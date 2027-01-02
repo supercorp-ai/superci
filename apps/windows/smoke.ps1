@@ -228,10 +228,11 @@ New-Item -ItemType Directory -Force (Split-Path $set) | Out-Null
 Start-Process "superci://resources"
 Must "its window is wholly on a screen" (Wait 40 { Whole (Window) })
 Must "and in front" (Wait 5 { Front (Window) })
-Must "at how much a job gets" (Wait 15 { Shows "How many fit at once" })
-$room = "Make room for private repositories' jobs: 2 cores and 8 GB of memory"
+Must "at how much a job gets" (Wait 15 { Shows "How many jobs fit at once" })
+$room = "Allow 8 GB of memory per job"
 if ((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory -ge 8GB) {
   Must "with the way to give it enough" (Wait 6 { [bool](Link-To $room) })
+  Must "and why" (Shows "A job from a private repository needs 8 GB of memory. You allow 7 GB per job.")
   Start-Sleep 1
   Picture "too-little"
   $b = Link-To $room; if ($b) { $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }

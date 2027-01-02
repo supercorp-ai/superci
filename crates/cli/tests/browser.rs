@@ -22384,12 +22384,21 @@ fn what_an_aws_account_allows_is_readable_on_a_phone_while_aws_is_asked_again() 
     assert_eq!(said, serde_json::json!([]));
 }
 
+/// One on a server that brings itself to newer versions, once it says so.
+struct Itself(std::sync::Arc<std::sync::atomic::AtomicBool>);
+impl superci_core::updates::Updates for Itself {
+    fn stands(&self) -> serde_json::Value { serde_json::json!({ "can": self.0.load(std::sync::atomic::Ordering::SeqCst) }) }
+    fn begins(&self, _: &str) -> Result<(), String> { Err("its disk is full".into()) }
+}
+
 /// The pages of a control plane on a server of one's own, each with its dialogs: where one is connected, the one in use and
-/// one beside it, how it moves there, and how it is updated, behind and up to date. On a phone and a computer, light and dark.
+/// one beside it, how it moves there, and how it is updated, behind (there, or from here where that stopped) and up to date. On a phone and a computer, light and dark.
 #[test]
 fn the_pages_of_a_control_plane_on_a_server_hold_together() {
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
-    let (served, other) = (serve(|_| {}), superci_testkit::serve_as("testplane0002", |_| {}));
+    let itself = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
+    let its = itself.clone();
+    let (served, other) = (serve(move |c| c.updates = Some(std::sync::Arc::new(Itself(its.clone())))), superci_testkit::serve_as("testplane0002", |_| {}));
     served.connect_github();
     let home = common::home(&served);
     let on = |s: &superci_testkit::Served, id: &str| serde_json::json!({ "Server": { "url": s.url, "plane_id": id, "label": "superci" } });
@@ -22401,23 +22410,31 @@ fn the_pages_of_a_control_plane_on_a_server_hold_together() {
     kept["cloudflare"] = serde_json::json!({ "access": "cloudflare-access-for-tests", "expires_at_ms": 4102444800000u64, "refresh": "cloudflare-refresh-for-tests" });
     std::fs::write(&file, kept.to_string()).unwrap();
     let mut found = vec![];
-    for behind in [false, true] {
+    for (behind, stopped) in [(false, false), (true, false), (true, true)] {
         if behind { served.answer_as("0.30.0", &[]) }
+        itself.store(stopped, std::sync::atomic::Ordering::SeqCst);
         let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
         let base = link.split("/?k=").next().unwrap().to_string();
+        if stopped {
+            b.goto(&link);
+            b.goto(&format!("{base}/?p=update"));
+            b.wait(&shows("if it does not work, this one goes on"));
+            b.click("main button", "Update");
+            b.wait(&shows("The update stopped"));
+        }
         for (width, height) in [(1300, 900), (390, 844)] {
             b.call("Emulation.setDeviceMetricsOverride", serde_json::json!({ "width": width, "height": height, "deviceScaleFactor": 1, "mobile": width < 768 })).unwrap();
             for look in ["light", "dark"] {
                 b.call("Emulation.setEmulatedMedia", serde_json::json!({ "features": [{ "name": "prefers-color-scheme", "value": look }, { "name": "prefers-reduced-motion", "value": "reduce" }] })).unwrap();
                 b.goto(&link);
-                for (page, says) in [("p=server", "No code?"), ("p=update", if behind { "Update to" } else { "Up to date" }), ("p=move&to=testplane0002", if behind { "Move" } else { "Let it go on its server" }), ("p=planes&inspect=deployments", "Your server")] {
+                for (page, says) in [("p=server", "No code?"), ("p=update", if stopped { "The update stopped" } else if behind { "Update to" } else { "Up to date" }), ("p=move&to=testplane0002", if behind { "Move" } else { "Let it go on its server" }), ("p=planes&inspect=deployments", "Your server")] {
                     b.goto(&format!("{base}/?{page}"));
                     b.wait(&shows(says));
                     b.eval(include_str!("design_checks.js"));
                     let said = b.eval("(() => { const all = window.superciDesign(document.body).map(f => 'page: ' + f);
                         for (const d of document.querySelectorAll('dialog')) { try { d.showModal() } catch (e) { continue } all.push(...window.superciDesign(d).map(f => 'dialog #' + d.id + ': ' + f)); d.close() }
                         return all })()");
-                    found.extend(said.as_array().into_iter().flatten().filter_map(|f| f.as_str()).map(|f| format!("{look} {width}px {page}{} \u{b7} {f}", if behind { " (behind)" } else { "" })));
+                    found.extend(said.as_array().into_iter().flatten().filter_map(|f| f.as_str()).map(|f| format!("{look} {width}px {page}{} \u{b7} {f}", if stopped { " (stopped)" } else if behind { " (behind)" } else { "" })));
                 }
             }
         }

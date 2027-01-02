@@ -73,7 +73,7 @@ fn a_server_that_can_keep_nothing_here_says_so_and_changes_nothing_it_would_forg
     // (An App GitHub just made is kept first: with nowhere to keep it, the CI is not told of it either.)
     not(t.adds(|_| {}, "github:globex", false, None));
     assert!(s.changes().is_empty());
-    not(t.group_is_now("acme/platform", "gh:1"));
+    not(t.group_is_now("gitlab", "acme/platform", "gh:1"));
     not(t.removes("github", None));
     // Whoever signs in is signed in all the same, until it starts again.
     lock(&t.setup).url = "https://before.dev".into();
@@ -90,8 +90,9 @@ fn nothing_is_done_with_people_nobody_says_who_they_are() {
     let t = &s.team;
     let not = "The CI does not say who its people are now. Try again in a moment";
     assert_eq!(t.removes("github", None).unwrap_err(), not);
-    assert_eq!(t.of_the_group(&serde_json::from_value(gitlab()).unwrap(), came("gl:127.0.0.1:1", "ann", None)).unwrap_err(), not);
-    assert_eq!(t.group_is_now("acme", "gh:1").unwrap_err(), not);
+    assert_eq!(t.of_the_group(&Group::of(&lock(&t.setup), "gitlab").unwrap(), came("gl:127.0.0.1:1", "ann", None)).unwrap_err(), not);
+    assert_eq!(t.group_is_now("gitlab", "acme", "gh:1").unwrap_err(), not);
+    assert_eq!(t.group_is_now("gitea", "acme", "gh:1").unwrap_err(), "People do not sign in with Gitea here");
     assert_eq!(t.person("gitlab", "a b").unwrap_err(), "Say their name on GitLab: ann");
     s.changes();
     t.upkeep();
@@ -160,16 +161,16 @@ fn what_a_control_plane_refuses_on_the_way_is_said_and_stops_there() {
         let s = server(json!({ "gitlab": gitlab() }), None, move |method, target| if method == "GET" {
             (target == "/people").then(|| (200, json!({ "people": all.iter().map(|(id, role, from)| person(id, *role, *from)).collect::<Vec<_>>(), "access": { "at": AT, "from": { "gitlab:127.0.0.1/acme": { "owner": "admin", "member": "viewer" } } } })))
         } else { (n.fetch_add(1, Ordering::SeqCst) + 1 == refused).then(no) });
-        assert_eq!(s.team.group_is_now("acme/platform", "gh:1").unwrap_err(), "Not now");
+        assert_eq!(s.team.group_is_now("gitlab", "acme/platform", "gh:1").unwrap_err(), "Not now");
         assert_eq!(s.changes(), asked.iter().map(|a| format!("POST {a}")).collect::<Vec<_>>());
     }
     // (Somebody gone meanwhile is no reason to stop; an address the control plane does not have is.)
     for (gone, ends) in [("/people/seen", Ok(())), ("/people/access", Err("Not found".to_string()))] {
         let s = server(json!({ "gitlab": gitlab() }), None, move |method, target| if method == "GET" { says_them(&[("gl:127.0.0.1:2", Some("viewer"), Some("gitlab:127.0.0.1/acme"))])(method, target) } else { (target == gone).then(|| (404, json!({ "error": "Not found" }))) });
-        assert_eq!(s.team.group_is_now("acme/platform", "gh:1"), ends);
+        assert_eq!(s.team.group_is_now("gitlab", "acme/platform", "gh:1"), ends);
     }
     let s = server(json!({ "github": github() }), None, |_, _| None);
-    assert_eq!(s.team.group_is_now("acme", "gh:1").unwrap_err(), "People do not sign in with GitLab here");
+    assert_eq!(s.team.group_is_now("gitlab", "acme", "gh:1").unwrap_err(), "People do not sign in with GitLab here");
 }
 
 /// A way to sign in is ended: whoever ends it, being of it themselves, goes last; and each refusal stops it before the way
@@ -235,7 +236,7 @@ fn whoever_left_is_out_only_once_the_ci_says_so() {
 #[test]
 fn a_group_nobody_can_be_asked_about_lets_nobody_new_in() {
     let s = server(json!({ "gitlab": gitlab() }), None, says_them(&[("gl:127.0.0.1:1", Some("operator"), Some("gitlab:127.0.0.1/acme")), ("gl:127.0.0.1:2", Some("viewer"), Some("gitlab:127.0.0.1/acme"))]));
-    let g: GitLab = serde_json::from_value(gitlab()).unwrap();
+    let g = Group::GitLab(serde_json::from_value(gitlab()).unwrap());
     let c = s.team.of_the_group(&g, came("gl:127.0.0.1:1", "ann", None)).unwrap();
     assert!(c.from.as_deref() == Some("gitlab:127.0.0.1/acme") && lock(&s.team.state).nobody_ms.is_some());
     // (Said to an Admin for as long as it is so: with a day to say its name, and after that.)
@@ -249,10 +250,10 @@ fn a_group_nobody_can_be_asked_about_lets_nobody_new_in() {
     lock(&s.team.state).renewals.insert("gl:127.0.0.1:2".into(), serde_json::from_value(json!({ "token": "r1", "asked_ms": 1 })).unwrap());
     // (Read first: whoever is not one of its people is forgotten.)
     assert!(s.team.of_the_group(&g, came("gl:127.0.0.1:1", "ann", None)).is_err() || lock(&s.team.state).renewals.is_empty());
-    assert!(s.team.who_left_gitlab(&Blocking::new(), &g, vec![], now_ms()).is_ok());
+    assert!(s.team.who_left_the_group(&Blocking::new(), &g, vec![], now_ms()).is_ok());
     // (Nor is the group called something else on the word of whoever cannot be asked about now.)
     lock(&s.team.state).renewals.insert("gl:127.0.0.1:2".into(), serde_json::from_value(json!({ "token": "r1", "asked_ms": 1 })).unwrap());
-    assert!(s.team.group_is_now("acme/platform", "gl:127.0.0.1:1").is_err_and(|e| e.starts_with("GitLab does not say who is still in acme/platform: ")) && s.changes().is_empty());
+    assert!(s.team.group_is_now("gitlab", "acme/platform", "gl:127.0.0.1:1").is_err_and(|e| e.starts_with("GitLab does not say who is still in acme/platform: ")) && s.changes().is_empty());
     // The only one there ever was, and not in it now.
     let s = server(json!({ "gitlab": gitlab() }), None, says_them(&[("gl:127.0.0.1:1", Some("operator"), Some("gitlab:127.0.0.1/acme"))]));
     let c = s.team.of_the_group(&g, came("gl:127.0.0.1:1", "ann", None)).unwrap();
@@ -267,7 +268,12 @@ impl superci_core::io::Http for AsOneComesIn<'_> {
     async fn send(&self, r: superci_core::io::Request) -> Result<superci_core::io::Response> {
         let body = String::from_utf8_lossy(&r.body).into_owned();
         if r.url.ends_with("/oauth/token") {
-            let of = body.split("refresh_token=").nth(1).unwrap().split('&').next().unwrap();
+            // (A code nobody was given.)
+            let Some(of) = body.split("refresh_token=").nth(1).map(|t| t.split('&').next().unwrap()) else {
+                let mut no = superci_core::io::Response::json(&json!({ "error": "invalid_grant" }));
+                no.status = 400;
+                return Ok(no)
+            };
             if of == "away" { return Err("GitLab is away".into()) }
             return Ok(superci_core::io::Response::json(&json!({ "access_token": of, "refresh_token": of })))
         }
@@ -289,16 +295,60 @@ fn whoever_comes_in_during_the_hourly_round_is_asked_about_before_one_alone_is_o
     let round = |of: fn(&str) -> Value| {
         let s = server(json!({ "gitlab": gitlab() }), Some(people(&[person("gh:9", Some("admin"), None), person("gl:127.0.0.1:1", Some("admin"), FROM)])), |_, _| None);
         lock(&s.team.state).renewals.insert("gl:127.0.0.1:1".into(), serde_json::from_value(json!({ "token": "1", "asked_ms": 1 })).unwrap());
-        let g: GitLab = serde_json::from_value(gitlab()).unwrap();
+        let g = Group::GitLab(serde_json::from_value(gitlab()).unwrap());
         let http = AsOneComesIn { team: &s.team, comes: RefCell::new(Some(self::of(person("gl:127.0.0.1:2", Some("viewer"), FROM)))), of };
         let one = vec![self::of(person("gl:127.0.0.1:1", Some("admin"), FROM))];
-        s.team.who_left_gitlab(&http, &g, one, now_ms()).unwrap();
+        s.team.who_left_the_group(&http, &g, one, now_ms()).unwrap();
         let out: Vec<String> = s.changes().into_iter().filter(|c| c.starts_with("DELETE ")).collect();
         let renamed = lock(&s.team.state).nobody_ms.is_some();
         (out, renamed)
     };
     assert_eq!(round(|_| json!(["acme-inc"])), (vec![], true));
     assert_eq!(round(|who| if who == "2" { json!(["acme"]) } else { json!([]) }), (vec!["DELETE /people/gl:127.0.0.1:1".to_string()], false));
+}
+
+/// GitHub, of an organization whose lists end before Ben, who is asked about apart; `then`: what it answers of the
+/// organization's name after that.
+struct AsItIsRenamed { then: (u16, &'static str), asked: RefCell<Vec<String>> }
+#[async_trait::async_trait(?Send)]
+impl superci_core::io::Http for AsItIsRenamed {
+    async fn send(&self, r: superci_core::io::Request) -> Result<superci_core::io::Response> {
+        let path = r.url.trim_start_matches("https://api.github.com").split('?').next().unwrap().to_string();
+        let asked_before = self.asked.borrow().contains(&path);
+        self.asked.borrow_mut().push(path.clone());
+        let (status, v) = match path.as_str() {
+            "/app/installations" => { let (status, called) = if asked_before { self.then } else { (200, "acme") }; (status, json!([{ "id": 5, "account": { "login": called, "id": 9 } }])) }
+            "/app/installations/5/access_tokens" => (201, json!({ "token": "t" })),
+            "/orgs/acme/members" => (200, if r.url.contains("role=admin") { json!([{ "id": 11 }]) } else { json!([]) }),
+            "/user/12" => (200, json!({ "id": 12, "login": "ben" })),
+            _ => (404, json!({ "message": "Not Found" })),
+        };
+        let mut said = superci_core::io::Response::json(&v);
+        said.status = status;
+        Ok(said)
+    }
+}
+
+/// An organization's name is another's, or nobody's, from the moment it has a new one: whoever is asked about by it then is
+/// in nothing that is called so, and has not left.
+#[test]
+fn nobody_is_out_of_an_organization_that_was_renamed_as_they_were_asked_about() {
+    const FROM: Option<&str> = Some("github:acme");
+    let round = |then: (u16, &'static str)| {
+        let all = [person("gh:11", Some("admin"), FROM), person("gh:12", Some("viewer"), FROM)];
+        let mut g = github();
+        g["pem"] = superci_testkit::GitHub::app()["pem"].clone();
+        let s = server(json!({ "github": g }), Some(people(&all)), |_, _| None);
+        let http = AsItIsRenamed { then, asked: RefCell::default() };
+        let github = lock(&s.team.setup).github.clone().unwrap();
+        let said = s.team.who_left_github(&http, &github, &all.map(self::of));
+        assert!(http.asked.borrow().contains(&"/orgs/acme/memberships/ben".to_string()));
+        (said.err(), s.changes().into_iter().filter(|c| c.starts_with("DELETE ")).collect::<Vec<_>>())
+    };
+    assert_eq!(round((200, "acme")), (None, vec!["DELETE /people/gh:12".to_string()]));
+    assert_eq!(round((200, "acme-inc")), (None, vec![]));
+    let (said, out) = round((502, ""));
+    assert!(out.is_empty() && said.as_ref().is_some_and(|e| e.starts_with("GitHub does not say who is in acme: ")), "{said:?}");
 }
 
 /// Of the only one there is nothing can be asked: nothing is made of that. And where one of two is not in it and GitLab
@@ -308,15 +358,38 @@ fn what_gitlab_does_not_say_of_everybody_puts_nobody_out() {
     const FROM: Option<&str> = Some("gitlab:127.0.0.1/acme");
     let two = || ["1", "2"].map(|n| person(&format!("gl:127.0.0.1:{n}"), Some("viewer"), FROM));
     let s = server(json!({ "gitlab": gitlab() }), Some(people(&two())), |_, _| None);
-    let g: GitLab = serde_json::from_value(gitlab()).unwrap();
+    let g = Group::GitLab(serde_json::from_value(gitlab()).unwrap());
     let http = AsOneComesIn { team: &s.team, comes: RefCell::new(None), of: |_| json!([]) };
     let [first, second] = two().map(self::of);
-    s.team.who_left_gitlab(&http, &g, vec![first.clone()], now_ms()).unwrap();
+    s.team.who_left_the_group(&http, &g, vec![first.clone()], now_ms()).unwrap();
     for (of, token) in [(&first, "away"), (&second, "2")] { lock(&s.team.state).renewals.insert(of.id.clone(), serde_json::from_value(json!({ "token": token, "asked_ms": 1 })).unwrap()); }
     // (The last is asked about first.)
-    let said = s.team.who_left_gitlab(&http, &g, vec![first, second], now_ms()).unwrap_err();
+    let said = s.team.who_left_the_group(&http, &g, vec![first, second], now_ms()).unwrap_err();
     assert_eq!(said, "GitLab does not say who is still in acme: GitLab does not answer just now.");
     assert!(lock(&s.team.state).nobody_ms.is_none() && !s.changes().iter().any(|c| c.starts_with("DELETE ")));
+}
+
+/// GitLab says nothing of Cyd, and answers of everybody else: those are asked about all the same. Whoever left is out, and
+/// someone new comes in by whoever is there.
+#[test]
+fn one_of_whom_gitlab_says_nothing_keeps_nobody_else_from_being_asked_about() {
+    const FROM: Option<&str> = Some("gitlab:127.0.0.1/acme");
+    let three = || ["1", "2", "3"].map(|n| person(&format!("gl:127.0.0.1:{n}"), Some("viewer"), FROM));
+    let g = Group::GitLab(serde_json::from_value(gitlab()).unwrap());
+    let with = |of: fn(&str) -> Value, does: &dyn Fn(&Team, &AsOneComesIn) -> String| {
+        let s = server(json!({ "gitlab": gitlab() }), Some(people(&three())), |_, _| None);
+        // (Who was asked about last is asked about first as somebody signs in.)
+        for (n, token) in [(1, "1"), (2, "2"), (3, "away")] { lock(&s.team.state).renewals.insert(format!("gl:127.0.0.1:{n}"), serde_json::from_value(json!({ "token": token, "asked_ms": n })).unwrap()); }
+        let said = does(&s.team, &AsOneComesIn { team: &s.team, comes: RefCell::new(None), of });
+        (said, s.changes().into_iter().filter(|c| c.starts_with("DELETE ")).collect::<Vec<_>>())
+    };
+    const NOT: &str = "GitLab does not say who is still in acme: GitLab does not answer just now.";
+    let round = |t: &Team, http: &AsOneComesIn| t.who_left_the_group(http, &g, three().map(self::of).to_vec(), now_ms()).unwrap_err();
+    assert_eq!(with(|who| if who == "1" { json!([]) } else { json!(["acme"]) }, &round), (NOT.into(), vec!["DELETE /people/gl:127.0.0.1:1".to_string()]));
+    let any = |t: &Team, http: &AsOneComesIn| { let mut all = three().map(self::of).to_vec(); all.reverse(); format!("{:?}", t.any_in(http, &g, &all)) };
+    assert_eq!(with(|who| if who == "1" { json!(["acme"]) } else { json!([]) }, &any).0, "Ok(Some(true))");
+    // (Not said of each, and of nobody that they are in it: nothing is made of that.)
+    assert_eq!(with(|_| json!([]), &any).0, format!("Err({NOT:?})"));
 }
 
 /// The group was given its new name while the hourly round, or somebody signing in, waited for their turn to ask GitLab:
@@ -325,10 +398,10 @@ fn what_gitlab_does_not_say_of_everybody_puts_nobody_out() {
 fn what_was_begun_by_a_groups_old_name_is_let_go_once_it_has_another() {
     let group = |called: &str| { let mut g = gitlab(); g["group"] = called.into(); g };
     let s = server(json!({ "gitlab": group("acme-inc") }), None, says_them(&[("gl:127.0.0.1:1", Some("operator"), Some("gitlab:127.0.0.1/acme-inc")), ("gl:127.0.0.1:2", Some("viewer"), Some("gitlab:127.0.0.1/acme-inc"))]));
-    let was: GitLab = serde_json::from_value(group("acme")).unwrap();
+    let was = Group::GitLab(serde_json::from_value(group("acme")).unwrap());
     assert_eq!(s.team.of_the_group(&was, came("gl:127.0.0.1:1", "ann", None)).unwrap_err(), "How people sign in with GitLab was changed just now. Try again");
     let known = lock(&s.team.state).people.clone().unwrap().people;
-    assert!(known.len() == 2 && s.team.who_left_gitlab(&Blocking::new(), &was, known, now_ms()).is_ok());
+    assert!(known.len() == 2 && s.team.who_left_the_group(&Blocking::new(), &was, known, now_ms()).is_ok());
     let state = lock(&s.team.state);
     assert!(state.nobody_ms.is_none() && state.unproven.is_empty() && s.changes().is_empty());
 }
@@ -398,7 +471,7 @@ fn somebody_is_looked_up_where_they_would_sign_in() {
     let mut own = github();
     (own["owner_is_org"], own["host"]) = (false.into(), "127.0.0.1".into());
     let s = server(json!({ "github": own, "gitlab": gitlab() }), None, |_, _| None);
-    for (with, says) in [("github", "GitHub did not answer: "), ("gitlab", "GitLab did not answer: "), ("tailscale", "People do not sign in with Tailscale here yet.")] { assert!(s.team.person(with, "ann").is_err_and(|e| e.starts_with(says)), "{with}") }
+    for (with, says) in [("github", "GitHub did not answer: "), ("gitlab", "GitLab did not answer: "), ("gitea", "People do not sign in with Gitea here yet."), ("tailscale", "People do not sign in with Tailscale here yet.")] { assert!(s.team.person(with, "ann").is_err_and(|e| e.starts_with(says)), "{with}") }
     // (With an organization's App, GitHub is asked as that: this one has no key to ask with.)
     let s = server(json!({ "github": github() }), None, |_, _| None);
     assert!(s.team.person("github", "ann").is_err() && s.team.person("gitlab", "ann").is_err());
@@ -579,4 +652,21 @@ fn pages_are_let_go_half_an_hour_after_somebody_was_last_here() {
     was_here("gh:1", 31 * MINUTE);
     t.board("gh:2");
     assert_eq!(there(), ["gh:2"]);
+}
+
+/// Gitea is not added before the control plane can have its people: it would turn each of them away. What is not known, or not
+/// answered, adds nothing either.
+#[test]
+fn gitea_waits_for_a_control_plane_that_knows_it() {
+    let at = superci_testkit::front("http://127.0.0.1:1", |_, _, _, _| (400, json!({ "error": "unauthorized_client", "error_description": "client is not authorized" }).to_string().into_bytes()));
+    let gitea = || Group::Gitea(Gitea { url: at.clone(), group: "acme".into(), client_id: "a".into(), client_secret: "b".into() });
+    for (status, v, says) in [(200, json!({ "people": [] }), "The control plane is from before people signed in with Gitea. Update it first, on its page, then add Gitea here"),
+        (200, json!({ "people": [], "where": ["gh", "gl", "ts"] }), "The control plane is from before people signed in with Gitea. Update it first, on its page, then add Gitea here"), (500, json!({ "error": "The store did not answer." }), "The store did not answer")] {
+        let s = server(json!({ "github": github() }), None, move |_, target| (target == "/people").then(|| (status, v.clone())));
+        assert_eq!(s.team.adds_a_group(gitea(), None).unwrap_err(), says);
+        assert!(s.changes().is_empty() && lock(&s.team.setup).gitea.is_none());
+    }
+    let s = server(json!({ "github": github() }), None, |_, target| (target == "/people").then(|| (200, json!({ "people": [], "where": ["gh", "gt"] }))));
+    assert_eq!(s.team.adds_a_group(gitea(), None), Ok(()));
+    assert!(s.changes() == ["POST /people/access"] && lock(&s.team.setup).gitea.is_some());
 }

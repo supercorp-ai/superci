@@ -19,7 +19,8 @@ use superci_core::{keeps, people};
 
 use crate::copies::{self, MOVE_TOKEN};
 use crate::records::{lock, Records};
-use crate::{Now, Result, Said};
+use crate::updates::{Asked, Started, Updater};
+use crate::{version, Now, Result, Said};
 
 const MINUTE: u64 = 60_000;
 /// When the next sweep is, where nothing asks for one sooner.
@@ -41,7 +42,7 @@ pub const ENDS_WITHIN: Duration = Duration::from_secs(8);
 /// The name of whoever runs the server's own key, which has no end (`SUPERCI_ADMIN_KEY_FILE`).
 const ADMIN_KEY: &str = "ADMIN_KEY";
 
-fn now_ms() -> u64 { Now.now_ms() }
+pub fn now_ms() -> u64 { Now.now_ms() }
 
 /// The client: one that follows redirects, and one that gives them back as they are (see `Request::no_follow`).
 struct Asks(ureq::Agent, ureq::Agent);
@@ -102,6 +103,9 @@ pub struct Here {
     /// How many requests, sweeps and things left for later are under way.
     at_work: AtomicUsize,
     ends: AtomicBool,
+    /// Whether it is on trial still (see `updates`): it answers nobody, and looks after nothing.
+    tried: AtomicBool,
+    updater: Arc<Updater>,
     /// When the last sweep ended, and what is wrong since.
     swept_ms: AtomicU64,
     wrong: Mutex<Option<String>>,
@@ -148,8 +152,9 @@ impl Here {
         // (What the sweep goes by until the first request says it.)
         let was_at = block_on(io::put_json(&records, "plane_url", &said.at)).and_then(|()| records.about("at"))?.filter(|was| *was != said.at);
         if was_at.is_none() { records.note("at", &said.at)? }
-        let here = Arc::new(Here { plane_id, said: said.clone(), records: Arc::new(records), http: Asks::new(), caches: Mutex::default(), next: Mutex::new(0), wakes: Condvar::new(), at_work: AtomicUsize::new(0), ends: AtomicBool::new(false),
+        let here = Arc::new(Here { plane_id, said: said.clone(), records: Arc::new(records), http: Asks::new(), caches: Mutex::default(), next: Mutex::new(0), wakes: Condvar::new(), at_work: AtomicUsize::new(0), ends: AtomicBool::new(false), tried: AtomicBool::new(said.started == Some(Started::Trial)), updater: Updater::of(said),
             swept_ms: AtomicU64::new(now_ms()), wrong: Mutex::default(), was_at: Mutex::new(was_at), heard: AtomicBool::new(false), unreached: Mutex::default() });
+        here.updater.is_of(&here);
         // (Its signing key is made by one request, before any two could each make one.)
         std::thread::scope(|s| { let _ = std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, || here.answers(Request::new("GET", "/.well-known/jwks.json"))); });
         let sweeps = here.clone();
@@ -167,11 +172,22 @@ impl Here {
         c.own_cloud = "server".into();
         c.public_url = Some(self.said.at.clone());
         c.keeps = Some(self.records.clone());
+        c.version = version().into();
+        c.updates = Some(Arc::new(Asked(self.updater.clone())));
         Ok(c)
     }
 
     /// Its address.
     pub fn at(&self) -> &str { &self.said.at }
+
+    pub fn is_tried(&self) -> bool { self.tried.load(SeqCst) }
+    /// It works, and is the one that runs here from now on.
+    pub fn goes_live(&self) {
+        let mut next = lock(&self.next);
+        self.tried.store(false, SeqCst);
+        *next = 0;
+        self.wakes.notify_all();
+    }
 
     /// Whether nobody looks after it yet: no computer's key that is good, and no people.
     pub fn is_nobodys(&self) -> Result<bool> {
@@ -238,7 +254,7 @@ impl Here {
                 let mut next = lock(&self.next);
                 loop {
                     if self.ends.load(SeqCst) { return }
-                    let left = next.saturating_sub(now_ms());
+                    let left = if self.is_tried() { MINUTE } else { next.saturating_sub(now_ms()) };
                     if left == 0 { break }
                     // (A clock set back is no reason to wait longer than a minute.)
                     next = self.wakes.wait_timeout(next, Duration::from_millis(left.min(MINUTE))).unwrap_or_else(std::sync::PoisonError::into_inner).0;
@@ -296,7 +312,7 @@ impl Here {
     /// Looks whether its public address leads here, until something came from outside. (From some networks a server cannot
     /// reach its own address, and others can: it is said in the log as what it is, a look from here.)
     pub fn looks_for_itself(&self) {
-        if self.heard.load(SeqCst) { return }
+        if self.is_tried() || self.heard.load(SeqCst) { return }
         let asked = format!("{}/health", self.said.at);
         let found = Asks::asks(&self.http.1, &asked, &Request::new("GET", &asked));
         let here = found.as_ref().is_ok_and(|r| serde_json::from_slice::<Value>(&r.body).is_ok_and(|v| v["plane"] == self.plane_id.as_str()));
@@ -345,6 +361,8 @@ pub mod tests {
     fn records(f: &Folder) -> Records { Records::make(&f.0, Seal::of(&"k".repeat(32)).unwrap()).unwrap() }
     fn started(f: &Folder, url: &str) -> Result<Arc<Here>> { Here::start(&said(f, url), records(f)) }
     pub fn begun(f: &Folder, url: &str) -> Arc<Here> { started(f, url).unwrap() }
+    /// One on trial still.
+    pub fn tried(f: &Folder, url: &str) -> Arc<Here> { Here::start(&Said { started: Some(Started::Trial), ..said(f, url) }, records(f)).unwrap() }
     fn until(holds: impl Fn() -> bool) -> bool { let end = Instant::now() + Duration::from_secs(20); loop { if holds() { return true } if Instant::now() > end { return false } std::thread::sleep(Duration::from_millis(20)) } }
     /// Somebody at an address here, who answers each request with the next of these, word for word; and what was asked.
     fn talks(answers: Vec<Vec<u8>>) -> (String, std::sync::mpsc::Receiver<String>) {

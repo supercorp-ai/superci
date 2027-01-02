@@ -1,6 +1,6 @@
 name: Gitea
 
-# Gitea's jobs at a real Gitea, in Docker: the oldest version SuperCI takes and the newest it is tried with. Run where its
+# Gitea's jobs at a real Gitea, and people signing in with one, in Docker: the oldest version SuperCI takes and the newest it is tried with. Run where its
 # code changes, and by hand.
 on:
   workflow_dispatch:
@@ -10,7 +10,10 @@ on:
       - crates/testkit/src/gitea.rs
       - crates/testkit/src/github.rs
       - crates/testkit/src/lib.rs
+      - crates/testkit/src/people.rs
       - crates/testkit/tests/real_gitea.rs
+      - crates/cli/src/team/ways.rs
+      - crates/cli/tests/real_gitea.rs
       - .github/workflows/gitea.yml
 
 permissions:
@@ -48,3 +51,39 @@ jobs:
         env:
           SUPERCI_REAL_GITEA: ${{ matrix.version }}
         run: cargo test --locked -p superci-testkit --test real_gitea -- --ignored --nocapture
+
+  people:
+    name: Signing in, Gitea ${{ matrix.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["1.26.2", "29.0.0"]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: gitea-people
+      # (Signing in uses none of the programs SuperCI carries for providers, and without them it does not compile: empty
+      # ones stand in. The tests that need them have them built, in Test and Coverage.)
+      - name: Stand in for the carried programs
+        run: |
+          cd crates
+          mkdir -p programs-layers/embedded programs-cache/embedded programs-planes/embedded
+          touch programs-layers/embedded/{layers-x86_64,layers-aarch64,plane-modal} \
+            programs-cache/embedded/{cache-x86_64,cache-aarch64,cache-windows.exe,job-x86_64,job-aarch64,job-windows.exe} \
+            programs-planes/embedded/{plane-cloudflare.js,plane-cloudflare.wasm,runners-cloudflare.js,runners-cloudflare.wasm,plane-aws.zip}
+      - name: People sign in with it
+        env:
+          SUPERCI_REAL_GITEA: ${{ matrix.version }}
+          SUPERCI_STALE_OK: "1"
+        # (The control plane's own program too, which a server of somebody's runs.)
+        run: |
+          cargo build --locked -p superci-plane-server
+          cargo test --locked -p superci --test real_gitea -- --ignored --nocapture

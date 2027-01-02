@@ -8,21 +8,24 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use superci_testkit::{free_port, front_refusing, github::GitHub, json_error, sandboxes, serve, serve_as, Aws, Served, PLANE};
+use superci_testkit::{free_port, front_refusing, people::{APPLICATION, AT_GITEA}, github::GitHub, json_error, sandboxes, serve, serve_as, Aws, Served, PLANE};
 
 const DAY: u64 = 86_400;
 fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() }
 
 /// A server with a control plane on it: its address, its folder, and the program while it runs.
-struct Server { at: String, listens: u16, dir: PathBuf, outside: String, runs: Option<Child> }
+struct Server { at: String, listens: u16, dir: PathBuf, outside: String, runs: Option<Child>,
+    /// Its program where it is not the one built beside this, and what it is started with besides.
+    program: Option<PathBuf>, with: Vec<(&'static str, String)> }
 impl Server {
-    fn new(served: &Served) -> Server { let port = free_port(); Server { at: format!("http://127.0.0.1:{port}"), listens: port, dir: common::temp("server"), outside: served.aws.url.clone(), runs: None } }
+    fn new(served: &Served) -> Server { let port = free_port(); Server { at: format!("http://127.0.0.1:{port}"), listens: port, dir: common::temp("server"), outside: served.aws.url.clone(), runs: None, program: None, with: vec![] } }
     fn started(served: &Served) -> Server { let mut s = Server::new(served); s.starts(); s }
     fn program(&self, said: &[&str]) -> Command {
         // (Another package's program: beside this one's, where the whole workspace is built.)
         let program = Path::new(env!("CARGO_BIN_EXE_superci")).with_file_name("superci-control-plane");
         assert!(program.exists(), "{} is not built: cargo build -p superci-plane-server", program.display());
-        let mut c = Command::new(program);
+        let mut c = Command::new(self.program.as_ref().unwrap_or(&program));
+        c.env_remove("SUPERCI_UPDATES").envs(self.with.iter().cloned());
         c.args(said).env("SUPERCI_ADDRESS", &self.at).env("SUPERCI_DATA", &self.dir).env("SUPERCI_LISTEN", format!("127.0.0.1:{}", self.listens)).env("SUPERCI_STAND_IN", &self.outside).env_remove("SUPERCI_ADMIN_KEY_FILE").env_remove("SUPERCI_ENCRYPTION_KEY_FILE");
         c
     }
@@ -33,12 +36,17 @@ impl Server {
         std::thread::spawn(move || lines.for_each(drop));
         self.runs = Some(child);
     }
-    /// One with something in front of it that lets no setting through while `refuses` says so.
-    fn behind(served: &Served, refuses: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> Server {
-        let (mut s, refuses) = (Server::new(served), refuses.clone());
-        s.at = front_refusing(&s.at, move |method, path| (method == "POST" && path == "/config" && refuses.load(std::sync::atomic::Ordering::SeqCst)).then(|| (503, b"{}".to_vec())));
+    /// One with something in front of it that answers by itself what `refuses` says it does.
+    fn fronted(served: &Served, refuses: impl Fn(&str, &str) -> Option<(u16, Vec<u8>)> + Send + Sync + 'static) -> Server {
+        let mut s = Server::new(served);
+        s.at = front_refusing(&s.at, refuses);
         s.starts();
         s
+    }
+    /// One that lets no setting through while `refuses` says so.
+    fn behind(served: &Served, refuses: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> Server {
+        let refuses = refuses.clone();
+        Server::fronted(served, move |method, path| (method == "POST" && path == "/config" && refuses.load(std::sync::atomic::Ordering::SeqCst)).then(|| (503, b"{}".to_vec())))
     }
     fn stops(&mut self) { if let Some(mut c) = self.runs.take() { let _ = c.kill(); let _ = c.wait(); } }
     fn says(&self, said: &str) -> String { let o = self.program(&[said]).output().unwrap(); assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr)); String::from_utf8(o.stdout).unwrap() }
@@ -316,8 +324,9 @@ fn a_servers_pages_say_how_it_is_connected_moved_and_updated() {
     assert!(body.contains(r#"<input name="token" form="move" required"#) && words(&body).contains("Move to your own server") && words(&body).contains("superci-control-plane leave"), "{}", words(&body));
     let (status, _, said) = post(&link, "/plane/move", &[("plane", &next.id())]);
     assert!(status == 409 && words(&said).contains("Its server lets it go"), "{status}");
-    // (Beside them too, one that is older, and not in use: that is said, and nothing here to update it with.)
+    // (Beside them too, one that is older, and not in use, and updated on its server alone: that is said, and nothing here to update it with.)
     let mut third = Server::new(&served);
+    third.with = vec![("SUPERCI_UPDATES", "image".into())];
     of_version(&mut third, &format!("0.1{}.0", "0".repeat(env!("CARGO_PKG_VERSION").len() - 5)));
     third.starts();
     assert_eq!(post(&link, "/plane/server", &[("at", &third.at), ("code", &third.code())]).0, 303);
@@ -366,13 +375,14 @@ fn stopping_one_of_two_cis_on_servers_leaves_the_other() {
     assert_eq!((two.asks(&mine, "GET", "/config", json!({})).0, one.asks(&mine, "GET", "/config", json!({})).0, one.health()["github"].clone()), (401, 200, json!(true)));
 }
 
-/// An older one is updated where it runs: nothing here pretends to do it.
+/// An older one that does not bring itself to another version is updated where it runs: nothing here pretends to do it.
 #[test]
 fn an_older_server_says_how_it_is_updated() {
     let served = serve(|_| {});
     let (mut server, home) = (Server::new(&served), computer(&served));
     let older = format!("0.1{}.0", "0".repeat(env!("CARGO_PKG_VERSION").len() - 5));
     of_version(&mut server, &older);
+    server.with = vec![("SUPERCI_UPDATES", "image".into())];
     server.starts();
     did(&home, &["join", &server.at, &format!("--code={}", server.code()), "--workspace=default", "--no-browser"]);
     let words_said = refused(&home, &["planes", "update", "--confirm"]);
@@ -385,6 +395,74 @@ fn an_older_server_says_how_it_is_updated() {
     }
     let it = words(&get(&link, "/?p=update&fragment=1").2);
     assert!(it.contains(&format!("It runs {older}")) && it.contains("docker compose pull && docker compose up -d"), "{it}");
+}
+
+/// An older one that brings itself to another version does so from here: from a terminal, and by the button; where the new
+/// one does not work, that is said, and it goes on as it was.
+#[test]
+fn an_older_server_is_updated_from_here() {
+    // (A release has a program for a server on Linux alone.)
+    if cfg!(not(target_os = "linux")) { return }
+    let served = serve(|_| {});
+    let (mut server, home, out) = (Server::new(&served), computer(&served), superci_testkit::Releases::new());
+    let (built, own) = (Path::new(env!("CARGO_BIN_EXE_superci")).with_file_name("superci-control-plane"), common::temp("early"));
+    let (program, now) = (own.join("superci-control-plane"), env!("CARGO_PKG_VERSION"));
+    std::fs::write(&program, superci_testkit::Releases::of_version(&built, "0.35.9")).unwrap();
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    (server.program, server.with) = (Some(program), out.envs().into());
+    server.starts();
+    did(&home, &["join", &server.at, &format!("--code={}", server.code()), "--workspace=default", "--no-browser"]);
+    let version = |s: &Server| s.health()["version"].as_str().unwrap_or_default().to_string();
+    // One that is not out yet.
+    let no = refused(&home, &["planes", "update", "--confirm"]);
+    assert!(no.contains("could not be downloaded") && no.contains("It goes on with the version it had") && version(&server) == "0.35.9", "{no}");
+    let (_open, link) = dashboard(&home);
+    let page = || get(&link, "/?p=update&fragment=1").2;
+    let it = page();
+    assert!(it.contains(r#"action="/plane/update""#) && words(&it).contains(&format!("{now} did not work")) && words(&it).contains("Try again") && words(&it).contains("docker compose pull"), "{}", words(&it));
+    assert!(get(&link, "/?p=planes&fragment=1").2.contains(r#"action="/plane/update""#));
+    // One that does not start. Waited for no longer than ten minutes (here: as many looks at it), its server goes on with
+    // that by itself, and says what became of it.
+    let comes = |what: &str| { for _ in 0..600 { let it = page(); if words(&it).contains(what) { return it } std::thread::sleep(std::time::Duration::from_millis(100)) } panic!("{what}: {}", words(&page())) };
+    out.has(now, &superci_testkit::Releases::that_does(now, "echo 'It cannot read what is kept.' >&2; exit 3"));
+    {
+        let _held = out.held();
+        let o = command(&home).args(["planes", "update", "--confirm"]).env("SUPERCI_PAUSE_MS", "1").output().unwrap();
+        let said = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(!o.status.success() && said.contains(&format!("The control plane at {} did not come back as {now} in ten minutes. Its log says why: docker compose logs control-plane", server.at)), "{said}");
+    }
+    assert!(words(&comes("It cannot read what is kept")).contains(&format!("{now} did not work")));
+    // Said too where it was asked for here.
+    let id = server.id();
+    assert_eq!(post(&link, "/plane/update", &[("plane", &id), ("next", "?p=update")]).0, 303);
+    let it = words(&comes("The update stopped"));
+    assert!(it.contains("It cannot read what is kept") && it.contains("It runs 0.35.9") && version(&server) == "0.35.9", "{it}");
+    // And one that does.
+    {
+        out.has(now, &superci_testkit::Releases::of_version(&built, now));
+        let _held = out.held();
+        assert_eq!(post(&link, "/plane/update", &[("plane", &id), ("next", "?p=update")]).0, 303);
+        assert!(words(&comes("Updating to")).contains("No job is lost"));
+    }
+    comes("Up to date");
+    assert!(version(&server) == now && server.id() == id, "{}", version(&server));
+    // One beside it, not in use, from its row.
+    let mut beside = Server::new(&served);
+    (beside.program, beside.with) = (server.program.clone(), server.with.clone());
+    beside.starts();
+    assert_eq!(post(&link, "/plane/server", &[("at", &beside.at), ("code", &beside.code()), ("c", &id)]).0, 303);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let of_it = format!(r#"<input type="hidden" name="plane" value="{}"><input type="hidden" name="next"><button class="button secondary sm">Update to"#, beside.id());
+    while !get(&link, "/?p=planes&inspect=deployments&fragment=1").2.contains(&of_it) { assert!(std::time::Instant::now() < until, "no button to update the one beside it"); std::thread::sleep(std::time::Duration::from_millis(200)) }
+    assert_eq!((version(&beside).as_str(), post(&link, "/plane/update", &[("plane", &beside.id())]).0), ("0.35.9", 303));
+    // (Meanwhile the page of the one in use is about that one.)
+    assert!(words(&page()).contains("Up to date"), "{}", words(&page()));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    // (Away for a moment as it starts again: asked only whether it is there.)
+    let is = || std::process::Command::new("curl").args(["-q", "-s", "-m", "5", &format!("{}/health", beside.at)]).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&format!(r#""version":"{now}""#)));
+    while !is() { assert!(std::time::Instant::now() < until, "the one beside it is not {now}"); std::thread::sleep(std::time::Duration::from_millis(200)) }
+    assert_eq!(kept(&home, "default")["plane"]["Server"]["url"], server.at);
+    let _ = std::fs::remove_dir_all(own);
 }
 
 /// A team's dashboard is another program, which may be anywhere: put up with nothing, its Admin lets it in at the server,
@@ -674,3 +752,6 @@ fn a_ci_moves_from_a_server_to_where_it_is_hosted_and_back() {
     assert_eq!(moves(false, "", Some(&|_| {})), "moved");
     assert_eq!((health(&server.at)["moved_to"].is_null(), health(&server.at)["github"].clone(), health(&theirs.url)["moved_to"].clone()), (true, json!(true), json!(server.at)));
 }
+
+#[path = "server/signs_in.rs"]
+mod signs_in;

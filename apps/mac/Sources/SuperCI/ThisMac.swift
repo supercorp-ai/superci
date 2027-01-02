@@ -207,7 +207,7 @@ struct ThisMacPage: View {
                     ForEach(Array(running.enumerated()), id: \.offset) { i, j in
                         if i > 0 { Divider() }
                         jobRow(icon: AnyView(Spinner()), title: j.title?.isEmpty == false ? j.title! : j.name, sub: j.making ?? j.repo ?? j.runner ?? "",
-                               spec: "\(j.os == "macos" ? "macOS" : "Linux") · \(j.cpu) CPU · \(j.memory_mb / 1024) GB", time: j.started_ms.map { since($0, now: t.date) } ?? "") { if let of = LogOf.running(j) { w.show(of) } else { w.page = .recent } }
+                               spec: "\(j.os == "macos" ? "macOS" : "Linux") · \(j.cpu) core\(j.cpu == 1 ? "" : "s") · \(j.memory_mb / 1024) GB", time: j.started_ms.map { since($0, now: t.date) } ?? "") { if let of = LogOf.running(j) { w.show(of) } else { w.page = .recent } }
                     }
                 }
             }

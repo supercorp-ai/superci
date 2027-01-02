@@ -11,13 +11,14 @@ use std::time::{Duration, Instant};
 
 use common::{Answered, Team, Visitor};
 use serde_json::Value;
-use superci_testkit::people::APPLICATION;
+use superci_testkit::people::{APPLICATION, AT_GITEA};
 use superci_testkit::{serve, sweep_with_outages, Fault, Outcome, Served};
 
 const AT: &str = "https://ci.acme.dev";
 /// The control plane read anew for each page, and what is waited for not waited for long.
 const FRESH: [(&str, &str); 2] = [("SUPERCI_VIEWS_S", "0"), ("SUPERCI_PAUSE_MS", "20")];
 const GITLAB: [(&str, &str); 4] = [("host", "gitlab.com"), ("group", "acme"), ("client_id", APPLICATION.0), ("client_secret", APPLICATION.1)];
+const GITEA: [(&str, &str); 4] = [("url", "https://gitea.com"), ("group", "acme"), ("client_id", AT_GITEA.0), ("client_secret", AT_GITEA.1)];
 
 /// A CI, the computer its team's server runs on, and that server. Ann owns its GitHub organization and Ben is in it; Eve
 /// owns its GitLab group.
@@ -29,6 +30,7 @@ fn acme(envs: &[(&str, &str)]) -> Acme {
     served.github.somebody(11, "ann", "Ann Smith", Some("admin"));
     served.github.somebody(12, "ben", "Ben Okafor", Some("member"));
     served.gitlab.somebody(21, "eve", "Eve Park", Some("owner"));
+    served.gitea.somebody(31, "ivy", "Ivy Cole", Some("owner"));
     let home = common::signed_in(&served);
     let t = common::team(&home, AT, &[&FRESH[..], envs].concat());
     Acme { served, home, t }
@@ -62,7 +64,7 @@ fn set_up(a: &mut Acme) -> Visitor {
 fn signs_in(served: &Served, v: &Visitor, with: &str, login: &str) -> Vec<Answered> {
     let to = v.get(&format!("/signin/{with}"));
     if to.status != 303 || !to.to().starts_with("https://") { return vec![to] }
-    let back = if with == "github" { served.github.signs_in(to.to(), login) } else { served.gitlab.signs_in(to.to(), login) };
+    let back = match with { "github" => served.github.signs_in(to.to(), login), "gitea" => served.gitea.signs_in(to.to(), login), _ => served.gitlab.signs_in(to.to(), login) };
     let ended = v.get(&back);
     vec![to, ended]
 }
@@ -151,7 +153,7 @@ sent! {
     a_key_is_ended: "a key ended", makes_key, "/people/key/end", |s| vec![("id", keys(s, "bot").first().cloned().unwrap_or_default())], |s| keys(s, "bot").is_empty();
 }
 
-/// Set up from its link, with GitHub or GitLab: with one thing failing nobody is its Admin who should not be, and the
+/// Set up from its link, with GitHub, GitLab or Gitea: with one thing failing nobody is its Admin who should not be, and the
 /// same link's browser sets it up after.
 #[test]
 fn it_is_set_up() {
@@ -190,6 +192,24 @@ fn it_is_set_up() {
             let mut steps = vec![eve.post("/setup/gitlab", &GITLAB)];
             steps.extend(signs_in(&out.served, &eve, "gitlab", "eve"));
             out.check(comes_to(|| is(&eve, "Eve Park", "Admin")), || format!("it is not set up, nothing failing: {:?}; {:?}", steps.iter().map(|r| (r.status, r.words())).collect::<Vec<_>>(), t.heard()));
+        }
+        let _ = std::fs::remove_dir_all(home);
+        out
+    });
+    sweep_with_outages("set up with Gitea", |fault| {
+        let mut a = acme(&[]);
+        let ivy = begins(&mut a);
+        a.served.arm(fault);
+        let mut steps = vec![ivy.post("/setup/gitea", &GITEA)];
+        steps.extend(signs_in(&a.served, &ivy, "gitea", "ivy"));
+        a.served.faults().stop();
+        let (home, t) = (a.home, a.t);
+        let out = Outcome::new(a.served);
+        holds(&out, &t, &steps);
+        if !is(&ivy, "Ivy Cole", "Admin") {
+            let mut steps = vec![ivy.post("/setup/gitea", &GITEA)];
+            steps.extend(signs_in(&out.served, &ivy, "gitea", "ivy"));
+            out.check(comes_to(|| is(&ivy, "Ivy Cole", "Admin")), || format!("it is not set up, nothing failing: {:?}; {:?}", steps.iter().map(|r| (r.status, r.words())).collect::<Vec<_>>(), t.heard()));
         }
         let _ = std::fs::remove_dir_all(home);
         out

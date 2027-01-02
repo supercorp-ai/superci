@@ -9,18 +9,19 @@ use superci_core::people::{Access, Person};
 /// How it was set up.
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Setup {
-    /// Where people opened it when somebody last signed in: what GitHub and GitLab were told to send them back to.
+    /// Where people opened it when somebody last signed in: what GitHub, GitLab and Gitea were told to send them back to.
     #[serde(default)] pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub key: Option<Own>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub github: Option<GitHub>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub gitlab: Option<GitLab>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub gitea: Option<Gitea>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub tailscale: bool,
 }
 
 impl Setup {
     /// What people sign in with, in the order they are offered it.
     pub fn ways(&self) -> Vec<&'static str> {
-        [("github", self.github.is_some()), ("gitlab", self.gitlab.is_some()), ("tailscale", self.tailscale)].into_iter().filter(|(_, on)| *on).map(|(w, _)| w).collect()
+        [("github", self.github.is_some()), ("gitlab", self.gitlab.is_some()), ("gitea", self.gitea.is_some()), ("tailscale", self.tailscale)].into_iter().filter(|(_, on)| *on).map(|(w, _)| w).collect()
     }
 }
 
@@ -62,7 +63,37 @@ impl GitHub {
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct GitLab { pub host: String, pub group: String, pub client_id: String, pub client_secret: String }
 
-impl GitLab { pub fn from(&self) -> String { format!("gitlab:{}/{}", self.host, self.group) } }
+/// The same on a Gitea of one's own, by its address, and the organization whose people come in by themselves.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+pub struct Gitea { pub url: String, pub group: String, pub client_id: String, pub client_secret: String }
+
+/// Where a group's people come in from by themselves: GitLab or Gitea. Both say a group by its name alone, and say who is in
+/// it only of whoever signed in, so that all that follows from that holds of both (`upkeep`).
+#[derive(Clone, PartialEq)]
+pub enum Group { GitLab(GitLab), Gitea(Gitea) }
+
+impl Group {
+    /// The one people sign in with here, by its word; and every one there is.
+    pub fn of(s: &Setup, with: &str) -> Option<Group> { match with { "gitlab" => s.gitlab.clone().map(Group::GitLab), "gitea" => s.gitea.clone().map(Group::Gitea), _ => None } }
+    pub fn all(s: &Setup) -> Vec<Group> { ["gitlab", "gitea"].iter().filter_map(|w| Group::of(s, w)).collect() }
+    pub fn put(self, s: &mut Setup) { match self { Group::GitLab(g) => s.gitlab = Some(g), Group::Gitea(g) => s.gitea = Some(g) } }
+
+    pub fn with(&self) -> &'static str { match self { Group::GitLab(_) => "gitlab", Group::Gitea(_) => "gitea" } }
+    pub fn called(&self) -> &'static str { crate::people::with_name(self.with()) }
+    pub fn group(&self) -> &str { match self { Group::GitLab(g) => &g.group, Group::Gitea(g) => &g.group } }
+    /// The same place, its group called this.
+    pub fn renamed(&self, group: &str) -> Group {
+        let group = group.to_string();
+        match self.clone() { Group::GitLab(g) => Group::GitLab(GitLab { group, ..g }), Group::Gitea(g) => Group::Gitea(Gitea { group, ..g }) }
+    }
+    /// Where it is, as people read it.
+    pub fn place(&self) -> &str { match self { Group::GitLab(g) => &g.host, Group::Gitea(g) => crate::people::place_of(&g.url) } }
+    /// Where its people come in from, as the control plane keeps it, and what that begins with for any group there.
+    pub fn from(&self) -> String { format!("{}{}/{}", self.begins(), self.place(), self.group()) }
+    pub fn begins(&self) -> &'static str { match self { Group::GitLab(_) => "gitlab:", Group::Gitea(_) => "gitea:" } }
+    /// Whether somebody signs in there, by who they are.
+    pub fn has(&self, id: &str) -> bool { id.starts_with(match self { Group::GitLab(_) => "gl:", Group::Gitea(_) => "gt:" }) }
+}
 
 /// What changes while it runs.
 #[derive(Serialize, Deserialize, Default)]
@@ -71,14 +102,16 @@ pub struct State {
     #[serde(default)] pub sessions: BTreeMap<String, Session>,
     /// The CI's people, as its control plane last said them: gone by while it does not answer.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub people: Option<Known>,
-    /// What GitLab is asked with whether somebody is still in the group, by who that is. (It takes each once.)
+    /// What GitLab or Gitea is asked with whether somebody is still in the group, by who that is. (GitLab takes each once.)
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")] pub renewals: BTreeMap<String, Renewal>,
-    /// Whom GitLab no longer says that of, and since when: they show it by signing in again.
+    /// Whom they no longer say that of, and since when: they show it by signing in again.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")] pub unproven: BTreeMap<String, u64>,
     /// Since when nobody who came in from GitLab's group is in it any more: until an Admin says what it is called, nobody new
     /// comes in from there (see `Team::of_the_group`).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub nobody_ms: Option<u64>,
-    /// When GitHub and GitLab last said who is still there, and since when they have not (none: they do).
+    /// The same of Gitea's organization.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub nobody_at_gitea_ms: Option<u64>,
+    /// When GitHub, GitLab and Gitea last said who is still there, and since when they have not (none: they do).
     #[serde(default)] pub looked_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub not_said_ms: Option<u64>,
     /// When they were last asked, and when this was last written.
@@ -121,6 +154,9 @@ pub fn browser_of(agent: &str) -> String {
 }
 
 impl State {
+    /// Since when nobody who came in from that group is in it any more (`nobody_ms`).
+    pub fn nobody(&mut self, of: &Group) -> &mut Option<u64> { match of { Group::GitLab(_) => &mut self.nobody_ms, Group::Gitea(_) => &mut self.nobody_at_gitea_ms } }
+
     /// Signs somebody in: what their browser is to hold.
     pub fn sign_in(&mut self, person: &str, name: &str, with: &str, on: &str, now: u64) -> String {
         let held = superci_core::crypto::random_token(32);
@@ -223,7 +259,9 @@ mod tests {
         let mut g = GitHub { host: None, owner: "acme".into(), owner_id: 9, owner_is_org: true, id: 1, slug: "acme-sign-in".into(), client_id: "c".into(), client_secret: "s".into(), pem: "p".into() };
         assert_eq!(g.from(), "github:acme");
         g.host = Some("ghe.acme.dev".into());
-        assert_eq!((g.from(), GitLab { host: "gitlab.com".into(), group: "acme/platform".into(), client_id: String::new(), client_secret: String::new() }.from()), ("github:ghe.acme.dev/acme".into(), "gitlab:gitlab.com/acme/platform".to_string()));
+        assert_eq!((g.from(), Group::GitLab(GitLab { host: "gitlab.com".into(), group: "acme/platform".into(), client_id: String::new(), client_secret: String::new() }).from()), ("github:ghe.acme.dev/acme".into(), "gitlab:gitlab.com/acme/platform".to_string()));
+        let gitea = |url: &str| Group::Gitea(Gitea { url: url.into(), group: "acme".into(), client_id: String::new(), client_secret: String::new() });
+        assert_eq!((gitea("https://git.acme.dev").from(), gitea("https://acme.dev/git").renamed("acme-inc").from()), ("gitea:git.acme.dev/acme".into(), "gitea:acme.dev/git/acme-inc".to_string()));
         let all = Setup { github: Some(g), tailscale: true, ..Setup::default() };
         assert_eq!(all.ways(), ["github", "tailscale"]);
         // (Kept, and read again.)

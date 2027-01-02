@@ -11,6 +11,12 @@ window.superciDesign = (root) => {
     const wide = [...root.querySelectorAll('*')].filter(e => seen(e) && e.getBoundingClientRect().right > W + 1 && ![...e.children].some(c => c.getBoundingClientRect().right > W + 1) && !e.closest('[style*="overflow"],pre,.code-lines,.uc'));
     out.push(`wider than the screen (${document.documentElement.scrollWidth} > ${W}): ` + wide.slice(0, 3).map(name).join('; '));
   }
+  // (Nor than the sidebar, which cuts off what it holds.)
+  for (const side of root.querySelectorAll('.side')) {
+    const edge = side.getBoundingClientRect().right + 1, over = e => e.getBoundingClientRect().right > edge;
+    const wide = [...side.querySelectorAll('*')].filter(e => seen(e) && over(e) && ![...e.children].some(over));
+    if (seen(side) && wide.length) out.push('wider than the sidebar: ' + wide.slice(0, 3).map(name).join('; '));
+  }
   // 2. Text cut off: an element that clips what it holds, holding more than it shows, with no ellipsis to say so. A number
   // is whole even so: "#18…" is another run's.
   for (const e of root.querySelectorAll('*')) {

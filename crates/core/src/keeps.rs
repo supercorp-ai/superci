@@ -28,7 +28,7 @@ pub trait Keeps: Send + Sync {
 }
 
 /// The settings there can be, by their whole name; and by how it begins, what is after that being letters, digits and `_`.
-const WHOLE: [&str; 11] = ["LABELS", "NAME", "GITHUB_APP", "GITLAB", "GITEA", "MACHINE", "AWS_CONNECT", "AWS_REGIONS", "AWS_NETWORKS", "CF_LOCATION", "CF_IMAGE"];
+const WHOLE: [&str; 14] = ["LABELS", "NAME", "GITHUB_APP", "GITLAB", "GITEA", "SIGN_IN_GITHUB", "SIGN_IN_GITLAB", "SIGN_IN_GITEA", "MACHINE", "AWS_CONNECT", "AWS_REGIONS", "AWS_NETWORKS", "CF_LOCATION", "CF_IMAGE"];
 const BEGIN: [&str; 7] = ["GITHUB_APP_", "GITLAB_", "GITEA_", "SANDBOX_KEY_", "SECRET_", DEVICE, "READ_KEY_"];
 const DEVICE: &str = "DEVICE_KEY_";
 
@@ -176,7 +176,9 @@ mod tests {
         let src = include_str!("plane.rs");
         let reads = src.split_once("pub fn read_settings(").unwrap().1.split_once("\n    }\n").unwrap().0;
         let said = |by: &str| reads.split(by).skip(1).filter_map(|r| r.split_once("\")").map(|(name, _)| name.to_string())).collect::<std::collections::BTreeSet<_>>();
-        let (whole, begin) = (said("get(\""), said("named(\""));
+        let (mut whole, begin) = (said("get(\""), said("named(\""));
+        // (Each application to sign in with is read by what it is with: see `signin::applications`.)
+        whole.extend(crate::signin::WITH.iter().map(|w| w.setting().to_string()));
         let elsewhere = ["AWS_RUNNERS", "LAUNCHERS", "MOVE_TOKEN", "ROUTING"];
         assert_eq!(whole.iter().map(String::as_str).filter(|n| !known(n)).collect::<Vec<_>>(), elsewhere);
         assert!(whole.len() == WHOLE.len() + elsewhere.len() && begin.len() == BEGIN.len() - 1, "{whole:?} {begin:?}");

@@ -12,12 +12,24 @@ mod files;
 mod here;
 mod records;
 mod seal;
+mod updates;
 
 use records::Records;
 use seal::Seal;
 
 pub type Result<T> = std::result::Result<T, String>;
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The version this program is. (In a debug build, for tests of one version after another: what is written at the end of
+/// its file, where that is.)
+pub fn version() -> &'static str {
+    #[cfg(debug_assertions)]
+    {
+        static SAID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        let said = || std::env::current_exe().and_then(std::fs::read).ok().and_then(|all| String::from_utf8_lossy(&all[all.len().saturating_sub(64)..]).rsplit_once("\nsuperci-is:").map(|(_, v)| v.trim().to_string()));
+        if let Some(v) = SAID.get_or_init(said) { return v }
+    }
+    VERSION
+}
 /// Held by the one server of a folder.
 const LOCK: &str = ".runs";
 /// How long a server waits for the one before it to end (a new container started as the old one is stopped).
@@ -38,6 +50,7 @@ What it goes by (environment):
   SUPERCI_LISTEN               Where it listens (0.0.0.0:8978)
   SUPERCI_ENCRYPTION_KEY_FILE  The file with the key its secrets are sealed with (key in its folder, made at the first start)
   SUPERCI_ADMIN_KEY_FILE       A file with a key that may do everything, for automation
+  SUPERCI_UPDATES              image: it is updated with its image alone, and not from a dashboard
 ";
 
 pub struct Now;
@@ -45,7 +58,9 @@ impl Clock for Now { fn now_ms(&self) -> u64 { std::time::SystemTime::now().dura
 
 /// What whoever runs it says.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Said { pub at: String, pub dir: PathBuf, listen: String, key_file: Option<PathBuf>, admin_key: Option<String> }
+pub struct Said { pub at: String, pub dir: PathBuf, listen: String, key_file: Option<PathBuf>, admin_key: Option<String>,
+    /// Whether its version is its image's alone; and how another version of this program started it, if one did.
+    pub by_image: bool, pub started: Option<updates::Started> }
 
 impl Said {
     fn of(env: &dyn Fn(&str) -> Option<String>) -> Result<Said> {
@@ -56,7 +71,9 @@ impl Said {
             if key.len() < 32 { return Err(format!("SUPERCI_ADMIN_KEY_FILE: the key in {file} is too short: 32 characters at least (openssl rand -hex 32 makes one).")) }
             Ok(key)
         }).transpose()?;
-        Ok(Said { at, dir: said("SUPERCI_DATA").unwrap_or_else(|| "/data".into()).into(), listen: said("SUPERCI_LISTEN").unwrap_or_else(|| "0.0.0.0:8978".into()), key_file: said("SUPERCI_ENCRYPTION_KEY_FILE").map(PathBuf::from), admin_key })
+        let by_image = match said("SUPERCI_UPDATES").as_deref() { None => false, Some("image") => true, Some(other) => return Err(format!("SUPERCI_UPDATES: {other} is not known here. image says that it is updated with its image alone.")) };
+        let started = said(updates::STARTED).as_deref().and_then(updates::Started::of);
+        Ok(Said { by_image, started, at, dir: said("SUPERCI_DATA").unwrap_or_else(|| "/data".into()).into(), listen: said("SUPERCI_LISTEN").unwrap_or_else(|| "0.0.0.0:8978".into()), key_file: said("SUPERCI_ENCRYPTION_KEY_FILE").map(PathBuf::from), admin_key })
     }
 
     /// The key of what is kept: made at the first start, where no file is named for it.
@@ -116,7 +133,8 @@ fn serves(said: &Said) -> Result<()> {
     let listener = std::net::TcpListener::bind(&said.listen).map_err(|e| format!("It cannot listen at {}: {e}", said.listen))?;
     let lets_in = if here.is_nobodys()? { Some(here::lets_one_in(&here.records, &said.at)?) } else { None };
     stops_when_asked(here.clone());
-    println!("SuperCI's control plane {VERSION} is at {} (it listens at {}).", said.at, listener.local_addr().map_or(said.listen.clone(), |a| a.to_string()));
+    if said.started.is_some() { updates::listens_to_it(here.clone()) }
+    println!("SuperCI's control plane {} is at {} (it listens at {}).", version(), said.at, listener.local_addr().map_or(said.listen.clone(), |a| a.to_string()));
     if said.at.starts_with("http://") { eprintln!("Its address is http: keys go to it unprotected. Use https anywhere but on this computer.") }
     if let Some(line) = lets_in { println!("Nobody looks after it yet. On your computer, within an hour:\n\n  {line}\n") }
     let looks = here.clone();
@@ -149,8 +167,8 @@ fn stops_when_asked(here: std::sync::Arc<here::Here>) {
 fn does(said: &[&str], env: &dyn Fn(&str) -> Option<String>) -> Result<()> {
     let all = || Said::of(env);
     match said {
-        [] | ["serve"] => serves(&all()?),
-        ["version" | "--version"] => { println!("superci-control-plane {VERSION}"); Ok(()) }
+        [] | ["serve"] => updates::starts(&all()?, serves),
+        ["version" | "--version"] => { println!("superci-control-plane {}", version()); Ok(()) }
         ["help" | "--help" | "-h"] => { print!("{HELP}"); Ok(()) }
         ["code"] => { let s = all()?; println!("On the computer to let in, within an hour:\n\n  {}\n", here::lets_one_in(&s.records()?, &s.at)?); Ok(()) }
         ["leave"] => {
@@ -188,7 +206,10 @@ fn main() -> std::process::ExitCode {
     #[cfg(unix)]
     unsafe { libc::umask(0o077); }
     let said: Vec<String> = std::env::args().skip(1).collect();
-    match does(&said.iter().map(String::as_str).collect::<Vec<_>>(), &|name| std::env::var(name).ok()) {
+    let env = |name: &str| std::env::var(name).ok();
+    // (What is asked of it is the newer one's to do, where one runs in its place; running it is another matter.)
+    if said.first().is_some_and(|s| s != "serve") { if let Ok(s) = Said::of(&env) { updates::hands_on(&s) } }
+    match does(&said.iter().map(String::as_str).collect::<Vec<_>>(), &env) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => { eprintln!("{e}"); std::process::ExitCode::FAILURE }
     }
@@ -216,7 +237,7 @@ mod tests {
         let of = |more: &[(&str, &str)]| Said::of(&|n| more.iter().find(|(k, _)| *k == n).map(|(_, v)| v.to_string()));
         assert!(of(&[]).unwrap_err().starts_with("SUPERCI_ADDRESS says where") && of(&[("SUPERCI_ADDRESS", " ")]).is_err() && of(&[("SUPERCI_ADDRESS", "ci.acme.dev")]).is_err());
         let at = ("SUPERCI_ADDRESS", "https://ci.acme.dev");
-        assert_eq!(of(&[at]).unwrap(), Said { at: at.1.into(), dir: "/data".into(), listen: "0.0.0.0:8978".into(), key_file: None, admin_key: None });
+        assert_eq!(of(&[at]).unwrap(), Said { at: at.1.into(), dir: "/data".into(), listen: "0.0.0.0:8978".into(), key_file: None, admin_key: None, by_image: false, started: None });
         let (long, short) = (file("long", &format!("{}\n", "a".repeat(32))), file("short", "abc"));
         assert_eq!(of(&[at, ("SUPERCI_ADMIN_KEY_FILE", &long)]).unwrap().admin_key, Some("a".repeat(32)));
         for (not, why) in [(short.as_str(), "is too short"), ("/no/such/file", "cannot be read")] { assert!(of(&[at, ("SUPERCI_ADMIN_KEY_FILE", not)]).unwrap_err().contains(why)) }

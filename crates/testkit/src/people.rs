@@ -1,4 +1,4 @@
-//! People with accounts on GitHub and GitLab, as the two say who somebody is to an App or an application a team made: who
+//! People with accounts on GitHub, GitLab and Gitea, as the three say who somebody is to an App or an application a team made: who
 //! signs in to it, who is in the organization or the group, and who has left. The test plays the person at their browser:
 //! `signs_in`, `installs` and `makes` each say where GitHub's or GitLab's page sends the browser on to.
 //!
@@ -11,10 +11,13 @@ use superci_core::crypto::{b64url, sha256};
 use superci_core::io::{Request, Response};
 
 use crate::github::{APP_ID, INSTALLATION, OWNER};
-use crate::{GitHub, GitLab};
+use crate::{GitHub, GitLab, Gitea};
 
 /// The application a team makes on GitLab by hand: its id and its secret.
 pub const APPLICATION: (&str, &str) = ("a5c5c0ffee00000000000000000000000000000000000000000000000000beef", "gloas-secret-for-tests");
+
+/// The same on Gitea.
+pub const AT_GITEA: (&str, &str) = ("8a61f9b3-a7ab-4766-9c1e-5b7f2f1d0c11", "gto_secret-for-tests");
 
 /// Somebody with an account. `role`: what they are in the organization (`admin`, `member`), or in the group (`owner`,
 /// `maintainer`, `developer`); none, not in it. `invited`: to the organization, and not in it yet.
@@ -36,12 +39,18 @@ pub struct People {
     /// What the group is called (nothing: `acme`), and who owns another of a name, by theirs.
     group: String,
     owns: BTreeMap<String, String>,
+    /// After so many more people were asked about it is called this.
+    renamed: Option<(usize, String)>,
+    /// Whom an administrator keeps from signing in (Gitea's).
+    out: Vec<String>,
     next: u64,
 }
 
 impl People {
     fn of(&self, login: &str) -> Option<&Someone> { self.all.iter().find(|s| s.login.eq_ignore_ascii_case(login)) }
     fn new(&mut self, begins: &str) -> String { self.next += 1; format!("{begins}{:016}", self.next) }
+    /// Somebody is asked about: as the group is called by then.
+    fn asked(&mut self) { match &mut self.renamed { Some((0, name)) => { self.group = std::mem::take(name); self.renamed = None } Some((left, _)) => *left -= 1, None => {} } }
     fn is(&mut self, id: u64, login: &str, name: &str, role: Option<&str>) {
         self.all.retain(|s| s.id != id);
         self.all.push(Someone { id, login: login.into(), name: name.into(), role: role.map(str::to_string), invited: false });
@@ -174,6 +183,9 @@ impl GitHub {
     }
 }
 
+/// GitLab's page for what it failed at (recorded 2027-01-02, as all it says of somebody blocked: 18.11, 19.4 and 19.7).
+const FAILED: &str = "<!DOCTYPE html>\n<html>\n<head>\n  <meta content=\"width=device-width, initial-scale=1\" name=\"viewport\">\n  <title>Something went wrong (500)</title>\n</head>\n</html>";
+
 impl GitLab {
     /// Somebody with an account on GitLab, and what they are in the group `acme` from now on (`owner`, `maintainer`,
     /// `developer`; none: not in it, or not any more).
@@ -187,10 +199,16 @@ impl GitLab {
 
     /// The group has another name from now on; and somebody makes one of their own under a name nobody has.
     pub fn group_is_called(&self, name: &str) { self.people.lock().unwrap().group = name.into() }
+    /// It gets that name once so many more people were asked about: in the middle of a round over them.
+    pub fn group_is_called_after(&self, asked: usize, name: &str) { self.people.lock().unwrap().renamed = Some((asked, name.into())) }
     pub fn makes_a_group(&self, login: &str, name: &str) { self.people.lock().unwrap().owns.insert(login.into(), name.into()); }
 
     /// Somebody takes the application's access away on GitLab: nothing it was given is good any more.
     pub fn takes_away(&self, login: &str) { let mut p = self.people.lock().unwrap(); p.renewals.retain(|_, l| l != login); p.tokens.retain(|_, l| l != login) }
+
+    /// An administrator blocks somebody, or deletes them. GitLab fails from then on when it is asked whose their token is, and
+    /// at renewing, which spends what it was asked with.
+    pub fn blocks(&self, login: &str) { self.people.lock().unwrap().out.push(login.into()) }
 
     /// What GitLab answers of people (`url`: the address asked). None: not of that.
     pub(crate) fn of_people(&self, r: &Request, url: &url::Url) -> Option<Response> {
@@ -208,11 +226,13 @@ impl GitLab {
                 };
                 let (token, renewal) = (p.new("access"), p.new("renews"));
                 p.tokens.retain(|_, l| *l != login);
+                if p.out.contains(&login) { return Some(Response::new(500, "text/html; charset=utf-8", FAILED)) }
                 p.tokens.insert(token.clone(), login.clone());
                 p.renewals.insert(renewal.clone(), login);
                 said(200, json!({ "access_token": token, "token_type": "Bearer", "expires_in": 7200, "refresh_token": renewal, "scope": "openid profile", "created_at": 1_797_000_000 }))
             }
-            ("GET", "/oauth/userinfo") => match p.tokens.get(bearer(r)).and_then(|l| p.of(l)) {
+            ("GET", "/oauth/userinfo") => match { p.asked(); p.tokens.get(bearer(r)).and_then(|l| p.of(l)) } {
+                Some(s) if p.out.contains(&s.login) => Some(Response::new(500, "text/html; charset=utf-8", FAILED)),
                 Some(s) => {
                     let group = if p.group.is_empty() { "acme" } else { &p.group };
                     let mut groups: Vec<String> = if s.role.is_some() { vec![group.into(), format!("{group}/platform")] } else { vec![] };
@@ -223,11 +243,80 @@ impl GitLab {
                     if let Some(own) = p.owns.get(&s.login) { v["https://gitlab.org/claims/groups/owner"] = json!([own]) }
                     said(200, v)
                 }
-                None => said(401, json!({ "error": "invalid_token", "error_description": "The access token is invalid" })),
+                // (Recorded too: no word of why.)
+                None => Some(Response::new(401, "text/html", "")),
             },
             ("GET", "/api/v4/users") if r.header("private-token").is_none() => {
                 let login = url.query_pairs().find(|(k, _)| k == "username").map(|(_, v)| v.into_owned())?;
                 said(200, Value::Array(p.of(&login).map(|s| json!({ "id": s.id, "username": s.login, "name": s.name, "state": "active", "locked": false, "avatar_url": format!("https://secure.gravatar.com/avatar/{}?s=80&d=identicon", s.id), "web_url": format!("https://gitlab.com/{}", s.login) })).into_iter().collect()))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// What Gitea answers is as 1.26.2 and 29.0.0 answered (recorded 2027-01-02).
+impl Gitea {
+    /// Somebody with an account there, and what they are in the organization `acme` from now on (`owner`, `member`; none: not
+    /// in it, or not any more).
+    pub fn somebody(&self, id: u64, login: &str, name: &str, role: Option<&str>) { self.people.lock().unwrap().is(id, login, name, role) }
+
+    /// Where its page sends the browser on to, once whoever is signed in there as `login` says yes to `link`.
+    pub fn signs_in(&self, link: &str, login: &str) -> String {
+        let asked = link.strip_prefix("https://gitea.com/login/oauth/authorize?").expect(link);
+        // (Without it the token may do everything its person may, and Gitea's page says so.)
+        asked.split_once("scope=openid+profile+groups+read%3Auser&").expect(link);
+        self.people.lock().unwrap().comes_back(link, login)
+    }
+
+    /// The organization has another name from now on.
+    pub fn organization_is_called(&self, name: &str) { self.people.lock().unwrap().group = name.into() }
+    /// It gets that name once so many more people were asked about: in the middle of a round over them.
+    pub fn organization_is_called_after(&self, asked: usize, name: &str) { self.people.lock().unwrap().renamed = Some((asked, name.into())) }
+
+    /// An administrator keeps somebody from signing in.
+    pub fn keeps_out(&self, login: &str) { self.people.lock().unwrap().out.push(login.into()) }
+
+    /// What it answers of people (`at`: the path asked). None: not of that.
+    pub(crate) fn of_people(&self, r: &Request, at: &str, version: &str) -> Option<Response> {
+        let mut p = self.people.lock().unwrap();
+        let picture = |s: &Someone| format!("https://gitea.com/avatars/{:064x}", s.id);
+        match (r.method.as_str(), at) {
+            ("POST", "/login/oauth/access_token") => {
+                let f = form(r);
+                let of = |k: &str| f.get(k).map(String::as_str).unwrap_or_default();
+                let refused = |kind: &str, why: String| said(400, json!({ "error": kind, "error_description": why }));
+                if of("client_id") != AT_GITEA.0 { return refused("invalid_client", format!("cannot load client with client id: '{}'", of("client_id"))) }
+                if of("client_secret") != AT_GITEA.1 { return refused("unauthorized_client", "invalid client secret".into()) }
+                let login = if of("grant_type") == "refresh_token" {
+                    // (What asks again stays good after it was used.)
+                    let Some(login) = p.renewals.get(of("refresh_token")).cloned() else { return refused("unauthorized_client", "unable to parse refresh token".into()) };
+                    if p.out.contains(&login) && version != "1.26.2" { return refused("invalid_grant", "user is not allowed to sign in".into()) }
+                    login
+                } else {
+                    let Some(login) = p.whose(&f) else { return refused("unauthorized_client", "client is not authorized".into()) };
+                    login
+                };
+                let (token, renewal) = (p.new("access"), p.new("renews"));
+                p.tokens.insert(token.clone(), login.clone());
+                p.renewals.insert(renewal.clone(), login);
+                said(200, json!({ "access_token": token, "token_type": "bearer", "expires_in": 3600, "refresh_token": renewal, "id_token": "e30.e30.x" }))
+            }
+            ("GET", "/login/oauth/userinfo") => match { p.asked(); p.tokens.get(bearer(r)).and_then(|l| p.of(l)) } {
+                Some(s) if p.out.contains(&s.login) => Some(Response::new(200, "text/html; charset=utf-8", "<!DOCTYPE html>\n<html lang=\"en-US\" data-theme=\"gitea-auto\"><head><title>Sign-In Prohibited - Gitea</title></head></html>")),
+                Some(s) => {
+                    let group = if p.group.is_empty() { "acme" } else { &p.group };
+                    // (As it was made there, capitals too; whoever is in none has no list.)
+                    let group = format!("{}{}", group[..1].to_uppercase(), &group[1..]);
+                    let groups = s.role.as_ref().map(|role| vec![group.clone(), format!("{group}:{}", if role == "owner" { "owners" } else { "builders" })]);
+                    said(200, json!({ "sub": s.id.to_string(), "name": s.name, "preferred_username": s.login, "email": format!("{}@acme.dev", s.login), "picture": picture(s), "groups": groups }))
+                }
+                None => Some(Response::new(401, "text/plain; charset=utf-8", "Failed to authenticate user\n")),
+            },
+            ("GET", _) if at.starts_with("/avatars/") => Some(Response::new(200, "image/png", dot())),
+            ("GET", _) if r.header("authorization").is_none() => {
+                let s = p.of(at.strip_prefix("/api/v1/users/").filter(|l| !l.contains('/'))?)?;
+                said(200, json!({ "id": s.id, "login": s.login, "type": "User", "login_name": "", "source_id": 0, "full_name": s.name, "email": format!("{}+{}@noreply.gitea.com", s.id, s.login), "avatar_url": picture(s), "html_url": format!("https://gitea.com/{}", s.login), "is_admin": false, "active": false, "prohibit_login": false }))
             }
             _ => None,
         }

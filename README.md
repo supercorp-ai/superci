@@ -9,7 +9,7 @@
 
 # SuperCI
 
-**OpenRouter for CI.** List the places where your GitHub Actions and GitLab CI jobs may run: your own Mac, AWS spot, Cloudflare, Blacksmith, GitHub's runners and 40 more. Each job goes to the first one that has room.
+**OpenRouter for CI.** List the places where your GitHub Actions, GitLab CI and Gitea Actions jobs may run: your own Mac, AWS spot, Cloudflare, Blacksmith, GitHub's runners and 40 more. Each job goes to the first one that has room.
 
 You change one line in a workflow:
 
@@ -37,7 +37,7 @@ npx @superci/cli dashboard
 This opens your dashboard, on your own computer. There you:
 
 1. Sign in to AWS, Cloudflare or Modal, and deploy your control plane to it.
-2. Connect GitHub or GitLab.
+2. Connect GitHub, GitLab or Gitea.
 3. Add the places your jobs may run, and put them in order.
 4. Change `runs-on` in a workflow, or add a [route job](#route-jobs). (In GitLab it's `tags: [superci]`.)
 
@@ -101,7 +101,7 @@ The app takes jobs while your Mac has room for them, and each one gets a fresh V
 <picture>
   <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/providers-phone.webp">
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/providers-dark.webp">
-  <img alt="Your computers, Avrea, AWS, bead, BerryBox, Blacksmith, Blaxel, BlinkVM, Boat, BuildPulse, Celesto, Checklane, Cloudflare, compiler.dev, Coreload, CRACI, Daytona, Depot, E2B, FFxF, FlameWill, flockvm, Freestyle, GetMac, GitHub, Groundbox, Homemade, InstaBox, Jog, Latchkey, Luxor, macCI, machine.dev, Modal, Monk CI, Namespace, Runloft, runners.io, Sengi, StarSling, tempus.build, TestMu, Ubicloud, Vitko Runners, WarpBuild, XenoBox and Zipline." src="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/providers-light.webp">
+  <img alt="Your computers, Avrea, AWS, bead, BerryBox, Blacksmith, Blaxel, BlinkVM, Boat, BuildPulse, Celesto, Checklane, Cloudflare, compiler.dev, Coreload, CRACI, Daytona, Depot, E2B, FFxF, FlameWill, flockvm, Freestyle, Gaara, GetMac, GitHub, Groundbox, Homemade, InstaBox, Jog, Latchkey, Luxor, macCI, machine.dev, Modal, Monk CI, Namespace, Promigence, Runloft, runners.io, Sengi, StarSling, tempus.build, TestMu, Ubicloud, Vitko Runners, WarpBuild, XenoBox and Zipline." src="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/providers-light.webp">
 </picture>
 </a>
 </p>
@@ -162,7 +162,7 @@ npx skills add supercorp-ai/superci
 superci server --url=https://ci.acme.dev
 ```
 
-This puts the dashboard on a server of yours, for everybody. People sign in with GitHub, GitLab or Tailscale. A **Viewer** looks, an **Operator** also starts and cancels runs, and an **Admin** changes everything. Whoever leaves the organization is out within the hour, with their keys.
+This puts the dashboard on a server of yours, for everybody. People sign in with GitHub, GitLab, Gitea or Tailscale. A **Viewer** looks, an **Operator** also starts and cancels runs, and an **Admin** changes everything. Whoever leaves the organization is out within the hour, with their keys.
 
 It is also an image, `ghcr.io/supercorp-ai/superci`, and Render runs it for you:
 
@@ -186,7 +186,7 @@ printf 'SUPERCI_ADDRESS=https://ci.acme.dev\nCOMPOSE_PROFILES=caddy\n' > .env
 docker compose up -d && docker compose logs control-plane
 ```
 
-Its log gives the command that connects your computer. Everything is kept in one file on that server, with a copy made each day.
+Its log gives the command that connects your computer. Everybody else signs in with GitHub, GitLab or Gitea, and an update is one press in the dashboard. Everything is kept in one file on that server, with a copy made each day.
 
 **[Set one up →](https://superci.dev/docs/your-own-server)**
 
@@ -206,13 +206,13 @@ Its log gives the command that connects your computer. Everything is kept in one
 
 ## How it works
 
-1. GitHub or GitLab tells your control plane that a job is waiting.
+1. GitHub, GitLab or Gitea tells your control plane that a job is waiting.
 2. The control plane starts a machine at the first place in your order that has room.
 3. The machine joins as a self-hosted runner, runs that one job, and is deleted.
 
 When a [route job](#route-jobs) sends a job to GitHub's runners, Blacksmith or another such provider, that provider starts the machine.
 
-The control plane is one small function in your own AWS, Cloudflare or Modal account. [SECURITY.md](SECURITY.md) says what each part may do.
+The control plane is one small function in your own AWS, Cloudflare or Modal account, or a container on your server. [SECURITY.md](SECURITY.md) says what each part may do.
 
 ## More
 

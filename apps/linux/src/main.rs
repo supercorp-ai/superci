@@ -756,6 +756,8 @@ impl App {
         let draft = Rc::new(RefCell::new(s.clone()));
         // (How many fit, as the numbers change, before they are saved.)
         let counts: [gtk::Label; 3] = [label("", &["heading"]), label("", &["heading"]), label("", &["dim-label"])];
+        // (A count is one line, however narrow its place.)
+        counts[..2].iter().for_each(|c| c.set_wrap(false));
         // (And what makes room for the jobs that get none by the cores and memory given, on a computer that has them.)
         let (make, words) = (button("", &[]), label("", &[]));
         words.set_wrap(true);
@@ -787,7 +789,7 @@ impl App {
         let b = self.page_box(Page::Resources);
         clear(&b);
         b.append(&page_title(Page::Resources));
-        let total = group("For all jobs");
+        let total = group("All jobs together");
         total.set_description(Some(&format!("This computer has {} cores and {} GB of memory.", m.cpus, m.memory_gb)));
         let (cores, memory) = (spin("Cores", "", s.total.cpus, 1, m.cpus, |s, v| s.total.cpus = v), spin("Memory", "GB", s.total.memory_gb, 2, m.memory_gb, |s, v| s.total.memory_gb = v));
         total.add(&cores);
@@ -795,14 +797,14 @@ impl App {
         total.add(&spin("Job disks", &format!("GB. {}", superci_app_model::JOB_DISKS), s.total_disk_gb, 14, 16000, |s, v| s.total_disk_gb = v));
         total.add(&spin("Jobs at once", "", s.jobs, 1, 16, |s, v| s.jobs = v));
         b.append(&total);
-        let each = group("Each job, at most");
+        let each = group("Limits for each job");
         let (job_cores, job_memory) = (spin("Cores", "", s.cpus, 1, m.cpus, |s, v| s.cpus = v), spin("Memory", "GB", s.memory_gb, 2, m.memory_gb, |s, v| s.memory_gb = v));
         each.add(&job_cores);
         each.add(&job_memory);
         each.add(&spin("Disk", "GB", s.disk_gb, 14, 1000, |s, v| s.disk_gb = v));
-        let fit = group("How many fit at once");
+        let fit = group("How many jobs fit at once");
         fit.set_description(Some(superci_app_model::GITHUB_SIZES));
-        for (n, (title, sub)) in counts.iter().zip([("Private repositories", "2 cores · 8 GB of memory"), ("Public repositories", "4 cores · 16 GB of memory")]) {
+        for (n, (title, sub)) in counts.iter().zip([("Private GitHub repository", "2 cores · 8 GB of memory"), ("Public GitHub repository", "4 cores · 16 GB of memory")]) {
             let r = row(title, sub);
             r.add_suffix(n);
             fit.add(&r);
@@ -811,14 +813,14 @@ impl App {
         let d = draft.clone();
         make.connect_clicked(move |_| {
             let mut s = d.borrow().clone();
-            let Some((public_repo, _)) = s.room_to_make(m) else { return };
-            s.allow_job(m, public_repo);
+            let Some(more) = s.room_to_make(m) else { return };
+            s.allow_job(m, more.public);
             // (Each row sets its own number, and what fits is said again.)
             for (row, v) in [(&cores, s.total.cpus), (&memory, s.total.memory_gb), (&job_cores, s.cpus), (&job_memory, s.memory_gb)] { row.set_value(v as f64) }
         });
-        // (What makes room is right under what does not fit, in sight as the page opens.)
-        b.append(&make);
+        // (Why some do not fit, and what allows them, right under those that do not: in sight as the page opens.)
         b.append(&counts[2]);
+        b.append(&make);
         b.append(&each);
         fits();
         b.append(&self.save_button(draft.clone()));
@@ -831,7 +833,7 @@ impl App {
         image.connect_selected_notify(move |r| d.borrow_mut().slim = r.selected() == 1);
         g.add(&image);
         let sizes = [0u32, 10, 25, 50, 100, 250];
-        let cache = adw::ComboRow::builder().title("Caches and artifacts").subtitle("The most they may keep. Automatic uses up to half the free disk, leaving at least 30 GB free.")
+        let cache = adw::ComboRow::builder().title("Caches and artifacts").subtitle("The most disk space they can use. Automatic uses up to half the free space and leaves at least 30 GB.")
             .model(&gtk::StringList::new(&["Automatic", "10 GB", "25 GB", "50 GB", "100 GB", "250 GB"])).selected(sizes.iter().position(|c| *c == s.cache_gb).unwrap_or(0) as u32).build();
         let d = draft.clone();
         cache.connect_selected_notify(move |r| d.borrow_mut().cache_gb = sizes[r.selected() as usize]);

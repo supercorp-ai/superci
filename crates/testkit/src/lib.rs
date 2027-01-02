@@ -11,6 +11,8 @@ pub mod sandboxes;
 pub use gitea::Gitea;
 pub use gitlab::GitLab;
 pub mod people;
+pub mod releases;
+pub use releases::Releases;
 #[cfg(unix)]
 pub mod cloudflare;
 #[cfg(unix)]

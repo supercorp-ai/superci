@@ -28,11 +28,13 @@ Supported: the latest release. Control planes are updated from the dashboard (Co
     It answers only for the host in its URL, makes changes only on requests from its own pages, and shows nothing to
     whoever is not signed in.
   - It is set up from a link it prints: random, good for an hour, for one browser, and over once there is an Admin.
-  - People sign in with GitHub (through an App of your organization's that reads its members and nothing else), GitLab
-    (an application you make there), or Tailscale. Tailscale's word is taken only at a `.ts.net` address, on a server
+  - People sign in with GitHub (through an App of your organization's that reads its members and nothing else), GitLab or
+    Gitea (an application you make there), or Tailscale. Tailscale's word is taken only at a `.ts.net` address, on a server
     that listens on `127.0.0.1`: its proxy is then the only way in from elsewhere, and leaves out what others claim.
   - A sign-in lasts thirty days, in a cookie no script reads. The server keeps its SHA-256. It is over at once for
-    somebody an Admin removes, and within the hour for whoever leaves the organization, with their keys.
+    somebody an Admin removes, and within the hour for whoever leaves the organization, with their keys. Somebody blocked
+    or deleted at GitLab, or kept from signing in at Gitea, is signed out within the hour too, and their keys end a day
+    later.
   - The control plane checks what somebody may do again, by their role as it keeps it.
   - The server holds the workspace's sign-ins to clouds, as your computer would: whoever can read its files, or run
     programs as its user, can act as SuperCI does there. Give it a computer or a container of its own.
@@ -40,8 +42,8 @@ Supported: the latest release. Control planes are updated from the dashboard (Co
   joined (`superci join`) and a year for a read or run key, and ends with them. The control plane keeps their SHA-256.
 - **The control plane** runs in your cloud account (a Cloudflare Worker, an AWS Lambda, or a Modal app), or on a server
   of yours (`ghcr.io/supercorp-ai/superci-control-plane`). It is open
-  to the internet, because GitHub and GitLab send it webhooks. Anything else needs one of these:
-  - a GitHub signature (HMAC, compared in constant time);
+  to the internet, because GitHub, GitLab and Gitea send it webhooks. Anything else needs one of these:
+  - a GitHub or Gitea signature (HMAC, compared in constant time);
   - the GitLab webhook secret;
   - a dashboard key (random, expiring, kept in the control plane's own secrets);
   - a key that only reads (`superci keys create`): it sees what the dashboard sees and a job's log, and changes
@@ -57,6 +59,12 @@ Supported: the latest release. Control planes are updated from the dashboard (Co
   access to Docker or to the server.
   - Its first start prints a code that lets one computer in: random, good once and for an hour. Another is made only by a
     command on the server. Each computer then has a key of its own, for 90 days at most and renewed while it is used.
+  - Other people sign in to it with GitHub (through an App that reads no code), GitLab or Gitea, with PKCE. It learns who
+    they are, and keeps nothing it was let in with there. Only somebody an Admin added comes in. Their computer then has a
+    key of its own, for 90 days: it does what their role does at that moment, and ends when they are removed. It does not
+    ask GitHub, GitLab or Gitea about them again before that, so an Admin removes whoever leaves.
+  - It takes a newer version only when an Admin asks for it: from SuperCI's releases, with SuperCI's signature on it
+    (checked again at each start), and never an older one. With `SUPERCI_UPDATES=image` only its image updates it.
   - Settings and secrets are written to it over HTTPS with such a key. It says which there are, and never what they are.
   - Its secrets, and the records that hold any, are sealed (XChaCha20-Poly1305) with a key kept in a file apart from its
     database: in the same folder unless you name another place (`SUPERCI_ENCRYPTION_KEY_FILE`, a Docker secret for one).

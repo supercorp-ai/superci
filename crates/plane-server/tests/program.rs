@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use superci_testkit::{github::GitHub, sandboxes, serve, Served};
+use superci_testkit::{github::GitHub, sandboxes, serve, Releases, Served};
 
 const AT: &str = "https://ci.acme.dev";
 /// A computer's key, as a dashboard makes one.
@@ -171,6 +171,9 @@ fn it_does_not_start_with_what_it_cannot_read() {
     std::fs::write(p.dir.join("key"), "o".repeat(40)).unwrap();
     assert!(p.says(&[]).1.contains("the key is not the one"));
     std::fs::write(p.dir.join("key"), key).unwrap();
+    // (What needs none of it is done all the same.)
+    let o = p.command(AT, &["version"]).env_remove("SUPERCI_ADDRESS").output().unwrap();
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains(env!("CARGO_PKG_VERSION")), "{o:?}");
     let file = p.dir.join("admin");
     std::fs::write(&file, KEY).unwrap();
     let mut c = p.command(AT, &[]);
@@ -318,4 +321,336 @@ fn it_stops_when_it_is_asked_to() {
         if (takes, times) == (20, 1) { assert!(plane.said("Stopped while it was still at something"), "{:?}", plane.heard()) }
         plane = p.runs();
     }
+}
+
+// ---- Newer versions, taken by the program itself (a release has one for Linux alone)
+
+/// A server whose program is of an early version, and a release's page.
+struct Early { p: Place, out: Releases, program: PathBuf, port: u16 }
+impl Early {
+    fn new() -> Early {
+        let p = Place::new();
+        let program = std::env::temp_dir().join(format!("superci-early-{}", superci_core::crypto::random_id(12)));
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let e = Early { p, out: Releases::new(), program, port };
+        e.image("0.0.1");
+        e
+    }
+    fn a(version: &str) -> Vec<u8> { Releases::of_version(Path::new(env!("CARGO_BIN_EXE_superci-control-plane")), version) }
+    /// Its image is pulled: the program it starts with is of that version.
+    fn image(&self, version: &str) {
+        let _ = std::fs::remove_file(&self.program);
+        std::fs::write(&self.program, Early::a(version)).unwrap();
+        std::fs::set_permissions(&self.program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    fn command(&self, said: &[&str], envs: &[(&str, &str)]) -> Command {
+        let like = self.p.command(AT, said);
+        let mut c = Command::new(&self.program);
+        c.args(said).env_remove("SUPERCI_ADMIN_KEY_FILE").env_remove("SUPERCI_ENCRYPTION_KEY_FILE").env_remove("SUPERCI_UPDATES");
+        like.get_envs().filter_map(|(k, v)| Some((k, v?))).for_each(|(k, v)| { c.env(k, v); });
+        c.env("SUPERCI_LISTEN", format!("127.0.0.1:{}", self.port)).envs(self.out.envs()).env("SUPERCI_TRIAL_S", "40").envs(envs.iter().copied());
+        c
+    }
+    fn runs(&self) -> Plane { Plane::of(self.command(&[], &[])) }
+    /// Where its folder keeps the program of a version, and one put there by hand (`starts`: whether it may be started).
+    fn kept(&self, version: &str) -> PathBuf { self.p.dir.join(format!("program/superci-control-plane-{version}")) }
+    fn keeps(&self, version: &str, starts: bool) {
+        let (at, program) = (self.kept(version), Early::a(version));
+        std::fs::write(at.with_file_name(format!("superci-control-plane-{version}.sig")), self.out.signature(&program)).unwrap();
+        std::fs::write(&at, program).unwrap();
+        std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(if starts { 0o700 } else { 0o600 })).unwrap();
+    }
+    /// What its folder says of versions.
+    fn notes(&self, say: Value) { std::fs::write(self.p.dir.join("program/notes.json"), say.to_string()).unwrap() }
+    /// One that does not come to run: what it said as it ended.
+    fn ends(&self) -> String { let o = self.command(&[], &[]).output().unwrap(); let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)); assert!(!o.status.success(), "{said}"); said }
+    fn folder(&self) -> Vec<String> { let mut all: Vec<String> = std::fs::read_dir(self.p.dir.join("program")).into_iter().flatten().flatten().map(|f| f.file_name().into_string().unwrap()).collect(); all.sort(); all }
+}
+impl Drop for Early { fn drop(&mut self) { let _ = std::fs::remove_file(&self.program); } }
+impl Plane {
+    fn is(&self, version: &str) -> bool { comes_to(|| self.get("/health").json()["version"] == version) }
+    fn told(&self, version: &str) -> Answered { self.keyed("POST", "/update", json!({ "version": version })) }
+    fn stands(&self) -> Value { self.keyed("GET", "/update", json!({})).json() }
+    fn has_github(&self) -> bool { self.keyed("GET", "/config", json!({})).body.contains("GITHUB_APP") }
+}
+
+/// Told to from a dashboard, it takes a newer version, tries it, and is it from then on: started again, updated again, and
+/// until its image has come as far.
+#[test]
+fn it_brings_itself_to_a_newer_version() {
+    if cfg!(not(target_os = "linux")) { return }
+    let e = Early::new();
+    let mut plane = e.runs().connected();
+    let id = plane.id();
+    for v in ["0.0.2", "0.0.3"] { e.out.has(v, &Early::a(v)) }
+    assert!(plane.is("0.0.1") && plane.stands() == json!({ "can": true, "why": null, "to": null, "step": null, "failed": null }), "{}", plane.stands());
+    // (Nobody without a key is told that there is such a thing.)
+    assert_eq!((plane.get("/update").status, asks(plane.port, "POST", "/update", &[], b"{}").status), (404, 404));
+    assert_eq!(["latest", "", "0.0.1", "0.0.0"].map(|v| plane.told(v).status), [400, 400, 409, 409]);
+    {
+        let _held = e.out.held();
+        assert_eq!(plane.told("0.0.2").status, 200);
+        let now = plane.stands();
+        assert_eq!((&now["to"], &now["step"]), (&json!("0.0.2"), &json!("taking")));
+        let twice = plane.told("0.0.3");
+        assert!(twice.status == 409 && twice.body.contains("going to 0.0.2 already"), "{}", twice.body);
+    }
+    assert!(plane.is("0.0.2"), "{:?}", plane.heard());
+    assert!(plane.id() == id && plane.has_github() && plane.stands()["failed"].is_null() && plane.child.try_wait().unwrap().is_none());
+    assert!(comes_to(|| e.folder() == ["notes.json", "superci-control-plane-0.0.2", "superci-control-plane-0.0.2.sig"]), "{:?}", e.folder());
+    // (A command beside it is that version's too.)
+    let o = e.command(&["code"], &[]).output().unwrap();
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("--code="), "{o:?}");
+    // And from that one to the next.
+    assert_eq!(plane.told("0.0.3").status, 200);
+    assert!(plane.is("0.0.3") && plane.has_github(), "{:?}", plane.heard());
+    assert!(comes_to(|| e.folder() == ["notes.json", "superci-control-plane-0.0.3", "superci-control-plane-0.0.3.sig"]), "{:?}", e.folder());
+    // Asked to stop, it stops as it did; whoever looks after it gone, it goes too; started again, it is that version.
+    assert_eq!(plane.stops(1).0, Some(0));
+    let mut plane = e.runs();
+    assert!(plane.is("0.0.3"));
+    plane.child.kill().unwrap();
+    plane.child.wait().unwrap();
+    assert!(comes_to(|| TcpStream::connect(("127.0.0.1", e.port)).is_err()));
+    // One in its folder that is no longer as it was signed is not started.
+    let kept = e.p.dir.join("program/superci-control-plane-0.0.3");
+    let whole = std::fs::read(&kept).unwrap();
+    std::fs::write(&kept, [&whole[..], b"!"].concat()).unwrap();
+    let mut plane = e.runs();
+    assert!(plane.is("0.0.1") && plane.said("is not as SuperCI signed it") && plane.has_github(), "{:?}", plane.heard());
+    assert_eq!(plane.stops(1).0, Some(0));
+    std::fs::write(&kept, whole).unwrap();
+    // Told that its image says which, it is that, and takes none.
+    let mut plane = Plane::of(e.command(&[], &[("SUPERCI_UPDATES", "image")]));
+    let no = plane.told("0.0.4");
+    assert!(plane.is("0.0.1") && plane.stands()["can"] == false && no.status == 409 && no.body.contains("docker compose pull"), "{}", no.body);
+    assert_eq!(plane.stops(1).0, Some(0));
+    let o = e.command(&[], &[("SUPERCI_UPDATES", "off")]).output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("SUPERCI_UPDATES: off is not known here"), "{o:?}");
+    // Its image past it: that one runs, by itself, and the other is taken away.
+    e.image("0.0.4");
+    let mut plane = e.runs();
+    assert!(plane.is("0.0.4") && plane.id() == id && plane.has_github());
+    assert_eq!(e.folder(), ["notes.json"]);
+    assert_eq!(plane.stops(1).0, Some(0));
+}
+
+/// Whatever is wrong with a newer version, the one before goes on with all it had, and says why.
+#[test]
+fn a_version_that_does_not_work_changes_nothing() {
+    if cfg!(not(target_os = "linux")) { return }
+    let e = Early::new();
+    let plane = Plane::of(e.command(&[], &[("SUPERCI_TRIAL_S", "3")])).connected();
+    let id = plane.id();
+    // (What one on trial writes is thrown away with it.)
+    let spoils = "echo spoiled > \"$SUPERCI_DATA/plane.db\"; echo spoiled > \"$SUPERCI_DATA/plane.db-wal\"";
+    e.out.has_signed("0.1.1", &Early::a("0.1.1"), b"something else");
+    e.out.has("0.1.2", &Early::a("0.1.9"));
+    e.out.has("0.1.3", b"#!/nowhere/sh\n");
+    e.out.has("0.1.4", b"#!/etc/passwd\n");
+    e.out.has("0.1.5", &Releases::that_does("0.1.5", &format!("{spoils}; echo 'It cannot read what is kept.' >&2; echo >&2; exit 3")));
+    e.out.has("0.1.6", &Releases::that_does("0.1.6", &format!("{spoils}; exit 4")));
+    e.out.has("0.1.7", &Releases::that_does("0.1.7", &format!("{spoils}; exec sleep 60")));
+    // (A release whose signature is none, and one that has no program for it.)
+    e.out.has_instead("0.1.10", ".sig", Some(&[b'x'; 5000]));
+    e.out.has_instead("0.1.11", ".sig", Some(b"x"));
+    for (v, why) in [("0.1.0", "could not be downloaded"), ("0.1.10", "could not be downloaded"), ("0.1.11", "could not be downloaded"), ("0.1.1", "is not signed by SuperCI"), ("0.1.2", "says it is"), ("0.1.3", "does not start here"), ("0.1.4", "noexec"), ("0.1.5", "It cannot read what is kept"), ("0.1.6", "it did not start (it ended with 4)"), ("0.1.7", "did not say within 3 seconds")] {
+        assert_eq!(plane.told(v).status, 200, "{v}");
+        assert!(comes_to(|| plane.stands()["failed"]["version"] == v), "{v}: {} {:?}", plane.stands(), plane.heard());
+        let now = plane.stands();
+        assert!(now["failed"]["why"].as_str().unwrap().contains(why) && now["step"].is_null() && now["can"] == true, "{v}: {now}");
+        assert!(plane.is("0.0.1") && plane.id() == id && plane.has_github() && plane.get("/ready").status == 200, "{v}");
+        assert!(e.folder().iter().all(|f| f == "notes.json"), "{v}: {:?}", e.folder());
+    }
+    // Something in the way in its folder: of the signature, of the program, and of the folder itself.
+    let failed = |v: &str, why: &str| {
+        assert_eq!(plane.told(v).status, 200, "{v}");
+        assert!(comes_to(|| plane.stands()["failed"]["version"] == v), "{v}: {} {:?}", plane.stands(), plane.heard());
+        assert!(plane.stands()["failed"]["why"].as_str().unwrap().contains(why) && plane.is("0.0.1") && plane.has_github(), "{v}: {}", plane.stands());
+    };
+    for (v, ending) in [("0.1.12", ".sig"), ("0.1.13", "")] {
+        let way = e.kept(&format!("{v}{ending}"));
+        e.out.has(v, &Early::a(v));
+        std::fs::create_dir_all(way.join("x")).unwrap();
+        failed(v, "could not be written");
+        std::fs::remove_dir_all(way).unwrap();
+    }
+    let (folder, aside) = (e.p.dir.join("program"), e.p.dir.join("aside"));
+    std::fs::rename(&folder, &aside).unwrap();
+    std::fs::write(&folder, "").unwrap();
+    failed("0.1.14", "could not be made");
+    assert!(plane.said("notes.json.part could not be written"), "{:?}", plane.heard());
+    std::fs::remove_file(&folder).unwrap();
+    std::fs::rename(&aside, &folder).unwrap();
+    // A good one after all that.
+    e.out.has("0.1.8", &Early::a("0.1.8"));
+    assert_eq!(plane.told("0.1.8").status, 200);
+    assert!(plane.is("0.1.8") && plane.stands()["failed"].is_null() && plane.has_github(), "{:?}", plane.heard());
+}
+
+/// The server goes down, or is stopped, while a new version is tried: started again, it is as it was.
+#[test]
+fn a_trial_that_is_broken_off_is_put_back() {
+    if cfg!(not(target_os = "linux")) { return }
+    for stopped in [true, false] {
+        let e = Early::new();
+        let mut plane = e.runs().connected();
+        let id = plane.id();
+        e.out.has("0.2.0", &Releases::that_does("0.2.0", "echo spoiled > \"$SUPERCI_DATA/plane.db\"; echo 'It is tried.' >&2; exec sleep 300"));
+        assert_eq!(plane.told("0.2.0").status, 200);
+        assert!(plane.said("It is tried."), "{:?}", plane.heard());
+        if stopped { assert_eq!(plane.stops(1).0, Some(0)) } else { plane.child.kill().unwrap(); plane.child.wait().unwrap(); }
+        let plane = e.runs();
+        assert!(plane.is("0.0.1") && plane.id() == id && plane.has_github(), "{:?}", plane.heard());
+        assert!(plane.stands()["failed"]["why"].as_str().unwrap().contains("went down while it was tried"), "{}", plane.stands());
+    }
+}
+
+/// What it is at has some time to end before another is tried; where it does not, the update is another time's.
+#[test]
+fn what_it_is_at_is_not_cut_off_by_an_update() {
+    if cfg!(not(target_os = "linux")) { return }
+    let e = Early::new();
+    let plane = Plane::of(e.command(&[], &[("SUPERCI_ENDS_FIRST_S", "1")])).connected();
+    e.out.has("0.3.0", &Early::a("0.3.0"));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counts = asked.clone();
+    e.p.served.github.during("POST", "/actions/runners", move || if counts.fetch_add(1, SeqCst) == 0 { std::thread::sleep(Duration::from_secs(8)) });
+    let ((body, signature), port) = (e.p.served.github.queue("build", "superci/provider=daytona", now()).1, plane.port);
+    std::thread::spawn(move || asks(port, "POST", "/webhook", &[("x-github-event", "workflow_job"), ("x-hub-signature-256", &signature)], &body));
+    assert!(comes_to(|| asked.load(SeqCst) > 0), "{:?}", plane.heard());
+    assert_eq!(plane.told("0.3.0").status, 200);
+    assert!(comes_to(|| plane.stands()["failed"]["why"].as_str().is_some_and(|w| w.contains("did not end in time"))), "{} {:?}", plane.stands(), plane.heard());
+    assert!(plane.is("0.0.1") && plane.has_github());
+}
+
+/// What its folder says of versions is weighed each time it starts: a program that is not there, or does not start, leaves
+/// it as it was; and what it can neither put back nor note is said, and nothing is run on it.
+#[test]
+fn what_its_folder_says_is_weighed_as_it_starts() {
+    if cfg!(not(target_os = "linux")) { return }
+    let e = Early::new();
+    let mut plane = e.runs().connected();
+    let id = plane.id();
+    assert_eq!(plane.stops(1).0, Some(0));
+    let (folder, db) = (e.p.dir.join("program"), e.p.db());
+    std::fs::create_dir_all(&folder).unwrap();
+    let to = |begun: bool| json!({ "trying": { "version": "0.4.0", "begun": begun } });
+    // One to be tried that is not there, and one that does not start.
+    for why in ["cannot be read", "does not start"] {
+        e.notes(to(false));
+        let mut plane = e.runs();
+        assert!(plane.is("0.0.1") && plane.id() == id && plane.stands()["failed"]["why"].as_str().unwrap().contains(why), "{why}: {}", plane.stands());
+        assert_eq!(plane.stops(1).0, Some(0));
+        e.keeps("0.4.0", false);
+    }
+    // One it was brought to, that does not start any more: this one goes on, and does what it is told beside it too.
+    e.notes(json!({ "runs": "0.4.0" }));
+    let mut plane = e.runs();
+    assert!(plane.is("0.0.1") && plane.has_github() && plane.said("The control plane was updated to 0.4.0, and that program is not started"), "{:?}", plane.heard());
+    let o = e.command(&["code"], &[]).output().unwrap();
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("--code=") && String::from_utf8_lossy(&o.stderr).contains("that program is not started"), "{o:?}");
+    assert_eq!(plane.stops(1).0, Some(0));
+    // What was kept before cannot be put back: the folder is another's, or something is in the way.
+    std::fs::copy(&db, folder.join("before.db")).unwrap();
+    std::fs::remove_file(e.p.dir.join(".runs")).unwrap();
+    std::fs::create_dir(e.p.dir.join(".runs")).unwrap();
+    e.notes(to(true));
+    assert!(e.ends().contains("cannot be written"));
+    std::fs::remove_dir(e.p.dir.join(".runs")).unwrap();
+    std::fs::remove_file(&db).unwrap();
+    std::fs::create_dir_all(db.join("x")).unwrap();
+    assert!(e.ends().contains("could not be put back"));
+    std::fs::remove_dir_all(&db).unwrap();
+    // Nor can it be noted that one is tried.
+    e.keeps("0.4.0", true);
+    e.notes(to(false));
+    std::fs::create_dir_all(folder.join("notes.json.part/x")).unwrap();
+    assert!(e.ends().contains("notes.json.part could not be written"));
+    std::fs::remove_dir_all(folder.join("notes.json.part")).unwrap();
+    // (With room again, it is tried, and is the one.)
+    let plane = e.runs();
+    assert!(plane.is("0.4.0") && plane.id() == id && plane.has_github(), "{:?}", plane.heard());
+}
+
+/// A new version works, and that cannot be noted: it ends with the rest, and it is as before once there is room.
+#[test]
+fn one_that_works_and_cannot_be_noted_is_put_back() {
+    if cfg!(not(target_os = "linux")) { return }
+    let e = Early::new();
+    let mut plane = e.runs().connected();
+    let (id, way) = (plane.id(), e.p.dir.join("program/notes.json.part"));
+    e.out.has("0.5.0", &Releases::that_does("0.5.0", &format!("mkdir -p '{}/x'; exec '{}'", way.display(), env!("CARGO_BIN_EXE_superci-control-plane"))));
+    assert_eq!(plane.told("0.5.0").status, 200);
+    let ended = plane.child.wait().unwrap();
+    assert!(!ended.success() && plane.said("notes.json.part could not be written"), "{ended:?} {:?}", plane.heard());
+    std::fs::remove_dir_all(way).unwrap();
+    let plane = e.runs();
+    assert!(plane.is("0.0.1") && plane.id() == id && plane.has_github() && plane.stands()["failed"]["why"].as_str().unwrap().contains("went down while it was tried"), "{}", plane.stands());
+}
+
+/// Asked to stop while it tries one that does not listen, it puts back what was kept, and stops.
+#[test]
+fn asked_to_stop_while_it_tries_one_it_stops() {
+    if cfg!(not(target_os = "linux")) { return }
+    let e = Early::new();
+    let mut plane = Plane::of(e.command(&[], &[("SUPERCI_TRIAL_S", "3")])).connected();
+    let id = plane.id();
+    e.out.has("0.6.0", &Releases::that_does("0.6.0", "trap '' TERM; echo 'It is tried.' >&2; while :; do sleep 1; done"));
+    assert_eq!(plane.told("0.6.0").status, 200);
+    assert!(plane.said("It is tried."), "{:?}", plane.heard());
+    let (ended, took) = plane.stops(1);
+    assert!(ended == Some(0) && took < Duration::from_secs(20), "{ended:?} {took:?}");
+    let plane = e.runs();
+    assert!(plane.is("0.0.1") && plane.id() == id && plane.has_github() && plane.stands()["failed"]["why"].as_str().unwrap().contains("did not say within 3 seconds"), "{}", plane.stands());
+}
+
+/// Its own program is gone as it goes to another: that is said, and whoever starts it has it go on.
+#[test]
+fn without_its_own_program_it_ends_and_goes_on_when_it_is_started() {
+    if cfg!(not(target_os = "linux")) { return }
+    let e = Early::new();
+    let mut plane = e.runs().connected();
+    let id = plane.id();
+    e.out.has("0.7.0", &Early::a("0.7.0"));
+    std::fs::remove_file(&e.program).unwrap();
+    assert_eq!(plane.told("0.7.0").status, 200);
+    assert!(plane.child.wait().unwrap().code() == Some(1) && plane.said("could not start again by itself"), "{:?}", plane.heard());
+    e.image("0.0.1");
+    let plane = e.runs();
+    assert!(plane.is("0.7.0") && plane.id() == id && plane.has_github(), "{:?}", plane.heard());
+}
+
+/// A computer no release has a program for: it says so, and takes none.
+#[test]
+fn where_no_release_has_a_program_it_is_said() {
+    let p = Place::new();
+    let mut c = p.command(AT, &[]);
+    c.env("SUPERCI_CPU", "riscv64").env_remove("SUPERCI_UPDATES");
+    let plane = Plane::of(c).connected();
+    let (now, no) = (plane.stands(), plane.told("99.0.0"));
+    assert!(now["can"] == false && now["why"].as_str().unwrap().contains("no newer program for this kind of computer") && no.status == 409 && no.body.contains("docker compose pull"), "{now} {}", no.body);
+}
+
+/// As another version starts it: on trial it answers nobody until it is told that it is over, and it ends with whoever
+/// started it.
+#[test]
+fn started_by_another_version_it_goes_by_what_that_one_says() {
+    let p = Place::new();
+    let mut c = p.command(AT, &[]);
+    c.env("SUPERCI_STARTED", "trial").stdin(Stdio::piped());
+    let mut plane = Plane::of(c);
+    let mut says = plane.child.stdin.take().unwrap();
+    assert!(comes_to(|| plane.get("/ready").status == 200) && plane.get("/health").status == 503);
+    // (A word of a later version's, which this one does not know.)
+    says.write_all(b"something else\n").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(plane.get("/health").status, 503);
+    says.write_all(b"live\n").unwrap();
+    assert!(comes_to(|| plane.get("/health").status == 200), "{:?}", plane.heard());
+    drop(says);
+    assert_eq!(plane.child.wait().unwrap().code(), Some(0));
+    // Gone before it said anything.
+    let mut c = p.command(AT, &[]);
+    assert_eq!(c.env("SUPERCI_STARTED", "trial").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().code(), Some(0));
 }

@@ -6,7 +6,7 @@ use superci_core::plane::civil;
 
 use crate::records::{self, Records};
 use crate::seal::Seal;
-use crate::{Result, VERSION};
+use crate::{version, Result};
 
 /// How many days' copies are kept.
 const DAYS: usize = 7;
@@ -47,18 +47,18 @@ pub fn each_day(dir: &Path, records: &Records, now: u64) {
 /// not work for them can go back.
 pub fn before_another_version(dir: &Path, records: &Records) -> Result<()> {
     let was = records.about("version")?;
-    if was.as_deref() == Some(VERSION) { return Ok(()) }
+    if was.as_deref() == Some(version()) { return Ok(()) }
     if let Some(was) = was {
-        let name = format!("{BEFORE}{VERSION}.db");
+        let name = format!("{BEFORE}{}.db", version());
         match makes_folder(dir).and_then(|at| makes(records, &at.join(&name)).map(|()| at)) {
             Ok(at) => {
                 for old in std::fs::read_dir(&at).into_iter().flatten().flatten().filter(|f| f.file_name().to_str().is_some_and(|n| n.starts_with(BEFORE) && n != name)) { let _ = std::fs::remove_file(old.path()); }
-                println!("The control plane was {was} and is {VERSION} now. What it kept until now is copied to {}.", at.join(&name).display());
+                println!("The control plane was {was} and is {} now. What it kept until now is copied to {}.", version(), at.join(&name).display());
             }
             Err(e) => eprintln!("No copy was made before this version uses what the control plane keeps: {e}"),
         }
     }
-    records.note("version", VERSION)
+    records.note("version", version())
 }
 
 /// One asked for: to this file, or named by the moment beside the others. Where it is.
@@ -105,6 +105,7 @@ pub fn puts_back(dir: &Path, copy: &Path, seal: Seal) -> Result<Option<PathBuf>>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::VERSION;
     use crate::files::tests::Folder;
     use futures::executor::block_on;
     use superci_core::io::Store;

@@ -67,6 +67,7 @@ fn one(here: &Here, door: &Room, long: &Room, mut stream: TcpStream, peer: IpAdd
         let r = match here.wrong() { None => Response::text(200, "ok"), Some(_) => Response::text(503, "This control plane does not work as it should. Its log says why.") };
         return wire::write(&mut stream, &r, bare)
     }
+    if here.is_tried() { return wire::write(&mut stream, &Response::text(503, "The control plane is being updated. Try again in a moment.").with_header("retry-after", "5"), bare) }
     let peer = if direct { peer.to_canonical().to_string() } else { String::new() };
     let Some(r) = asked.of(here.at(), &peer) else { return wire::write(&mut stream, &Response::text(400, "That is no path here."), bare) };
     let (mut r, left) = here.answers(r);
@@ -120,6 +121,24 @@ mod tests {
         assert_eq!((comes_to(&OPEN, HEALTH), comes_to(&FULL, HEALTH)), (String::new(), String::new()));
         // One that did not come after all is nobody's.
         comes(&here, &OPEN, Err(std::io::Error::other("too many open files")));
+        assert!(here.stops(ENDS_WITHIN));
+    }
+
+    /// On trial, it says whether it works, and answers nobody else: nor does it look after anything.
+    #[test]
+    fn one_on_trial_answers_nobody_yet() {
+        static OPEN: Room = Room::of(9, 9);
+        let f = Folder::new();
+        let here = crate::here::tests::tried(&f, "https://door.test");
+        let asked = |path: &str| { let (theirs, ours) = says(&format!("GET {path} HTTP/1.1\r\nhost: door.test\r\n\r\n")); comes(&here, &OPEN, Ok((ours, "127.0.0.1:9".parse().unwrap()))); hears(theirs) };
+        let (ready, health) = (asked("/ready"), asked("/health"));
+        assert!(ready.contains(" 200 ") && health.contains(" 503 ") && health.contains("retry-after: 5") && health.contains("being updated"), "{ready} {health}");
+        here.looks_for_itself();
+        let swept = || here.records.about("swept_ms").unwrap().is_some();
+        assert!(!swept());
+        here.goes_live();
+        for _ in 0..500 { if swept() { break } std::thread::sleep(Duration::from_millis(20)) }
+        assert!(swept() && asked("/health").contains(" 200 "));
         assert!(here.stops(ENDS_WITHIN));
     }
 

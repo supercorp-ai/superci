@@ -855,3 +855,42 @@ fn gitlab_says_who_somebody_is_by_their_name() {
     g.fail("POST", "/oauth/token", 503);
     assert_eq!(token(), 503);
 }
+
+/// Of somebody blocked GitLab fails to say anything, and what it is asked with is spent by that.
+#[test]
+fn gitlab_fails_at_what_it_is_asked_of_somebody_it_blocked() {
+    let g = GitHub::default();
+    g.gitlab.somebody(22, "finn", "Finn Berg", Some("developer"));
+    let (id, secret) = crate::people::APPLICATION;
+    let back = "https://ci.acme.dev/back";
+    let gives = |with: &[(&str, &str)]| ask(&g, "POST", "https://gitlab.com/oauth/token", &form_of(&[&[("client_id", id), ("client_secret", secret), ("redirect_uri", back)], with].concat()));
+    let whose = |token: &str| { let r = block_on(g.send(Request::new("GET", "https://gitlab.com/oauth/userinfo").with_header("authorization", &format!("Bearer {token}")))).unwrap(); (r.status, r.body_text()) };
+    let came = url::Url::parse(&g.gitlab.signs_in(&format!("https://gitlab.com/oauth/authorize?client_id={id}&redirect_uri={back}&state=s1"), "finn")).unwrap();
+    let code = came.query_pairs().find(|(k, _)| k == "code").unwrap().1.into_owned();
+    let (status, given) = gives(&[("grant_type", "authorization_code"), ("code", &code)]);
+    let given: Value = serde_json::from_str(&given).unwrap();
+    let (token, renews) = (given["access_token"].as_str().unwrap(), [("grant_type", "refresh_token"), ("refresh_token", given["refresh_token"].as_str().unwrap())]);
+    assert_eq!((status, whose(token).0), (200, 200));
+    g.gitlab.blocks("finn");
+    let failed = |(status, page): (u16, String)| status == 500 && page.contains("Something went wrong (500)");
+    assert!(failed(whose(token)) && failed(gives(&renews)));
+    let (status, why) = gives(&renews);
+    assert!(status == 400 && why.contains("invalid_grant"), "{status} {why}");
+    assert_eq!(whose(token), (401, String::new()));
+}
+
+/// What a Gitea says of its users anybody may ask by their name, and of its version; and no token and no renewal is good that
+/// it did not give.
+#[test]
+fn a_gitea_says_who_somebody_is_by_their_name() {
+    let g = GitHub::default();
+    g.gitea.somebody(31, "ivy", "Ivy Cole", Some("owner"));
+    let at = |method: &str, path: &str, body: &[u8]| ask(&g, method, &format!("https://gitea.com{path}"), body);
+    let (status, ivy) = at("GET", "/api/v1/users/ivy", b"");
+    assert!(status == 200 && ivy.contains(r#""full_name":"Ivy Cole""#), "{status} {ivy}");
+    assert_eq!(at("GET", "/api/v1/version", b""), (200, r#"{"version":"29.0.0"}"#.to_string()));
+    let renews = form_of(&[("client_id", crate::people::AT_GITEA.0), ("client_secret", crate::people::AT_GITEA.1), ("grant_type", "refresh_token"), ("refresh_token", "another")]);
+    let (status, why) = at("POST", "/login/oauth/access_token", &renews);
+    assert!(status == 400 && why.contains("unable to parse refresh token"), "{status} {why}");
+    assert_eq!(at("GET", "/login/oauth/userinfo", b""), (401, "Failed to authenticate user\n".to_string()));
+}

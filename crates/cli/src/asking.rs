@@ -34,6 +34,8 @@ pub fn needs(method: &str, path: &str) -> Role {
     match (method, path) {
         // Pages and what they read; a file checked; and each person's own keys and computers.
         ("GET", "/" | "/job/view" | "/job/raw" | "/job/tests" | "/run/artifact" | "/workflows/idle" | "/join") | ("POST", "/workflows/check" | "/people/key" | "/people/key/end" | "/people/computer") => Role::Viewer,
+        // (What is of this computer alone, where that is whose pages they are.)
+        ("POST", "/signout" | "/plane/server" | "/plane/signin" | "/workspaces" | "/workspaces/rename" | "/workspaces/remove") | ("GET", "/oauth/callback" | "/workspaces") if crate::place::here().workspaces() => Role::Viewer,
         // A run stopped, and what is made again by itself.
         ("POST", "/run/cancel" | "/caches/delete" | "/images/forget" | "/xcodes/again" | "/hosts/clear") => Role::Operator,
         _ => Role::Admin,

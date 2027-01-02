@@ -73,7 +73,19 @@ impl Vendor {
     /// system, architecture and Ubuntu (when it names one), at least the memory it names, and its CPUs, or with
     /// `bigger` the fewest above them. No size named: what GitHub's `ubuntu-latest` is, 2 CPUs or the fewest above (1 only
     /// where that is all it has), on its Ubuntu where the service has it. None: no such machine here, or it is pinned to SuperCI's own clouds.
-    pub fn machine(&'static self, s: &Spec, bigger: bool, at_ms: u64) -> Option<&'static Machine> {
+    pub fn machine(&'static self, s: &Spec, bigger: bool, at_ms: u64) -> Option<&'static Machine> { self.among(self.picked(), s, bigger, at_ms) }
+
+    /// Why a job of this machine does not go there: it has none such, or one that only its own label brings a job to (a
+    /// larger plan's, a beta's), which is not chosen for anybody.
+    pub fn has_none(&'static self, s: &Spec, at_ms: u64) -> String {
+        match self.among(self.labeled().filter(|m| m.by_label_only), s, false, at_ms) {
+            Some(m) => format!("{} runs that only for a job that says `runs-on: {}` itself", self.name, m.label),
+            None => format!("{} has no machine for {}", self.name, s.describe()),
+        }
+    }
+
+    /// The machine for a job as asked among these of its machines (see `machine`).
+    fn among(&'static self, of: impl Iterator<Item = &'static Machine>, s: &Spec, bigger: bool, at_ms: u64) -> Option<&'static Machine> {
         if pinned(s).is_some() || s.cloud.as_deref().is_some_and(|c| c != self.word) { return None }
         // (Nested virtualisation, as each machine says: GitHub's x64 Linux runners have it.)
         let nested = |m: &&Machine| !s.nested_virt || m.nested_virt();
@@ -81,7 +93,7 @@ impl Vendor {
         let offered = |m: &&Machine| m.until_ms.is_none_or(|u| u > at_ms);
         let fits = |m: &&Machine| m.os == s.os() && m.arch == s.arch() && s.machine_image().is_none_or(|u| u == m.ubuntu || has_xcode(s, m)) && s.ram_gb.is_none_or(|r| m.ram_gb >= r) && nested(m) && offered(m);
         let size = |m: &&Machine| s.cpu.is_none_or(|c| m.cpu == c || (bigger && m.cpu > c));
-        let mut found: Vec<&'static Machine> = self.picked().filter(fits).filter(size).collect();
+        let mut found: Vec<&'static Machine> = of.filter(fits).filter(size).collect();
         // (No size named: as GitHub's own. On Arm, whose `-arm` labels each name an Ubuntu, the service's first.)
         let plain = s.cpu.is_none() && s.ram_gb.is_none();
         found.sort_by_key(|m| (plain && m.cpu < 2, m.cpu, plain && m.arch == "x64" && m.ubuntu != crate::spec::UBUNTUS[0]));
@@ -206,11 +218,11 @@ pub fn until_charged(v: &'static Vendor, at_ms: u64) -> &'static str { if reload
 /// plan it cannot see, prepaid credit bought again by itself).
 pub fn limit_set_there(v: &'static Vendor, at_ms: u64) -> bool { v.cap == Cap::Budget && minutes_left(v, "free", 0.0, at_ms).is_none() }
 
-/// What happens past a vendor's free amount where SuperCI counts none of it, in words: jobs use what was paid there (or
-/// the plan), else it stops.
+/// What happens past a vendor's free amount where SuperCI counts none of it, in words: jobs use what was paid there (a
+/// plan, or credit), else it stops.
 pub fn past_it(v: &'static Vendor, at_ms: u64) -> &'static str {
     if limit_set_there(v, at_ms) { "past that it may charge: set a limit there" }
-    else if v.free_words(at_ms) == "none" { "jobs use the credit you buy there" }
+    else if v.free_words(at_ms) == "none" { "jobs use the plan or credit you pay for there" }
     else { "it stops by itself unless you pay there" }
 }
 
@@ -340,6 +352,11 @@ mod tests {
         let (v, m) = of_label("blacksmith-6vcpu-macos-15").unwrap();
         assert_eq!((v.word, m.label, m.by_label_only, v.usd_min(m, T)), ("blacksmith", "blacksmith-6vcpu-macos-latest", true, 0.08));
         assert_eq!(of_label("groundbox-arm").map(|(_, m)| m.cpu), Some(4));
+        // A job that only such a machine fits is told its label; where none of them fits either, that there is none.
+        let none = |word: &str, asked: &str| super::vendor(word).unwrap().has_none(&spec(asked), T);
+        assert_eq!([none("groundbox", "superci/cpu=32"), none("blacksmith", "superci/os=macos"), none("groundbox", "superci/cpu=64")], [
+            "Groundbox runs that only for a job that says `runs-on: groundbox-32vcpu-ubuntu-2404` itself",
+            "Blacksmith runs that only for a job that says `runs-on: blacksmith-6vcpu-macos-latest` itself", "Groundbox has no machine for 64 CPU"]);
     }
 
     #[test]
@@ -503,7 +520,7 @@ mod tests {
         // Luxor and BlinkVM charge a card there for more once $5 is left: a free-only row's jobs stop before that.
         assert_eq!(["luxor", "blinkvm"].map(of), [(false, Some(95.0), Room::Credit(95.0)), (false, Some(5.0), Room::Credit(5.0))]);
         assert_eq!(["luxor", "blinkvm", "avrea", "blacksmith"].map(|w| reload_under(vendor(w).unwrap(), T)), [Some(5.0), Some(5.0), None, None]);
-        assert_eq!(["compilerdev", "macci", "namespace", "celesto"].map(|w| past_it(vendor(w).unwrap(), T)), ["past that it may charge: set a limit there", "jobs use the credit you buy there", "it stops by itself unless you pay there", "it stops by itself unless you pay there"]);
+        assert_eq!(["compilerdev", "macci", "namespace", "celesto"].map(|w| past_it(vendor(w).unwrap(), T)), ["past that it may charge: set a limit there", "jobs use the plan or credit you pay for there", "it stops by itself unless you pay there", "it stops by itself unless you pay there"]);
         // Given once, StarSling's minutes and Luxor's credit: not anew each month as Blacksmith's and Ubicloud's; a
         // trial's end, and one that stops by itself, are the vendor's.
         assert_eq!(["starsling", "luxor", "blacksmith", "ubicloud", "craci", "latchkey"].map(|w| given_once(vendor(w).unwrap(), T)), [true, true, false, false, false, false]);
@@ -554,7 +571,7 @@ mod tests {
         assert_eq!([named("gaara-8v"), named("gaara"), named("gaara-16v")], [Some(("gaara", "gaara-8v", 8, 16)), Some(("gaara", "gaara-4v", 4, 8)), None]);
         // By the second: 90 seconds of 4 CPUs are a minute and a half.
         let m = gaara.machine(&spec("superci/cpu=4"), false, at).unwrap();
-        assert!((gaara.billed_minutes(m, 90_000, at) - 1.5).abs() < 1e-9 && (gaara.usd(m, 90_000, at) - 0.00075).abs() < 1e-9);
+        assert!((gaara.billed_minutes(m, 90_000, at) - 1.5).abs() < 1e-9 && (gaara.usd(m, 90_000, at) - 0.00045).abs() < 1e-9);
         assert_eq!((gaara.free_words(at), gaara.longest_min(at), gaara.app), ("none".to_string(), 360, Some("gaara-ci")));
     }
 

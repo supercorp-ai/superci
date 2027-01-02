@@ -336,7 +336,7 @@ jobs:
           k="$RUNNER_TEMP/host-signing.pem"
           printf '%s\n' "$HOST_SIGNING_KEY" > "$k"
           # (The key superci-host carries is this one's public half.)
-          carried=$(sed -n 's/^const SIGNED_BY: &str = "\(.*\)";$/\1/p' crates/host/src/update.rs)
+          carried=$(sed -n 's/^pub const SIGNED_BY: &str = "\(.*\)";$/\1/p' crates/core/src/updates.rs)
           [ "$(openssl ec -in "$k" -pubout -outform DER 2>/dev/null | tail -c 65 | od -An -tx1 | tr -d ' \n')" = "$carried" ] || { echo "HOST_SIGNING_KEY is not the key superci-host carries." >&2; exit 1; }
           grep -q "\"$carried\"" npm-host/bin/superci-host.js || { echo "@superci/host carries another key than superci-host." >&2; exit 1; }
           openssl dgst -sha256 -sign "$k" host/${{ matrix.file }} | base64 | tr -d '\n' > host/${{ matrix.file }}.sig
@@ -457,7 +457,7 @@ jobs:
           [ -n "$HOST_SIGNING_KEY" ] || { echo "No HOST_SIGNING_KEY secret: computers would refuse this release's superci-host." >&2; exit 1; }
           k="$RUNNER_TEMP/host-signing.pem"
           printf '%s\n' "$HOST_SIGNING_KEY" > "$k"
-          carried=$(sed -n 's/^const SIGNED_BY: &str = "\(.*\)";$/\1/p' crates/host/src/update.rs)
+          carried=$(sed -n 's/^pub const SIGNED_BY: &str = "\(.*\)";$/\1/p' crates/core/src/updates.rs)
           [ "$(openssl ec -in "$k" -pubout -outform DER 2>/dev/null | tail -c 65 | od -An -tx1 | tr -d ' \n')" = "$carried" ] || { echo "HOST_SIGNING_KEY is not the key superci-host carries." >&2; exit 1; }
           cd host
           for f in superci-host-windows-x64.exe SuperCI-windows-x64-setup.exe; do
@@ -587,8 +587,52 @@ jobs:
           [ "$(tail -1 code.txt | tr -d '\r')" = "200" ]
           grep -q 'SuperCI' page.html
 
+  control-plane-files:
+    # The control plane's own programs, as one on a server takes them to bring itself to this release: signed, as
+    # superci-host's are. (Named as those are: they go on the release together.)
+    needs: cli
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: control-plane-x86_64-unknown-linux-musl
+          path: x64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: control-plane-aarch64-unknown-linux-musl
+          path: arm64
+      - name: Signed with SuperCI's release key (none is taken without it)
+        env:
+          HOST_SIGNING_KEY: ${{ secrets.HOST_SIGNING_KEY }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          [ -n "$HOST_SIGNING_KEY" ] || { echo "No HOST_SIGNING_KEY secret: servers would refuse this release's control plane." >&2; exit 1; }
+          k="$RUNNER_TEMP/host-signing.pem"
+          printf '%s\n' "$HOST_SIGNING_KEY" > "$k"
+          carried=$(sed -n 's/^pub const SIGNED_BY: &str = "\(.*\)";$/\1/p' crates/core/src/updates.rs)
+          [ "$(openssl ec -in "$k" -pubout -outform DER 2>/dev/null | tail -c 65 | od -An -tx1 | tr -d ' \n')" = "$carried" ] || { echo "HOST_SIGNING_KEY is not the key the control plane carries." >&2; exit 1; }
+          mkdir host
+          for cpu in x64 arm64; do
+            f=host/superci-control-plane-linux-$cpu
+            cp $cpu/superci-control-plane "$f"
+            openssl dgst -sha256 -sign "$k" "$f" | base64 | tr -d '\n' > "$f.sig"
+          done
+          rm "$k"
+          chmod +x host/superci-control-plane-linux-x64
+          [ "$(host/superci-control-plane-linux-x64 version)" = "superci-control-plane $RELEASE_VERSION" ]
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: host-control-plane
+          path: host/
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
-    needs: [tested, pack, windows, host, host-windows, app-linux]
+    needs: [tested, pack, windows, host, host-windows, app-linux, control-plane-files]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -809,6 +853,14 @@ jobs:
           chmod +x control-plane/*/superci-control-plane cli/superci
           docker build -t tried control-plane
           control-plane/check.sh tried cli/superci "$RELEASE_VERSION"
+      # (From the release's own page, as on anyone's server. Passed by where the last one cannot: one from before this, or
+      # none that anybody may pull.)
+      - name: The last release brings itself to this one
+        run: |
+          if ! docker pull -q "$IMAGE:latest"; then echo "::notice::There is no last release of it to try"; exit 0; fi
+          if ! docker run --rm "$IMAGE:latest" help | grep -q SUPERCI_UPDATES; then echo "::notice::The last release does not update itself"; exit 0; fi
+          [ "$(docker run --rm "$IMAGE:latest" version)" != "superci-control-plane $RELEASE_VERSION" ] || exit 0
+          control-plane/check-update.sh "$IMAGE:latest" cli/superci "$RELEASE_VERSION"
       - name: Put it on ghcr.io, for both kinds of processor
         env:
           GH_TOKEN: ${{ github.token }}

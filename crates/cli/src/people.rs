@@ -3,13 +3,14 @@
 use crate::host::net;
 use std::time::Duration;
 use crate::Result;
+pub use superci_core::signin::{gitea_id, github_id, place_of};
 
 /// Who that is, as `superci_core::people` keeps them.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Found { pub id: String, pub name: String, pub login: String, pub picture: String }
 
 /// Where people sign in, by the word a form or a command says it with.
-pub const WITH: [(&str, &str); 3] = [("github", "GitHub"), ("gitlab", "GitLab"), ("tailscale", "Tailscale")];
+pub const WITH: [(&str, &str); 4] = [("github", "GitHub"), ("gitlab", "GitLab"), ("gitea", "Gitea"), ("tailscale", "Tailscale")];
 
 /// What one of those is called.
 pub fn with_name(with: &str) -> &'static str { WITH.iter().find(|(w, _)| *w == with).map_or("There", |(_, name)| name) }
@@ -19,17 +20,17 @@ fn could_be(with: &str, login: &str) -> bool {
     let of = |also: &[u8]| login.bytes().all(|b| b.is_ascii_alphanumeric() || also.contains(&b));
     match with {
         "github" => (1..=100).contains(&login.len()) && of(b"-_"),
-        "gitlab" => (1..=255).contains(&login.len()) && of(b"-_."),
+        "gitlab" | "gitea" => (1..=255).contains(&login.len()) && of(b"-_."),
         // (An address, or a name with what they sign in to Tailscale with: `ann@github`. It begins with no `@`, see `find`.)
         _ => login.len() <= 190 && of(b"-_.+@") && login.split_once('@').is_some_and(|(_, at)| !at.is_empty() && !at.contains('@')),
     }
 }
 
 /// Somebody by their name there. `api`: that place's address for programs (`https://api.github.com`,
-/// `https://gitlab.com/api/v4`); `token`: one it takes, where whoever asks has one (without: what anyone may look up).
+/// `https://gitlab.com/api/v4`, `https://git.acme.dev/api/v1`); `token`: one it takes, where whoever asks has one (without: what anyone may look up).
 pub fn find(with: &str, api: &str, host: &str, login: &str, token: Option<&str>) -> Result<Found> {
     let login = login.trim().trim_start_matches('@');
-    if !WITH.iter().any(|(w, _)| *w == with) { return Err("Say where they sign in: github, gitlab or tailscale".into()) }
+    if !WITH.iter().any(|(w, _)| *w == with) { return Err("Say where they sign in: github, gitlab, gitea or tailscale".into()) }
     if !could_be(with, login) { return Err(if with == "tailscale" { "Say their address there: ann@acme.dev".into() } else { format!("Say their name on {}: ann", with_name(with)) }) }
     if with == "tailscale" { let login = login.to_lowercase(); return Ok(Found { id: format!("ts:{login}"), name: login.split('@').next().unwrap_or_default().to_string(), login, picture: String::new() }) }
     let nobody = || format!("{} has nobody called {login}.", with_name(with));
@@ -41,6 +42,8 @@ pub fn find(with: &str, api: &str, host: &str, login: &str, token: Option<&str>)
         match r.status().as_u16() {
             200 => serde_json::from_str(&r.body_mut().read_to_string().map_err(|e| e.to_string())?).map(Some).map_err(|e| e.to_string()),
             404 => Ok(None),
+            // (A Gitea may show its people only to those signed in there.)
+            401 | 403 if with == "gitea" => Err("This Gitea shows its people to nobody who is not signed in there. They sign in here once first, and then their role can be changed.".into()),
             403 | 429 => Err(format!("{} answers no more questions for now: try again in a while.", with_name(with))),
             s => Err(format!("{} answered {s}.", with_name(with))),
         }
@@ -54,18 +57,23 @@ pub fn find(with: &str, api: &str, host: &str, login: &str, token: Option<&str>)
         let login = text(&v, "login");
         return Ok(Found { id: github_id(host, id), name: named(&v, &login), login, picture: text(&v, "avatar_url") })
     }
+    if with == "gitea" {
+        let (v, id) = read(format!("{api}/users/{login}"))?.and_then(|v| v["id"].as_u64().map(|id| (v, id))).ok_or_else(nobody)?;
+        let login = text(&v, "login");
+        let name = Some(text(&v, "full_name")).filter(|n| !n.trim().is_empty()).unwrap_or(login.clone());
+        return Ok(Found { id: gitea_id(host, id), name, login, picture: text(&v, "avatar_url") })
+    }
     let v = read(format!("{api}/users?username={login}"))?.unwrap_or_default();
     let v = v.as_array().and_then(|a| a.iter().find(|u| u["username"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(login)))).cloned().ok_or_else(nobody)?;
     let login = text(&v, "username");
     Ok(Found { id: format!("gl:{host}:{}", v["id"].as_u64().ok_or_else(nobody)?), name: named(&v, &login), login, picture: text(&v, "avatar_url") })
 }
 
-/// Someone on GitHub, for good (one's own GitHub server's people are its own).
-pub fn github_id(host: &str, id: u64) -> String { if host == "github.com" { format!("gh:{id}") } else { format!("gh:{host}:{id}") } }
+
 
 /// Somebody on github.com, gitlab.com or in a tailnet, as anyone may look them up.
 pub fn anyone(with: &str, login: &str) -> Result<Found> {
-    match with { "gitlab" => find(with, "https://gitlab.com/api/v4", "gitlab.com", login, None), _ => find(with, "https://api.github.com", "github.com", login, None) }
+    match with { "gitea" => Err("Say on which Gitea: nobody knows them by that name alone.".into()), "gitlab" => find(with, "https://gitlab.com/api/v4", "gitlab.com", login, None), _ => find(with, "https://api.github.com", "github.com", login, None) }
 }
 
 #[cfg(test)]
@@ -89,7 +97,14 @@ mod tests {
         let at = |with: &str, login: &str, status: u16, body: &'static str| find(with, &superci_testkit::front("http://127.0.0.1:1", move |_, _, _, _| (status, body.as_bytes().to_vec())), "gitlab.acme.dev", login, Some("t"));
         let ann = at("gitlab", "@Ann.Smith", 200, r#"[{ "id": 2, "username": "ann.smithson" }, { "id": 3, "username": "ann.smith", "name": " ", "avatar_url": null }]"#);
         assert_eq!(ann, Ok(Found { id: "gl:gitlab.acme.dev:3".into(), name: "ann.smith".into(), login: "ann.smith".into(), picture: String::new() }));
+        // (A Gitea has no name for somebody who gave none; and one that shows its people to nobody says so.)
+        for (body, name) in [(r#"{ "id": 4, "login": "ann", "full_name": "Ann Smith", "avatar_url": "https://git.acme.dev/avatars/1" }"#, "Ann Smith"), (r#"{ "id": 4, "login": "ann", "full_name": " ", "avatar_url": "https://git.acme.dev/avatars/1" }"#, "ann")] {
+            assert_eq!(at("gitea", "ann", 200, body), Ok(Found { id: "gt:gitlab.acme.dev:4".into(), name: name.into(), login: "ann".into(), picture: "https://git.acme.dev/avatars/1".into() }));
+        }
+        for status in [401, 403] { assert!(at("gitea", "ann", status, "{}").is_err_and(|e| e.starts_with("This Gitea shows its people to nobody who is not signed in there.")), "{status}") }
+        assert!(anyone("gitea", "ann").is_err_and(|e| e.starts_with("Say on which Gitea")));
         for (with, status, body, says) in [
+            ("gitea", 404, "{}", "Gitea has nobody called ann."), ("gitea", 200, r#"{ "login": "ann" }"#, "Gitea has nobody called ann."), ("gitea", 502, "", "Gitea answered 502."),
             ("gitlab", 200, "[]", "GitLab has nobody called ann."), ("gitlab", 200, r#"[{ "username": "ann" }]"#, "GitLab has nobody called ann."), ("gitlab", 404, "{}", "GitLab has nobody called ann."),
             ("github", 404, "{}", "GitHub has nobody called ann."), ("github", 200, r#"{ "id": 9, "login": "ann", "type": "Organization" }"#, "GitHub has nobody called ann."), ("github", 200, r#"{ "login": "ann", "type": "User" }"#, "GitHub has nobody called ann."),
             ("github", 403, "{}", "GitHub answers no more questions for now: try again in a while."), ("gitlab", 429, "{}", "GitLab answers no more questions for now: try again in a while."), ("gitlab", 502, "", "GitLab answered 502."), ("github", 502, "", "GitHub answered 502.")] {

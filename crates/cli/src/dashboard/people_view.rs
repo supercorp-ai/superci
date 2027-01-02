@@ -24,6 +24,8 @@ pub(crate) fn from_words(from: &str) -> String {
     match (kind, at.split_once('/')) {
         ("github", None) => format!("{at} on GitHub"),
         ("gitlab", Some(("gitlab.com", group))) => format!("{group} on GitLab"),
+        // (A Gitea may be at a path of its host: the organization is the last of it.)
+        ("gitea", Some(_)) => at.rsplit_once('/').map(|(place, org)| format!("{org} on {place}")).unwrap_or_default(),
         ("github" | "gitlab", Some((host, of))) => format!("{of} on {host}"),
         ("tailscale", _) => format!("@{at} on Tailscale"),
         _ => from.to_string(),
@@ -31,7 +33,7 @@ pub(crate) fn from_words(from: &str) -> String {
 }
 
 /// Where someone signs in, by what their id begins with.
-fn signs_in_with(id: &str) -> &'static str { match id.split(':').next() { Some("gh") => "GitHub", Some("gl") => "GitLab", _ => "Tailscale" } }
+fn signs_in_with(id: &str) -> &'static str { match id.split(':').next() { Some("gh") => "GitHub", Some("gl") => "GitLab", Some("gt") => "Gitea", _ => "Tailscale" } }
 
 /// A name as it may stand in what a button asks before it does something (within a script's quotes, within an
 /// attribute's): its letters, digits and a few marks.
@@ -71,12 +73,12 @@ impl Dashboard {
     /// Settings' Access: the CI's people, and the keys and computers that reach it.
     pub(super) fn access_cards(&self, v: &PlaneView) -> String {
         let keys = cloudflare::plane_get(v.plane.url(), &self.status_key, "/keys").ok();
-        let me = asking::who();
-        let cards = match of(&v.plane, &self.status_key).filter(|p| me.is_some() || !p.list.is_empty()) {
-            Some(p) => format!("{}{}{}{}{}", people_card(&p, me.as_ref()), place::here().ways(), keys_card(keys.as_ref(), me.as_ref()), computers_card(keys.as_ref(), &p.access, me.as_ref(), &self.status_secret, v.plane.url()), place::here().signed_in()),
+        let (me, with) = (asking::who(), signs_in::words_of(v));
+        let cards = match of(&v.plane, &self.status_key).filter(|p| me.is_some() || !p.list.is_empty() || !with.is_empty()) {
+            Some(p) => format!("{}{}{}{}{}", people_card(&p, me.as_ref(), with), place::here().ways(), keys_card(keys.as_ref(), me.as_ref()), computers_card(keys.as_ref(), &p.access, me.as_ref(), &self.status_secret, self.person_at(v.plane.url()).map(|p| joined::key_id(&p.key)).as_deref(), v.plane.url()), place::here().signed_in()),
             None => self.keys_card(keys.as_ref()),
         };
-        format!("{cards}{}", share_view::card(keys.as_ref()))
+        format!("{cards}{}{}", self.sign_ins_card(v), share_view::card(keys.as_ref()))
     }
 
     /// What Access changes: each asked of the control plane, as whoever asks, in its own words when it does not.
@@ -95,7 +97,8 @@ impl Dashboard {
         let id = field("id");
         let said = match path {
             "/people/add" => {
-                let who = match place::here().person(&field("with"), field("login").trim()) { Ok(p) => p, Err(e) => return Ok(message(400, "Not added", &esc(&e))) };
+                let seen = status_soon(plane.url(), &self.status_key).unwrap_or_default();
+                let who = match signs_in::person(&seen, &field("with"), field("login").trim()).unwrap_or_else(|| place::here().person(&field("with"), field("login").trim())) { Ok(p) => p, Err(e) => return Ok(message(400, "Not added", &esc(&e))) };
                 send("POST", "/people", serde_json::json!({ "id": who.id, "name": who.name, "login": who.login, "picture": who.picture, "role": role("role") }))
             }
             "/people/role" => send("POST", "/people", serde_json::json!({ "id": id, "role": role("role") })),
@@ -141,7 +144,8 @@ impl Dashboard {
 }
 
 /// Who is in, each with their role; who comes in by themselves; and adding someone.
-fn people_card(p: &People, me: Option<&asking::Person>) -> String {
+/// `with`: what they sign in to the control plane itself with.
+fn people_card(p: &People, me: Option<&asking::Person>, with: Vec<&'static str>) -> String {
     let admin = asking::may(Role::Admin);
     let rows: String = p.list.iter().filter(|w| admin || w.role.is_some()).map(|w| {
         let mine = me.is_some_and(|m| m.id == w.id);
@@ -173,9 +177,9 @@ fn people_card(p: &People, me: Option<&asking::Person>) -> String {
     }).collect();
     let comes = if comes.is_empty() { String::new() } else { format!(r#"<div class="list-head set-head sub"><h2>Who comes in by themselves</h2></div><div class="set-rows">{comes}</div>"#) };
     // (Added before they first signed in, with what they sign in with here.)
-    let with = place::here().signs_in();
-    let with: Vec<&str> = if with.is_empty() { [("github", "github:"), ("gitlab", "gitlab:"), ("tailscale", "tailscale:")].into_iter().filter(|(_, at)| froms.iter().any(|f| f.starts_with(at))).map(|(w, _)| w).collect() } else { with };
-    let name = |w: &str| match w { "github" => "GitHub", "gitlab" => "GitLab", _ => "Tailscale" };
+    let with = if with.is_empty() { place::here().signs_in() } else { with };
+    let with: Vec<&str> = if with.is_empty() { [("github", "github:"), ("gitlab", "gitlab:"), ("gitea", "gitea:"), ("tailscale", "tailscale:")].into_iter().filter(|(_, at)| froms.iter().any(|f| f.starts_with(at))).map(|(w, _)| w).collect() } else { with };
+    let name = crate::people::with_name;
     let which = if with.len() == 1 { format!(r#"<input type="hidden" name="with" value="{}">"#, with[0]) } else { format!(r#"<label>Signs in with<select name="with">{}</select></label>"#, with.iter().map(|w| format!(r#"<option value="{w}">{}</option>"#, name(w))).collect::<String>()) };
     let hint = if with == ["tailscale"] { "ann@acme.dev" } else { "ann" };
     let (add, add_dialog) = if !admin || with.is_empty() { (String::new(), String::new()) } else {
@@ -218,7 +222,7 @@ fn keys_card(keys: Option<&serde_json::Value>, me: Option<&asking::Person>) -> S
 
 /// The computers that reach this CI: people's own, those signed in to the cloud it runs in, and, by itself, the server its
 /// people sign in at.
-fn computers_card(keys: Option<&serde_json::Value>, access: &Access, me: Option<&asking::Person>, mine: &str, plane: &str) -> String {
+fn computers_card(keys: Option<&serde_json::Value>, access: &Access, me: Option<&asking::Person>, mine: &str, its: Option<&str>, plane: &str) -> String {
     let (laptop, server) = (superci_core::icons::icon("TerminalWindow", false), superci_core::icons::icon("HardDrives", false));
     let (mut rows, mut servers) = (String::new(), String::new());
     // (Looked at on the server itself: its own row is this one, and is not taken away from here.)
@@ -227,7 +231,7 @@ fn computers_card(keys: Option<&serde_json::Value>, access: &Access, me: Option<
         let (name, id, last) = (k["name"].as_str().unwrap_or_default(), k["id"].as_str().unwrap_or_default(), used(k["last_ms"].as_u64()));
         if k["kind"] == "device" {
             let whose = k["person_name"].as_str().unwrap_or("Someone");
-            rows.push_str(&row(&laptop, &esc(whose), &esc(&[name.to_string(), left(k["until_ms"].as_u64()), last].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")), &ends(id, &format!("Remove {}? {} is signed out of superci there now.", in_question(name), in_question(whose)))));
+            rows.push_str(&row(&laptop, &esc(whose), &esc(&[name.to_string(), left(k["until_ms"].as_u64()), last].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")), &if its == Some(id) { pill("good", place::here().words().here) } else { ends(id, &format!("Remove {}? {} is signed out of superci there now.", in_question(name), in_question(whose))) }));
         } else {
             let end = if !own.is_empty() && name == own { pill("good", "Running") } else { ends(id, &format!("Remove {}? Nobody can sign in there until it is started again.", in_question(name))) };
             servers.push_str(&row(&server, &esc(name), &esc(&format!("Your team signs in here · {last}")), &end));
@@ -289,16 +293,16 @@ mod tests {
     fn who_is_in_is_read_by_everybody_and_changed_by_an_admin() {
         let access: Access = serde_json::from_value(serde_json::json!({ "at": null, "from": { "github:acme": { "owner": "admin", "member": null }, "tailscale:acme.dev": { "owner": "viewer", "member": "viewer" } } })).unwrap();
         let p = People { list: vec![person("gh:1", "Ann", "Ann", Some("admin"), Some("github:acme")), person("gh:2", "Ben", "", None, Some("github:acme")), person("ts:cyd@acme.dev", "Cyd", "cyd@acme.dev", Some("viewer"), None)], access };
-        let viewer = plain(&as_a(Role::Viewer, |me| people_card(&p, me)));
+        let viewer = plain(&as_a(Role::Viewer, |me| people_card(&p, me, vec![])));
         for says in ["Ann (you)", "Owners: Admins, members: nobody by themselves", "Viewers", "cyd@acme.dev · Added here, signs in with Tailscale"] { assert!(viewer.contains(says), "{says}: {viewer}") }
         assert!(!viewer.contains("Ben") && !viewer.contains("Add someone"), "{viewer}");
-        let admin = as_a(Role::Admin, |me| people_card(&p, me));
+        let admin = as_a(Role::Admin, |me| people_card(&p, me, vec![]));
         assert!(plain(&admin).contains("Ben") && admin.matches(r#"action="/people/remove""#).count() == 2 && admin.contains(r#"name="owner_too" value="1""#) && admin.contains(r#"<select name="with">"#), "{admin}");
         // (With one way to sign in, that is the one somebody is added with.)
         let alone = People { list: vec![], access: serde_json::from_value(serde_json::json!({ "at": null, "from": { "tailscale:acme.dev": { "owner": null, "member": null } } })).unwrap() };
-        let one = as_a(Role::Admin, |me| people_card(&alone, me));
+        let one = as_a(Role::Admin, |me| people_card(&alone, me, vec![]));
         assert!(one.contains(r#"name="with" value="tailscale""#) && one.contains(r#"placeholder="ann@acme.dev""#) && one.contains("Their name on Tailscale") && one.contains("Nobody yet"), "{one}");
-        let nobody = as_a(Role::Admin, |me| people_card(&People { list: vec![], access: Default::default() }, me));
+        let nobody = as_a(Role::Admin, |me| people_card(&People { list: vec![], access: Default::default() }, me, vec![]));
         assert!(nobody.contains("Nobody yet") && !nobody.contains("add-person"), "{nobody}");
     }
 
@@ -316,18 +320,18 @@ mod tests {
             assert!(card.contains("No keys yet") && card.contains(r#"<option value="run">"#) == runs && card.contains("It can do what you may, and only this.") == (role == Role::Admin), "{card}");
         }
         let at = |at: Option<&str>| Access { at: at.map(str::to_string), ..Default::default() };
-        let mine = plain(&computers_card(Some(&keys), &at(None), None, "A", "https://plane.dev"));
+        let mine = plain(&computers_card(Some(&keys), &at(None), None, "A", None, "https://plane.dev"));
         assert!(mine.contains("Desk") && mine.contains("A computer") && mine.contains("npx @superci/cli join https://plane.dev") && mine.contains("laptop · not used yet") && mine.contains("The team's serverci.acme.devYour team signs in here"), "{mine}");
-        let (with, without) = as_a(Role::Viewer, |me| (computers_card(None, &at(Some("https://ci.acme.dev")), me, "", ""), computers_card(None, &at(None), me, "", "https://plane.dev")));
+        let (with, without) = as_a(Role::Viewer, |me| (computers_card(None, &at(Some("https://ci.acme.dev")), me, "", None, ""), computers_card(None, &at(None), me, "", None, "https://plane.dev")));
         assert!(with.contains("join https://ci.acme.dev") && with.contains("None yet") && !without.contains("Add a computer") && !without.contains("plane.dev"), "{without}");
         // On the server itself: its two keys are one row, which nobody takes away by mistake; another's, left from before, may be.
         struct Server;
         impl place::Place for Server { fn workspaces(&self) -> bool { false } }
         place::OF_THIS_TEST.with(|p| p.set(Some(&Server)));
         let keys = serde_json::json!({ "people": [{ "id": "2123456789abcdef", "kind": "server", "name": "ci.acme.dev" }, { "id": "3123456789abcdef", "kind": "server", "name": "old.acme.dev" }], "devices": [{ "name": "OWN", "device": "Server" }, { "name": "B", "device": "Desk" }] });
-        let page = computers_card(Some(&keys), &at(Some("https://ci.acme.dev")), None, "OWN", "https://plane.dev");
+        let page = computers_card(Some(&keys), &at(Some("https://ci.acme.dev")), None, "OWN", None, "https://plane.dev");
         // (Without a key of its team's yet, its own is the row there is.)
-        let alone = plain(&computers_card(Some(&serde_json::json!({ "people": [], "devices": [{ "name": "OWN", "device": "Server" }] })), &at(Some("https://ci.acme.dev")), None, "OWN", "https://plane.dev"));
+        let alone = plain(&computers_card(Some(&serde_json::json!({ "people": [], "devices": [{ "name": "OWN", "device": "Server" }] })), &at(Some("https://ci.acme.dev")), None, "OWN", None, "https://plane.dev"));
         assert!(alone.contains("ServerSigned in to the CI's cloud"), "{alone}");
         place::OF_THIS_TEST.with(|p| p.set(None));
         let said = plain(&page);

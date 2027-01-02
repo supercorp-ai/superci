@@ -47,7 +47,7 @@ impl Default for Lab {
 }
 
 #[derive(Clone, Default)]
-pub struct Gitea { lab: Arc<Mutex<Lab>>, pub asked: Arc<Mutex<Vec<String>>> }
+pub struct Gitea { lab: Arc<Mutex<Lab>>, /** Whoever has an account there. */ pub people: Arc<Mutex<crate::people::People>>, pub asked: Arc<Mutex<Vec<String>>> }
 
 impl Gitea {
     /// The connection as the CLI keeps it in the control plane's settings (`GITEA`).
@@ -173,6 +173,7 @@ impl Gitea {
         let gone = || Some(Response::new(404, "application/json", json!({ "errors": null, "message": "The target couldn't be found.", "url": format!("{URL}/api/swagger") }).to_string()));
         let mut lab = self.lab.lock().unwrap();
         if let Some((_, _, status)) = lab.failing.iter().find(|(m, part, _)| *m == r.method && r.url.contains(part.as_str())) { return Some(Response::new(*status, "application/json", json!({ "message": format!("{status} refused") }).to_string())) }
+        if let Some(answer) = self.of_people(r, at, &lab.version) { return Some(answer) }
         let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
         // A runner registers (actions-proto's `RunnerService.Register`, in its JSON): a 64-bit number is text there.
         if at == "/api/actions/runner.v1.RunnerService/Register" {

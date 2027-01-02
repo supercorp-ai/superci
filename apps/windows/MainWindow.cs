@@ -394,7 +394,7 @@ public sealed partial class MainWindow : Window
         }
         var total = s["total"]!.AsObject();
         var c = Column("Resources");
-        c.Children.Add(Group("For all jobs", [
+        c.Children.Add(Group("All jobs together", [
             Row("Cores", "", Box(total.Number("cpus"), 1, m.Number("cpus"), v => total["cpus"] = v)),
             Row("Memory", "GB", Box(total.Number("memory_gb"), 2, m.Number("memory_gb"), v => total["memory_gb"] = v)),
             Row("Job disks", $"GB. {a.Text("job_disks")}", Box(s.Number("total_disk_gb"), 14, 16000, v => s["total_disk_gb"] = v)),
@@ -403,7 +403,7 @@ public sealed partial class MainWindow : Window
         // (As the numbers above change, before they are saved.)
         TextBlock Count() => new() { FontSize = 13, FontWeight = StrongWeight };
         var (its, others, held) = (Count(), Count(), Dim(""));
-        var fits = Group("How many fit at once", [Row("Private repositories", "2 cores · 8 GB of memory", its), Row("Public repositories", "4 cores · 16 GB of memory", others)], a.Text("github_sizes"));
+        var fits = Group("How many jobs fit at once", [Row("Private GitHub repository", "2 cores · 8 GB of memory", its), Row("Public GitHub repository", "4 cores · 16 GB of memory", others)], a.Text("github_sizes"));
         // (Whose jobs get no room by the numbers above, on a PC that has it.)
         JsonNode? room = null;
         var words = new TextBlock { TextWrapping = TextWrapping.Wrap };
@@ -415,10 +415,11 @@ public sealed partial class MainWindow : Window
             await Draw();
         });
         (make.Content, make.Visibility) = (words, Visibility.Collapsed);
-        fits.Children.Add(make);
+        // (Why some do not fit, then what allows them.)
         fits.Children.Add(held);
+        fits.Children.Add(make);
         c.Children.Add(fits);
-        c.Children.Add(Group("Each job, at most", [
+        c.Children.Add(Group("Limits for each job", [
             Row("Cores", "", Box(s.Number("cpus"), 1, m.Number("cpus"), v => s["cpus"] = v)),
             Row("Memory", "GB", Box(s.Number("memory_gb"), 2, m.Number("memory_gb"), v => s["memory_gb"] = v)),
             Row("Disk", "GB", Box(s.Number("disk_gb"), 14, 1000, v => s["disk_gb"] = v)),
@@ -459,7 +460,7 @@ public sealed partial class MainWindow : Window
         var c = Column("Images & cache");
         c.Children.Add(Group("", [
             Row("Image", a.Text("image"), image),
-            Row("Caches and artifacts", "The most they may keep. Automatic uses up to half the free disk, leaving at least 30 GB free.", cache),
+            Row("Caches and artifacts", "The most disk space they can use. Automatic uses up to half the free space and leaves at least 30 GB.", cache),
         ]));
         // (What all of it takes now. The image not chosen any more goes once the other is made.)
         var takes = view.Items("takes").Select(r => (UIElement)Row(r.Text("title"), "", new TextBlock { Text = r.Text("detail"), FontSize = 13, FontWeight = StrongWeight })).ToList();
