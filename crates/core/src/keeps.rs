@@ -176,7 +176,9 @@ mod tests {
         let src = include_str!("plane.rs");
         let reads = src.split_once("pub fn read_settings(").unwrap().1.split_once("\n    }\n").unwrap().0;
         let said = |by: &str| reads.split(by).skip(1).filter_map(|r| r.split_once("\")").map(|(name, _)| name.to_string())).collect::<std::collections::BTreeSet<_>>();
-        let (whole, begin) = (said("get(\""), said("named(\""));
+        let (mut whole, begin) = (said("get(\""), said("named(\""));
+        // (Each application to sign in with is read by what it is with: see `signin::applications`.)
+        whole.extend(crate::signin::WITH.iter().map(|w| w.setting().to_string()));
         let elsewhere = ["AWS_RUNNERS", "LAUNCHERS", "MOVE_TOKEN", "ROUTING"];
         assert_eq!(whole.iter().map(String::as_str).filter(|n| !known(n)).collect::<Vec<_>>(), elsewhere);
         assert!(whole.len() == WHOLE.len() + elsewhere.len() && begin.len() == BEGIN.len() - 1, "{whole:?} {begin:?}");

@@ -667,8 +667,8 @@ fn people_sign_in_to_a_server_on_their_dashboard() {
     let (status, _, form) = post(&link, "/signins/github", &[("login", "acme"), ("host", "")]);
     assert_eq!(status, 200, "{}", words(&form));
     let back = served.github.makes(&form);
-    let (status, to, body) = get(&link, &back[back.find("/github/callback").unwrap()..]);
-    assert_eq!((status, to.as_str()), (303, "/?p=signin"), "{}", words(&body));
+    let (status, _, body) = get(&link, &back[back.find("/github/callback").unwrap()..]);
+    assert!(status == 200 && words(&body).contains("The App is made") && body.contains("?p=signin"), "{}", words(&body));
     assert!(page().contains("through the App") && page().contains("Nobody can sign in yet: add yourself as an Admin"), "{}", page());
     for (with, at, id, secret, why) in [("github", "github.com", "i", "s", "gitlab or gitea"), ("gitea", "https://gitea.com", "", "s", "are both on its page"), ("gitea", "https://gitea.com", AT_GITEA.0, "another", "does not know this application")] {
         let (status, _, body) = post(&link, "/signins/put", &[("with", with), ("at", at), ("client_id", id), ("client_secret", secret)]);

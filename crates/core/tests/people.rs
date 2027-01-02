@@ -1512,7 +1512,7 @@ fn somebody_signs_in_at_a_server_and_their_computer_works_as_them() {
         assert_eq!((status, v["person"]["id"].as_str(), v["person"]["role"].as_str(), about(&v["until_ms"], T + 90 * DAY)), (200, Some(id), Some("operator"), true), "{v}");
         let key = v["key"].as_str().unwrap();
         let you = |ci: &Ci| ci.get(key, "/status").1["you"].clone();
-        assert_eq!((you(&ci)["id"].as_str(), you(&ci)["role"].as_str(), ci.get(key, "/keys").1["keys"][0]["name"].as_str()), (Some(id), Some("operator"), Some("Ann's laptop")));
+        assert_eq!((you(&ci)["id"].as_str(), you(&ci)["role"].as_str(), ci.get(key, "/keys").1["people"][0]["name"].as_str()), (Some(id), Some("operator"), Some("Ann's laptop")));
         assert!(ci.store.under("psign:").is_empty() && ci.store.under("pback:").is_empty());
         // As an Admin makes them, from the next request on; and gone, they have nothing here.
         assert_eq!(ci.get(key, "/config").0, 403);
