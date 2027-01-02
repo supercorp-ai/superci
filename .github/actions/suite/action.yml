@@ -82,7 +82,7 @@ runs:
     # can have no timeout; the suites' modules are fetched as they are needed.)
     # (A tool cache the runner can keep a Go in: see the action.)
     - uses: ./.github/actions/tool-cache
-    - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: crates/layers/conformance/go.mod
         cache: false
