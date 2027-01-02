@@ -512,13 +512,15 @@ fn a_change_signed_in_where_no_control_plane_is_yet_says_there_is_none() {
     let account = superci_testkit::Aws::serve();
     let home = common::aws_only(&account);
     for args in [&["secrets", "create", "NPM_TOKEN", "--value-env=HOME"][..], &["secrets", "delete", "NPM_TOKEN", "--confirm"], &["connections", "delete", "gitlab", "--confirm"],
-        &["connections", "create", "github", "acme", "--dry-run"], &["connections", "create", "gitlab"]] {
-        let said = refused(&home, args, &[("SUPERCI_GITLAB_TOKEN", "glpat-for-tests")]);
+        &["connections", "create", "github", "acme", "--dry-run"], &["connections", "create", "gitlab"], &["connections", "delete", "gitea", "--confirm"], &["connections", "create", "gitea", "--url=https://gitea.com"],
+        &["repositories", "list"], &["repositories", "update", "acme/app", "--enabled=true"]] {
+        let said = refused(&home, args, &[("SUPERCI_GITLAB_TOKEN", "glpat-for-tests"), ("SUPERCI_GITEA_TOKEN", "token-for-tests")]);
         assert!(said.contains("There is no control plane yet"), "{args:?}: {said}");
     }
     // Not signed in at all, a GitLab token given.
     let served = serve(|_| {});
     refused(&common::home(&served), &["connections", "create", "gitlab"], &[("SUPERCI_GITLAB_TOKEN", "glpat-for-tests")]);
+    refused(&common::home(&served), &["connections", "create", "gitea", "--url=https://gitea.com"], &[("SUPERCI_GITEA_TOKEN", "token-for-tests")]);
 }
 
 #[test]
@@ -713,7 +715,7 @@ fn what_a_command_needs_that_the_workspace_has_not_is_said_and_nothing_is_done()
     for args in debug.iter().copied().chain([&["accounts", "update", "aws", "--monthly-usd=5"][..], &["accounts", "retrieve", "aws"], &["images", "create", "us-east-1"],
         &["images", "update", "us-east-1"], &["images", "delete", "us-east-1", "--confirm"], &["secrets", "delete", "NPM_TOKEN", "--confirm"], &["secrets", "create", "NPM_TOKEN", "--value-env=HOME"],
         &["runners", "order", "cloudflare"], &["runners", "update", "cloudflare", "--max-jobs=3"], &["machine", "update", "--cpu=4"], &["limits", "update", "--monthly-usd=5"],
-        &["connections", "delete", "gitlab", "--confirm"], &["jobs", "retrieve", "99999"],
+        &["connections", "delete", "gitlab", "--confirm"], &["connections", "delete", "gitea", "--confirm"], &["repositories", "update", "acme/app", "--enabled=true"], &["jobs", "retrieve", "99999"],
         &["queues", "create", "release"], &["queues", "update", "standard", "--max-jobs=4"], &["queues", "delete", "release", "--confirm"]]) {
         refused(&key_only, args, &[]);
     }

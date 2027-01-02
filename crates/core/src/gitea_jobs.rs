@@ -286,7 +286,7 @@ impl<'a> ControlPlane<'a> {
     pub(super) async fn gitea_check(&self, url: &url::Url) -> Result<Response> {
         let q: HashMap<String, String> = url.query_pairs().into_owned().collect();
         let Some(j) = self.gitea_machine(&q).await? else { return Ok(nothing_here()) };
-        if !j.check.as_deref().is_some_and(|c| c.len() >= 16 && q.get("t").is_some_and(|t| safe_eq(t.as_bytes(), c.as_bytes()))) { return Ok(nothing_here()) }
+        if !j.check.as_deref().is_some_and(|c| q.get("t").is_some_and(|t| safe_eq(t.as_bytes(), c.as_bytes()))) { return Ok(nothing_here()) }
         let said = match self.gitea_may_run(&j).await {
             Ok(None) => "ok".to_string(),
             Ok(Some(why)) => format!("no: {}", why.replace(['\r', '\n'], " ")),

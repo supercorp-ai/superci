@@ -236,12 +236,13 @@ fn main() {
 mod tests {
     use super::*;
 
-    /// A GitLab job is never placed on Modal (its jobs need Docker), and were one given, nothing is asked of plane.py.
+    /// A job of GitLab's or Gitea's is never placed on Modal (it needs Docker), and were one given, nothing is asked of plane.py.
     #[test]
-    fn a_gitlab_job_is_refused_a_sandbox() {
-        let bridge = Bridge::new();
-        let work = Work::GitLab { url: "https://gitlab.com".into(), token: "glrt-x".into() };
-        let said = block_on(Sandboxes(&bridge).start("superci-1", &work, 10, Size { cpu: 2, ram_gb: 8, disk_gb: 14, gpu: None }));
-        assert_eq!(said, Err("Modal runs no Docker for GitLab jobs".to_string()));
+    fn a_job_that_needs_docker_is_refused_a_sandbox() {
+        for (work, whose) in [(Work::GitLab { url: "https://gitlab.com".into(), token: "glrt-x".into() }, "GitLab"), (Work::Gitea { runner: "{}".into(), check: None }, "Gitea")] {
+            let bridge = Bridge::new();
+            let said = block_on(Sandboxes(&bridge).start("superci-1", &work, 10, Size { cpu: 2, ram_gb: 8, disk_gb: 14, gpu: None }));
+            assert_eq!(said, Err(format!("Modal runs no Docker for {whose} jobs")));
+        }
     }
 }

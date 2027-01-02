@@ -3716,7 +3716,7 @@ fn a_layer_larger_than_a_chunk_is_copied_into_cloudflares_registry_a_chunk_at_a_
 fn every_command_with_no_control_plane_yet_says_to_set_one_up() {
     let account = superci_testkit::Aws::serve();
     let home = common::aws_only(&account);
-    let lines: [&[&str]; 45] = [&["labels", "ignore", "old"], &["runners", "update", "computers", "--without=x64"], &["runners", "create", "freestyle"], &["runner_images", "create", "own-ci", "--reference=ghcr.io/acme/ci:1"], &["runner_images", "update", "own-ci", "--reference=ghcr.io/acme/ci:2"], &["runner_images", "delete", "own-ci"], &["jobs", "list"], &["jobs", "retrieve", "7"], &["runs", "list"], &["runs", "retrieve", "7"], &["runs", "cancel", "7"], &["runs", "wait", "7"], &["usage", "retrieve"],
+    let lines: [&[&str]; 49] = [&["connections", "create", "gitea", "--url=https://gitea.com"], &["connections", "delete", "gitea", "--confirm"], &["repositories", "list"], &["repositories", "update", "acme/app", "--enabled=true"], &["labels", "ignore", "old"], &["runners", "update", "computers", "--without=x64"], &["runners", "create", "freestyle"], &["runner_images", "create", "own-ci", "--reference=ghcr.io/acme/ci:1"], &["runner_images", "update", "own-ci", "--reference=ghcr.io/acme/ci:2"], &["runner_images", "delete", "own-ci"], &["jobs", "list"], &["jobs", "retrieve", "7"], &["runs", "list"], &["runs", "retrieve", "7"], &["runs", "cancel", "7"], &["runs", "wait", "7"], &["usage", "retrieve"],
             &["artifacts", "list", "--run=7"], &["caches", "retrieve"], &["caches", "update", "--days=3"], &["caches", "delete", "--repo=acme/app", "--confirm"], &["secrets", "list"],
             &["secrets", "delete", "NPM_TOKEN", "--confirm"], &["keys", "list"], &["keys", "create", "agent"], &["keys", "delete", "agent"], &["accounts", "update", "aws", "--monthly-usd=5"],
             &["deliveries", "list"], &["planes", "allow"], &["planes", "update"], &["runners", "create", "aws"], &["runners", "delete", "aws", "--confirm"], &["runners", "order", "aws"],
@@ -3725,7 +3725,7 @@ fn every_command_with_no_control_plane_yet_says_to_set_one_up() {
             &["connections", "create", "gitlab"], &["projects", "list"], &["projects", "update", "7", "--enabled=true"], &["leave", "--confirm"]];
     std::thread::scope(|s| {
         let home = &home;
-        let ran: Vec<_> = lines.iter().map(|args| s.spawn(move || (args, common::command(&home).env("SUPERCI_GITLAB_TOKEN", "glpat-x").env("NPM_VALUE", "x").env("SUPERCI_FREESTYLE_KEY", "x").args(*args).arg("--json").output().unwrap()))).collect();
+        let ran: Vec<_> = lines.iter().map(|args| s.spawn(move || (args, common::command(&home).env("SUPERCI_GITLAB_TOKEN", "glpat-x").env("SUPERCI_GITEA_TOKEN", "x").env("NPM_VALUE", "x").env("SUPERCI_FREESTYLE_KEY", "x").args(*args).arg("--json").output().unwrap()))).collect();
         for r in ran {
             let (args, o) = r.join().unwrap();
             let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_default();

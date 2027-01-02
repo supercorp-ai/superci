@@ -36,11 +36,13 @@ struct Lab {
     /// Runners are registered for any number of jobs, whatever was asked (`keeps_runners`).
     keeps_runners: bool,
     revoked: bool,
+    /// The token's person is an administrator of no repository.
+    administers_none: bool,
 }
 
 impl Default for Lab {
     fn default() -> Lab {
-        Lab { version: "29.0.0".into(), jobs: BTreeMap::new(), runs: BTreeMap::new(), pulls: BTreeMap::new(), logs: BTreeMap::new(), runners: BTreeMap::new(), hooks: BTreeMap::new(), next: 0, failing: vec![], keeps_runners: false, revoked: false }
+        Lab { version: "29.0.0".into(), jobs: BTreeMap::new(), runs: BTreeMap::new(), pulls: BTreeMap::new(), logs: BTreeMap::new(), runners: BTreeMap::new(), hooks: BTreeMap::new(), next: 0, failing: vec![], keeps_runners: false, revoked: false, administers_none: false }
     }
 }
 
@@ -64,6 +66,9 @@ impl Gitea {
 
     /// From now on each runner registered is for any number of jobs, as a Gitea before 1.24 makes them.
     pub fn keeps_runners(&self) { self.lab.lock().unwrap().keeps_runners = true }
+
+    /// The token's person is an administrator of no repository from now on.
+    pub fn administers_none(&self) { self.lab.lock().unwrap().administers_none = true }
 
     pub fn job(&self, id: u64) -> Value { self.lab.lock().unwrap().jobs.get(&id).cloned().unwrap_or_default() }
 
@@ -133,9 +138,9 @@ impl Gitea {
         let id = {
             let mut lab = self.lab.lock().unwrap();
             let r = lab.runners.get(&runner)?.clone();
-            let job = lab.jobs.values_mut().find(|j| j["status"] == "queued" && j["labels"].as_array().is_some_and(|l| l.iter().all(|l| r.labels.iter().any(|o| l == o.as_str()))))?;
+            let (id, job) = lab.jobs.iter_mut().find(|(_, j)| j["status"] == "queued" && j["labels"].as_array().is_some_and(|l| l.iter().all(|l| r.labels.iter().any(|o| l == o.as_str()))))?;
             (job["status"], job["runner_id"], job["runner_name"], job["started_at"]) = (json!("in_progress"), json!(runner), json!(r.name), json!(crate::github::iso(now_ms)));
-            job["id"].as_u64()?
+            *id
         };
         Some((id, self.event(id)))
     }
@@ -161,12 +166,16 @@ impl Gitea {
         if url.host_str() != Some("gitea.com") { return None }
         self.asked.lock().unwrap().push(format!("{} {}", r.method, r.url));
         let ok = |status: u16, v: Value| Some(Response::new(status, "application/json", v.to_string()));
+        // (A second Gitea, as one under a path of its own is: the same jobs and repositories, for what goes by the address.)
+        let at = url.path().strip_prefix("/two").unwrap_or(url.path());
+        // (An id that is no number is of nothing.)
+        let n = |id: &str| id.parse::<u64>().unwrap_or_default();
         let gone = || Some(Response::new(404, "application/json", json!({ "errors": null, "message": "The target couldn't be found.", "url": format!("{URL}/api/swagger") }).to_string()));
         let mut lab = self.lab.lock().unwrap();
         if let Some((_, _, status)) = lab.failing.iter().find(|(m, part, _)| *m == r.method && r.url.contains(part.as_str())) { return Some(Response::new(*status, "application/json", json!({ "message": format!("{status} refused") }).to_string())) }
         let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
         // A runner registers (actions-proto's `RunnerService.Register`, in its JSON): a 64-bit number is text there.
-        if url.path() == "/api/actions/runner.v1.RunnerService/Register" {
+        if at == "/api/actions/runner.v1.RunnerService/Register" {
             if body["token"] != REGISTRATION { return Some(Response::new(404, "application/json", json!({ "code": "not_found", "message": "runner registration token not found" }).to_string())) }
             lab.next += 1;
             let id = 300 + lab.next;
@@ -175,7 +184,7 @@ impl Gitea {
             lab.runners.insert(id, runner.clone());
             return ok(200, json!({ "runner": { "id": id.to_string(), "uuid": format!("00000000-0000-4000-8000-{id:012}"), "token": format!("gitea-runner-token-for-tests-{id}"), "name": runner.name, "version": body["version"], "labels": labels, "ephemeral": runner.ephemeral } }))
         }
-        let path = url.path().strip_prefix("/api/v1/")?.to_string();
+        let Some(path) = at.strip_prefix("/api/v1/").map(str::to_string) else { return gone() };
         if r.method == "GET" && path == "version" { return ok(200, json!({ "version": lab.version })) }
         if r.header("authorization") != Some(&format!("token {TOKEN}")) || lab.revoked { return Some(Response::new(401, "application/json", json!({ "message": "invalid username, password or token", "url": format!("{URL}/api/swagger") }).to_string())) }
         let q: BTreeMap<String, String> = url.query_pairs().into_owned().collect();
@@ -185,7 +194,7 @@ impl Gitea {
         match (r.method.as_str(), in_repo) {
             ("GET", []) if path == "user" => ok(200, json!({ "id": 1, "login": "mona", "full_name": "Mona Lisa", "email": "mona@example.com", "is_admin": false })),
             ("GET", []) if path == "user/repos" => ok(200, json!([
-                { "id": REPO_ID, "full_name": PATH, "archived": false, "permissions": { "admin": true, "push": true, "pull": true } },
+                { "id": REPO_ID, "full_name": PATH, "archived": false, "permissions": { "admin": !lab.administers_none, "push": true, "pull": true } },
                 { "id": 8, "full_name": "acme/docs", "archived": false, "permissions": { "admin": false, "push": true, "pull": true } }])),
             ("GET", ["hooks"]) => ok(200, Value::Array(lab.hooks.values().map(|h| { let mut h = h.clone(); h.as_object_mut().unwrap().remove("secret"); h }).collect())),
             ("POST", ["hooks"]) => {
@@ -195,38 +204,38 @@ impl Gitea {
                 lab.hooks.insert(id, hook.clone());
                 ok(201, hook)
             }
-            ("DELETE", ["hooks", id]) => match lab.hooks.remove(&id.parse().ok()?) { Some(_) => Some(Response::new(204, "text/plain", "")), None => gone() },
+            ("DELETE", ["hooks", id]) => match lab.hooks.remove(&n(id)) { Some(_) => Some(Response::new(204, "text/plain", "")), None => gone() },
             ("POST", ["actions", "runners", "registration-token"]) => ok(200, json!({ "token": REGISTRATION })),
             ("GET", ["actions", "runners", id]) => {
-                let Some(runner) = lab.runners.get(&id.parse().ok()?) else { return gone() };
+                let Some(runner) = lab.runners.get(&n(id)) else { return gone() };
                 let busy = lab.jobs.values().any(|j| j["status"] == "in_progress" && j["runner_id"] == runner.id);
                 ok(200, json!({ "id": runner.id, "name": runner.name, "status": "online", "busy": busy, "ephemeral": runner.ephemeral, "labels": runner.labels.iter().map(|l| json!({ "id": 0, "name": l, "type": "custom" })).collect::<Vec<_>>() }))
             }
-            ("DELETE", ["actions", "runners", id]) => match lab.runners.remove(&id.parse().ok()?) { Some(_) => Some(Response::new(204, "text/plain", "")), None => gone() },
+            ("DELETE", ["actions", "runners", id]) => match lab.runners.remove(&n(id)) { Some(_) => Some(Response::new(204, "text/plain", "")), None => gone() },
             ("GET", ["actions", "jobs"]) => ok(200, listed(lab.jobs.values().filter(|j| q.get("status").is_none_or(|s| j["status"] == s.as_str())).cloned().collect())),
-            ("GET", ["actions", "jobs", id]) => match lab.jobs.get(&id.parse().ok()?) { Some(j) => ok(200, j.clone()), None => gone() },
-            ("GET", ["actions", "jobs", id, "logs"]) => match lab.logs.get(&id.parse().ok()?) { Some(l) => Some(Response::new(200, "text/plain", l.clone())), None => gone() },
-            ("GET", ["actions", "runs", run]) => match lab.run(run.parse().ok()?) { Some(v) => ok(200, v), None => gone() },
+            ("GET", ["actions", "jobs", id]) => match lab.jobs.get(&n(id)) { Some(j) => ok(200, j.clone()), None => gone() },
+            ("GET", ["actions", "jobs", id, "logs"]) => match lab.logs.get(&n(id)) { Some(l) => Some(Response::new(200, "text/plain", l.clone())), None => gone() },
+            ("GET", ["actions", "runs", run]) => match lab.run(n(run)) { Some(v) => ok(200, v), None => gone() },
             ("GET", ["actions", "runs"]) => {
                 let at = q.get("branch").map(|b| format!("@refs/heads/{b}")).unwrap_or_default();
                 let runs: Vec<Value> = lab.runs.keys().rev().filter_map(|id| lab.run(*id)).filter(|r| r["path"].as_str().is_some_and(|p| p.ends_with(&at))).collect();
                 ok(200, json!({ "total_count": runs.len(), "workflow_runs": runs }))
             }
-            ("GET", ["actions", "runs", run, "jobs"]) => { let run: u64 = run.parse().ok()?; ok(200, listed(lab.jobs.values().filter(|j| j["run_id"] == run).cloned().collect())) }
+            ("GET", ["actions", "runs", run, "jobs"]) => { let run = n(run); ok(200, listed(lab.jobs.values().filter(|j| j["run_id"] == run).cloned().collect())) }
             // (Whole runs, and from 28.0 alone.)
             ("POST", ["actions", "runs", run, "cancel"]) => {
                 if superci_core::gitea::version_of(&lab.version).is_none_or(|v| v.0 < 28) { return gone() }
-                let run: u64 = run.parse().ok()?;
+                let run = n(run);
                 for j in lab.jobs.values_mut().filter(|j| j["run_id"] == run && j["status"] != "completed") { (j["status"], j["conclusion"]) = (json!("completed"), json!("cancelled")) }
                 ok(200, json!({}))
             }
             ("POST", ["actions", "runs", _, "jobs", id, "rerun"]) => {
-                let id: u64 = id.parse().ok()?;
-                if lab.jobs.get(&id).and_then(|j| lab.run(j["run_id"].as_u64()?)).is_none_or(|r| r["status"] != "completed") { return Some(Response::new(400, "application/json", json!({ "message": "this workflow run is not done" }).to_string())) }
+                let id = n(id);
+                if lab.jobs.get(&id).and_then(|j| lab.run(j["run_id"].as_u64().unwrap_or_default())).is_none_or(|r| r["status"] != "completed") { return Some(Response::new(400, "application/json", json!({ "message": "this workflow run is not done" }).to_string())) }
                 rerun(&mut lab, id);
                 ok(201, lab.jobs[&id].clone())
             }
-            ("GET", ["pulls", n]) => match lab.pulls.get(&n.parse().ok()?) { Some(p) => ok(200, p.clone()), None => gone() },
+            ("GET", ["pulls", pull]) => match lab.pulls.get(&n(pull)) { Some(p) => ok(200, p.clone()), None => gone() },
             _ => gone(),
         }
     }
@@ -245,8 +254,63 @@ impl Lab {
 }
 
 fn rerun(lab: &mut Lab, id: u64) {
-    if let Some(j) = lab.jobs.get_mut(&id) {
-        (j["status"], j["conclusion"], j["runner_id"], j["runner_name"], j["started_at"], j["completed_at"]) = (json!("queued"), json!(""), json!(0), json!(""), json!(NO_TIME), json!(NO_TIME));
-        j["run_attempt"] = json!(j["run_attempt"].as_u64().unwrap_or(1) + 1);
+    let j = lab.jobs.get_mut(&id).unwrap();
+    (j["status"], j["conclusion"], j["runner_id"], j["runner_name"], j["started_at"], j["completed_at"]) = (json!("queued"), json!(""), json!(0), json!(""), json!(NO_TIME), json!(NO_TIME));
+    j["run_attempt"] = json!(j["run_attempt"].as_u64().unwrap_or(1) + 1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ask(g: &Gitea, method: &str, path: &str, body: Value) -> (u16, Value) {
+        let r = g.answer(&Request::new(method, &format!("{URL}{path}")).with_header("authorization", &format!("token {TOKEN}")).with_body(body.to_string())).unwrap();
+        (r.status, serde_json::from_slice(&r.body).unwrap_or_default())
+    }
+
+    /// The stand-in says no where Gitea does: what it does not have, a token it does not take, a runner nobody lets in.
+    #[test]
+    fn it_refuses_what_gitea_refuses() {
+        let g = Gitea::default();
+        assert!(g.answer(&Request::new("GET", "https://git.acme.dev/api/v1/user")).is_none() && g.answer(&Request::new("GET", "no address")).is_none());
+        for (method, path) in [("GET", "/"), ("GET", "/api/v1/orgs/acme"), ("GET", "/api/v1/repos/acme/app/actions/runners/1"), ("GET", "/api/v1/repos/acme/app/actions/jobs/1"), ("GET", "/api/v1/repos/acme/app/actions/jobs/1/logs"), ("GET", "/api/v1/repos/acme/app/actions/runs/x"),
+            ("GET", "/api/v1/repos/acme/app/pulls/1"), ("DELETE", "/api/v1/repos/acme/app/hooks/1"), ("DELETE", "/api/v1/repos/acme/app/actions/runners/1"), ("PUT", "/api/v1/repos/acme/app/hooks"), ("GET", "/api/v1/repos/acme/other/hooks")] {
+            assert_eq!(ask(&g, method, path, Value::Null).0, 404, "{method} {path}");
+        }
+        assert_eq!(ask(&g, "POST", "/api/v1/repos/acme/app/actions/runs/1/jobs/2/rerun", Value::Null).0, 400);
+        let register = "/api/actions/runner.v1.RunnerService/Register";
+        assert_eq!(ask(&g, "POST", register, json!({ "token": "another" })).0, 404);
+        // A call answered with an error is that one alone.
+        g.fail("GET", "/user", 500);
+        assert_eq!((ask(&g, "GET", "/api/v1/user", Value::Null).0, ask(&g, "GET", "/api/v1/version", Value::Null).0, ask(&g, "POST", "/api/v1/user", Value::Null).0), (500, 200, 404));
+        g.fail_none();
+        // For one job, when that is asked and this Gitea makes such.
+        let one = |ask_for: bool| ask(&g, "POST", register, json!({ "token": REGISTRATION, "name": "r", "labels": ["superci"], "ephemeral": ask_for })).1["runner"]["ephemeral"].clone();
+        assert_eq!((one(true), one(false)), (json!(true), json!(false)));
+        g.keeps_runners();
+        assert_eq!(one(true), false);
+        g.administers_none();
+        assert_eq!(ask(&g, "GET", "/two/api/v1/user/repos", Value::Null).1[0]["permissions"]["admin"], false);
+        g.revoke();
+        assert_eq!(ask(&g, "GET", "/api/v1/user", Value::Null).0, 401);
+    }
+
+    #[test]
+    fn a_runner_takes_what_has_its_labels_and_a_run_ends_with_its_jobs() {
+        let g = Gitea::default();
+        let runner = ask(&g, "POST", "/api/actions/runner.v1.RunnerService/Register", json!({ "token": REGISTRATION, "labels": ["superci"] })).1["runner"]["id"].as_str().unwrap().parse::<u64>().unwrap();
+        let at = format!("/api/v1/repos/acme/app/actions/runners/{runner}");
+        let (other, _) = g.queue("docs", &["ubuntu-latest"], 0);
+        assert!(g.take(runner, 0).is_none() && g.take(1, 0).is_none() && ask(&g, "GET", &at, Value::Null).1["busy"] == false);
+        let (id, _) = g.queue("tests", &["superci"], 0);
+        assert!(g.take(runner, 0).unwrap().0 == id && g.take(runner, 0).is_none() && ask(&g, "GET", &at, Value::Null).1["busy"] == true);
+        // Its run cancelled: its jobs that are not over, and no other run's.
+        let run = g.job(id)["run_id"].as_u64().unwrap();
+        for _ in 0..2 { assert_eq!(ask(&g, "POST", &format!("/api/v1/repos/acme/app/actions/runs/{run}/cancel"), Value::Null).0, 200) }
+        assert!(g.job(id)["conclusion"] == "cancelled" && g.job(other)["status"] == "queued");
+        // (Not run again while its run goes on; then it is.)
+        let again = |id: u64| ask(&g, "POST", &format!("/api/v1/repos/acme/app/actions/runs/1/jobs/{id}/rerun"), Value::Null).0;
+        assert_eq!((again(other), again(id)), (400, 201));
+        assert!(g.job(id)["status"] == "queued" && g.job(id)["run_attempt"] == 2);
     }
 }

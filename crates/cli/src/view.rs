@@ -352,6 +352,8 @@ mod tests {
             assert!(super::a_ci(&json!({ host: true })), "{host}");
             assert!(!super::a_ci(&json!({ host: true, "standby": true })), "{host}");
             assert!(!super::a_ci(&json!({ host: false })), "{host}");
+            let of = |host: &str| PlaneView { github: host == "github", gitlab: host == "gitlab", gitea: host == "gitea", ..seen(None) };
+            assert!(of(host).serves_its_own() && !PlaneView { standby: true, ..of(host) }.serves_its_own() && !PlaneView { moved_to: Some("https://new.example".into()), ..of(host) }.serves_its_own() && !of("none").serves_its_own());
         }
         assert!(super::a_ci(&serde_json::Value::Null) && super::a_ci(&json!({ "moved_to": "https://new.example" })));
     }
@@ -360,6 +362,15 @@ mod tests {
 
     fn seen(status: Option<Value>) -> PlaneView {
         PlaneView { plane: Plane::Seen { url: "https://plane.example".into(), plane_id: "aaaaaaaaaaaa".into() }, online: true, github: false, installed: false, aws: false, runners: false, gitlab: false, gitea: false, moved_to: None, standby: false, version: None, status }
+    }
+
+    /// Giteas as a control plane says them: none said (from before there could be one), and one said without its address left out.
+    #[test]
+    fn giteas_are_read_as_they_are_said() {
+        let of = |status: Option<Value>| seen(status).giteas();
+        assert_eq!((of(None), of(Some(serde_json::json!({ "gitlabs": [] })))), (None, None));
+        assert_eq!(of(Some(serde_json::json!({ "giteas": [{ "id": "", "url": "https://git.acme.dev" }, { "id": "gtwo" }, { "url": "https://x.dev" }] }))), Some(vec![(String::new(), "https://git.acme.dev".to_string())]));
+        assert_eq!(seen(Some(serde_json::json!({ "gitlabs": [{ "id": "gtwo" }] }))).gitlabs().len(), 0);
     }
 
     /// The order as shown: as kept, then the places connected that it never had; one taken out of it (known to the

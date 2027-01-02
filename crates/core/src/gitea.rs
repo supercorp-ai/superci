@@ -46,7 +46,7 @@ pub fn too_old(said: &str) -> Option<String> {
 pub fn address(url: &str) -> Option<String> {
     let url = url.trim().trim_end_matches('/');
     let host = url.strip_prefix("https://").or_else(|| crate::io::local_test_address(url).then(|| url.trim_start_matches("http://")))?;
-    (!host.is_empty() && host.len() <= 200 && !host.starts_with('/') && host.bytes().all(|b| b.is_ascii_alphanumeric() || b":/._-".contains(&b))).then(|| url.to_string())
+    (host.len() <= 200 && !host.starts_with('/') && host.bytes().all(|b| b.is_ascii_alphanumeric() || b":/._-".contains(&b))).then(|| url.to_string())
 }
 
 /// Whether that is a repository's path (`owner/name`) as Gitea writes one: it goes into addresses.
@@ -345,6 +345,8 @@ mod tests {
     #[test]
     fn an_address_and_a_repositorys_path_are_only_what_they_can_be() {
         assert_eq!(address(" https://git.acme.dev/gitea/ ").as_deref(), Some("https://git.acme.dev/gitea"));
+        // (A debug build's stand-in.)
+        assert_eq!(address("http://127.0.0.1:3000/").as_deref(), cfg!(debug_assertions).then_some("http://127.0.0.1:3000"));
         for bad in ["http://git.acme.dev", "https://", "https:///x", "https://git.acme.dev/$(id)", "git.acme.dev", "https://a b"] { assert_eq!(address(bad), None, "{bad}") }
         assert_eq!(address(&format!("https://{}", "a".repeat(201))), None);
         assert!(repo_path("acme/app") && repo_path("a.b/c_d-e"));
@@ -375,6 +377,125 @@ mod tests {
         for k in ["id", "run_id", "status"] { assert_eq!(but(k, serde_json::Value::Null), None, "{k}") }
         assert!(but("id", 0.into()).is_none() && job_event(b"no").is_none() && job_event(b"{}").is_none());
         assert!(job_of(&v["workflow_job"], "../x").is_none());
+        assert_eq!(but("html_url", "http://git.acme.dev/acme/app/actions/runs/2/jobs/7".into()).unwrap().page, "http://git.acme.dev/acme/app/actions/runs/2");
+    }
+
+    /// Everything asked of Gitea, each request of it in turn not answered, refused, or answered with what is no JSON:
+    /// said as an error each time, and nothing is made of it. (Something to take away that is gone is as good as taken.)
+    #[test]
+    fn whatever_gitea_does_not_answer_is_an_error() {
+        /// A Gitea where all is well but its `at`-th request (none: 0), which goes as `how` says.
+        struct Failing { at: usize, how: u16, asked: std::cell::Cell<usize> }
+        #[async_trait::async_trait(?Send)]
+        impl Http for Failing {
+            async fn send(&self, r: Request) -> Result<crate::io::Response> {
+                self.asked.set(self.asked.get() + 1);
+                if self.asked.get() == self.at {
+                    return match self.how { 0 => Err("dropped".into()), 200 => Ok(crate::io::Response::new(200, "text/html", "<p>a proxy's page</p>")), s => Ok(crate::io::Response::new(s, "application/json", r#"{"message":"no"}"#)) }
+                }
+                let job = serde_json::json!({ "id": 7, "run_id": 3, "name": "tests", "labels": ["superci"], "status": "queued", "runner_id": 0 });
+                let (_, path) = r.url.split_once("/api/").unwrap();
+                let body = match path.split('?').next().unwrap() {
+                    "v1/version" => serde_json::json!({ "version": "28.0.0" }), "v1/user" => serde_json::json!({ "login": "octocat" }),
+                    "v1/user/repos" => serde_json::json!([{ "full_name": "acme/app", "permissions": { "admin": true } }]),
+                    "v1/repos/acme/app/hooks" if r.method == "GET" => serde_json::json!([{ "id": 4, "config": { "url": "https://plane.acme.dev/gitea/webhook" } }]),
+                    "v1/repos/acme/app/actions/jobs/7" => job, "v1/repos/acme/app/actions/jobs" | "v1/repos/acme/app/actions/runs/3/jobs" => serde_json::json!({ "jobs": [job] }),
+                    "v1/repos/acme/app/actions/runs/3" => serde_json::json!({ "event": "pull_request", "path": "ci.yml@refs/pull/5/head", "status": "completed", "conclusion": "failure" }),
+                    "v1/repos/acme/app/actions/runs/4" => serde_json::json!({ "path": "ci.yml@refs/heads/main", "status": "completed", "conclusion": "failure" }),
+                    "v1/repos/acme/app/actions/runners/registration-token" => serde_json::json!({ "token": "registers" }),
+                    "actions/runner.v1.RunnerService/Register" => serde_json::json!({ "runner": { "id": "9", "uuid": "u", "token": "own", "ephemeral": true } }),
+                    _ => serde_json::json!({}),
+                };
+                Ok(crate::io::Response::new(200, "application/json", body.to_string()))
+            }
+        }
+        type Asks = fn(&Failing) -> Option<String>;
+        // (`0`: what it asks. Then the answers it takes as they come: one it only reads the status of, or passes on.)
+        fn said<T>(r: Result<T>) -> Option<String> { r.err() }
+        const R: &str = "acme/app";
+        let all: &[(&str, usize, &[(usize, u16)], Asks)] = &[
+            ("version", 1, &[], |h| said(run(version(h, &at())))),
+            ("whoami", 1, &[], |h| said(run(whoami(h, &at())))),
+            // (A repository whose webhooks are not said is listed so.)
+            ("repos", 2, &[(2, 0), (2, 500), (2, 200)], |h| said(run(repos(h, &at(), "https://plane.acme.dev/gitea/webhook")))),
+            ("set_repo", 3, &[(3, 200)], |h| said(run(set_repo(h, &at(), R, "https://plane.acme.dev/gitea/webhook", true)))),
+            ("job", 1, &[], |h| said(run(job(h, &at(), R, 7)))),
+            ("jobs", 1, &[], |h| said(run(jobs(h, &at(), R, Some("queued"), None)))),
+            ("runner_job", 1, &[], |h| said(run(runner_job(h, &at(), R, 9)))),
+            ("job_log", 1, &[(1, 200)], |h| said(run(job_log(h, &at(), R, 7)))),
+            ("run_facts", 2, &[], |h| said(run(run_facts(h, &at(), R, 3)))),
+            ("register", 2, &[], |h| said(run(register(h, &at(), R, "superci-1", "superci", "image:1")))),
+            ("runner_busy", 1, &[], |h| said(run(runner_busy(h, &at(), R, 9)))),
+            ("delete_runner", 1, &[(1, 200)], |h| said(run(delete_runner(h, &at(), R, 9)))),
+            ("run_ended", 2, &[], |h| said(run(run_ended(h, &at(), R, 4)))),
+            ("rerun_job", 1, &[], |h| said(run(rerun_job(h, &at(), R, 3, 7)))),
+            ("cancel_run_of", 2, &[(2, 200)], |h| said(run(cancel_run_of(h, &at(), R, 3, 7)))),
+        ];
+        for (name, asks, fine, f) in all {
+            let well = Failing { at: 0, how: 0, asked: Default::default() };
+            assert_eq!((f(&well), well.asked.get()), (None, *asks), "{name}");
+            for at in 1..=*asks {
+                for how in [0, 500, 200] {
+                    let http = Failing { at, how, asked: Default::default() };
+                    let said = f(&http);
+                    assert_eq!(said.is_none(), fine.contains(&(at, how)), "{name}, request {at} answered {how}: {said:?}");
+                    assert!(said.is_none_or(|s| how != 500 || s.contains("500")), "{name}, request {at}: its status is said");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn repositories_and_jobs_are_read_page_by_page() {
+        let hook = "https://plane.acme.dev/gitea/webhook";
+        let repo = |n: usize, but: serde_json::Value| { let mut r = serde_json::json!({ "full_name": format!("acme/app-{n}"), "permissions": { "admin": true } }); for (k, v) in but.as_object().unwrap() { r[k] = v.clone() } r };
+        let http = Answers(|r: &Request| {
+            let (path, query) = r.url.strip_prefix("https://git.acme.dev/api/v1").unwrap().split_once('?').unwrap();
+            let page = |n: &str| query.contains(&format!("page={n}"));
+            let none = serde_json::json!({});
+            (200, match path {
+                // One archived, one of someone else's, one with a path that is none, on a page of fifty; then one more.
+                "/user/repos" if page("1") => (1..=50).map(|n| match n { 1 => repo(1, serde_json::json!({ "archived": true })), 2 => repo(2, serde_json::json!({ "permissions": { "admin": false } })), 3 => repo(3, serde_json::json!({ "full_name": "no path" })), _ => repo(n, none.clone()) }).collect(),
+                "/user/repos" => serde_json::json!([repo(51, none)]),
+                "/repos/acme/app-51/hooks" => serde_json::json!([{ "id": 1, "config": { "url": hook } }]),
+                p if p.ends_with("/hooks") => serde_json::json!([{ "id": 1, "config": { "url": "https://elsewhere.dev" } }]),
+                "/repos/acme/app/actions/jobs" => serde_json::json!({ "jobs": (0..if page("1") { 50 } else { 2 }).map(|n| serde_json::json!({ "id": n + 1, "run_id": 3, "status": "queued" })).collect::<Vec<_>>() }),
+                _ => serde_json::Value::Null,
+            })
+        });
+        let all = run(repos(&http, &at(), hook)).unwrap();
+        assert!(all.len() == 48 && all[0].path == "acme/app-4" && all.iter().filter(|r| r.enabled).map(|r| r.path.as_str()).collect::<Vec<_>>() == ["acme/app-51"] && !all.iter().any(|r| r.unread), "{all:?}");
+        assert_eq!(run(jobs(&http, &at(), "acme/app", Some("queued"), None)).unwrap().len(), 52);
+        // A person who is an administrator of none; and a path that is none, of which nothing is asked.
+        assert_eq!(run(repos(&Answers(|_: &Request| (200, serde_json::json!([]))), &at(), hook)), Ok(vec![]));
+        assert!(run(set_repo(&http, &at(), "acme", hook, true)).unwrap_err().contains("owner/name"));
+        assert_eq!(run(job(&Answers(|_: &Request| (200, serde_json::json!({}))), &at(), "acme/app", 7)).unwrap_err(), "Gitea gave no job");
+    }
+
+    #[test]
+    fn how_a_runner_and_a_run_stand_is_read_as_gitea_says_it() {
+        let busy = |status: u16, v: serde_json::Value| run(runner_busy(&Answers(move |_: &Request| (status, v.clone())), &at(), "acme/app", 9));
+        assert_eq!((busy(200, serde_json::json!({ "busy": true })), busy(200, serde_json::json!({ "busy": false })), busy(404, serde_json::Value::Null)), (Ok(Some(true)), Ok(Some(false)), Ok(None)));
+        // No registration token, which registers nothing.
+        assert!(run(register(&Answers(|_: &Request| (200, serde_json::json!({ "token": "" }))), &at(), "acme/app", "n", "superci", "i")).unwrap_err().contains("no registration token"));
+        // A tag has no newer run of its branch; of a branch's, the newer one that goes on, of the same workflow.
+        let ended = |path: &str, status: &str| {
+            let it = serde_json::json!({ "id": 3, "path": path, "status": status, "conclusion": "failure" });
+            let runs = serde_json::json!({ "workflow_runs": [{ "id": 2, "path": path, "status": "in_progress" }, { "id": 4, "path": "other.yml@refs/heads/main", "status": "in_progress" }, { "id": 5, "path": path, "status": "completed" }, { "id": 6, "path": path, "status": "queued" }] });
+            run(run_ended(&Answers(move |r: &Request| (200, if r.url.contains("/runs/3") { it.clone() } else { runs.clone() })), &at(), "acme/app", 3))
+        };
+        assert_eq!(ended("ci.yml@refs/heads/main", "in_progress"), Ok((None, None)));
+        assert_eq!(ended("ci.yml@refs/tags/v1", "completed"), Ok((Some("failure".into()), None)));
+        assert_eq!(ended("ci.yml@refs/heads/main", "completed"), Ok((Some("failure".into()), Some(6))));
+        // A run that is to be cancelled: its job over, another of its going on, this Gitea without that, done.
+        let cancel = |status: &str, other: &str, answer: u16| {
+            let list = serde_json::json!({ "jobs": [{ "id": 7, "run_id": 3, "status": status }, { "id": 8, "run_id": 3, "status": other }] });
+            run(cancel_run_of(&Answers(move |r: &Request| if r.method == "GET" { (200, list.clone()) } else { (answer, serde_json::Value::Null) }), &at(), "acme/app", 3, 7))
+        };
+        assert_eq!([cancel("completed", "queued", 200), cancel("queued", "in_progress", 200), cancel("queued", "completed", 404), cancel("queued", "completed", 405), cancel("queued", "completed", 202)],
+            [Ok(Cancelled::Over), Ok(Cancelled::Later), Ok(Cancelled::Never), Ok(Cancelled::Never), Ok(Cancelled::Done)]);
+        assert!(cancel("queued", "waiting", 500).unwrap_err().contains("500"));
+        assert!(job_image("ubuntu24").ends_with("ubuntu-24.04") && job_image("ubuntu26").ends_with("ubuntu-26.04"));
     }
 
     /// Where a run's code comes from, which a queue's rules go by: what Gitea does not say for certain counts as a fork's.

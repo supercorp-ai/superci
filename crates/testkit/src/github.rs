@@ -772,19 +772,5 @@ fn local(r: &Request) -> Response {
     let _ = s.read_to_end(&mut out);
     let text = String::from_utf8_lossy(&out).to_string();
     let status = text.get(9..12).and_then(|c| c.parse().ok()).unwrap_or(502);
-    let (head, body) = text.split_once("\r\n\r\n").unwrap_or_default();
-    let body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { chunks(&out[head.len() + 4..]) } else { body.to_string() };
-    Response::new(status, "text/plain", body)
-}
-
-/// A body sent in chunks, put together.
-fn chunks(mut b: &[u8]) -> String {
-    let mut out = vec![];
-    while let Some(end) = b.windows(2).position(|w| w == b"\r\n") {
-        let size = std::str::from_utf8(&b[..end]).ok().and_then(|s| usize::from_str_radix(s.split(';').next().unwrap_or_default().trim(), 16).ok()).unwrap_or(0);
-        let Some(part) = b.get(end + 2..end + 2 + size).filter(|p| !p.is_empty()) else { break };
-        out.extend_from_slice(part);
-        b = b.get(end + 4 + size..).unwrap_or_default();
-    }
-    String::from_utf8_lossy(&out).to_string()
+    Response::new(status, "text/plain", text.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default())
 }

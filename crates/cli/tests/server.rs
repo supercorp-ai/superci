@@ -239,6 +239,7 @@ fn a_computers_key_there_is_renewed_before_it_ends() {
     let name = left(40, &[&one, &two]);
     for s in [&one, &two] { assert_eq!(s.asks(&folder(&home, "acme"), "POST", "/config", Value::Object(keys(s).into_iter().map(|n| (n, Value::Null)).collect())).0, 200); }
     refused(&home, &["secrets", "list"]);
+    said(&home, &["status"]);
     assert_eq!(kept(&home, "acme")["key"]["name"].as_str(), Some(name.as_str()));
     for s in [&one, &two] { did(&home, &["join", &s.at, &format!("--code={}", s.code()), "--workspace=acme", "--no-browser"]); }
 
@@ -479,8 +480,9 @@ fn a_key_is_renewed_at_a_server_and_in_a_cloud_or_at_neither() {
     };
     served.aws.fail("AmazonSSM.PutParameter|DEVICE_KEY", 400, &json_error("AccessDeniedException", "not authorized to perform: ssm:PutParameter"), None);
     neither("AWS refuses it", "A");
-    served.aws.fail_none();
     refusing(true);
+    neither("neither takes it", "N");
+    served.aws.fail_none();
     neither("the server refuses it", "B");
     refusing(false);
     let signed_in = kept(&home, "default");

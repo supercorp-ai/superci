@@ -407,6 +407,171 @@ fn a_gitea_is_connected_switched_on_and_disconnected_from_the_command_line() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Two Giteas: each is named where there is a choice, by its address or its name, and one is taken out alone.
+#[test]
+fn of_two_giteas_each_is_said_by_its_address_or_its_name() {
+    let served = serve(|_| {});
+    let home = common::signed_in(&served);
+    let run = |args: &[&str]| { let o = common::command(&home).args(args).env("SUPERCI_GITEA_TOKEN", gitea::TOKEN).output().unwrap(); (o.status.code().unwrap(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))) };
+    let names = || served.aws.settings(PLANE).into_iter().map(|(k, _)| k).filter(|k| k.starts_with("GITEA")).collect::<Vec<_>>();
+    for url in ["https://gitea.com", "https://gitea.com/two/"] { let (code, said) = run(&["connections", "create", "gitea", &format!("--url={url}")]); assert_eq!(code, 0, "{said}") }
+    let (first, second) = (names()[0].clone(), names()[1].trim_start_matches("GITEA_").to_string());
+    assert!(first == "GITEA" && second.starts_with('g') && second.len() > 3, "{:?}", names());
+    let (_, list) = run(&["connections", "list"]);
+    assert!(list.contains("gitea  https://gitea.com\n") && list.contains(&format!("gitea  https://gitea.com/two  ({second})")), "{list}");
+    // None said: which there are. By its name, by its address; a name that is none's.
+    for args in [&["repositories", "list"][..], &["repositories", "update", "acme/app", "--enabled=true"], &["connections", "delete", "gitea", "--confirm"], &["repositories", "list", "--gitea=gnone"], &["connections", "delete", "gitea", "gnone", "--confirm"]] {
+        let (code, said) = run(args);
+        assert!(code != 0 && said.contains("Say which Gitea: gitea.com, gitea.com/two."), "{args:?}: {said}");
+    }
+    for which in [second.as_str(), "https://gitea.com/two", "gitea.com"] { let (code, said) = run(&["repositories", "list", &format!("--gitea={which}")]); assert!(code == 0 && said.contains("off  acme/app"), "{which}: {said}") }
+    assert_eq!(run(&["repositories", "update", "acme/app", "--enabled=true", &format!("--gitea={second}")]).0, 0);
+    assert_eq!(served.gitea.hooks().len(), 1);
+    assert!(run(&["repositories", "update", "acme/app", "--enabled=perhaps", "--gitea=gitea.com"]).0 != 0);
+    // Gitea not saying a repository's webhooks; not answering; a person who is an administrator of none.
+    served.gitea.fail("GET", "/hooks", 500);
+    assert!(run(&["repositories", "list", "--gitea=gitea.com"]).1.contains("?    acme/app"));
+    served.gitea.fail("GET", "/user/repos", 500);
+    assert!(run(&["repositories", "list", "--gitea=gitea.com"]).0 != 0);
+    served.gitea.fail_none();
+    // In the dashboard, each by where it is.
+    let (_child, link) = common::dashboard(&home);
+    let hosts = read(&link, "/?p=repos&manage=1&fragment=1");
+    assert!(hosts.contains("Gitea · gitea.com/two") && read(&link, "/?p=planes&fragment=1").contains("Gitea 2 connections"), "{hosts}");
+    served.gitea.administers_none();
+    assert!(read(&link, &format!("/?p=gitea&g={second}&fragment=1")).contains("No repositories you administer"));
+    assert!(run(&["repositories", "list", "--gitea=gitea.com"]).1.contains("No repositories this token's person is an administrator of."));
+    // The second taken out: the first stays as it was.
+    let (code, said) = run(&["connections", "delete", "gitea", &second, "--confirm"]);
+    assert!(code == 0 && names() == ["GITEA"], "{said} {:?}", names());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// What stops a Gitea from being connected or taken out is said, and nothing is said to be done that was not.
+#[test]
+fn a_gitea_that_cannot_be_connected_or_taken_out_says_why() {
+    let served = serve(|_| {});
+    let home = common::signed_in(&served);
+    let (_child, link) = common::dashboard(&home);
+    let words = |(status, _, said): (u16, String, String)| (status, common::words(&said));
+    let connect = |token: &str| words(common::post(&link, "/gitea/connect", &[("url", "https://gitea.com"), ("token", token)]));
+    read(&link, "/?p=overview&fragment=1");
+    // Gitea not answering at all; a token it does not take; AWS not taking the setting.
+    served.gitea.fail("GET", "/version", 502);
+    let (status, said) = connect(gitea::TOKEN);
+    assert!(status == 400 && said.contains("That Gitea cannot be connected") && said.contains("502"), "{status} {said}");
+    served.gitea.fail_none();
+    assert_eq!(connect("another").0, 400);
+    let denied = superci_testkit::json_error("AccessDeniedException", "User is not authorized to perform: ssm:PutParameter");
+    served.aws.fail("AmazonSSM.PutParameter|/GITEA", 400, &denied, None);
+    let (status, said) = connect(gitea::TOKEN);
+    assert!(status >= 400 && said.contains("not authorized"), "{status} {said}");
+    served.aws.fail_none();
+    // Connected, and again while Gitea does not take its webhooks' new secret: said.
+    assert_eq!(connect(gitea::TOKEN).0, 303);
+    assert_eq!(repos(&served, json!({ "gitea": "", "repo": gitea::PATH, "enabled": true })).0, 200);
+    served.gitea.fail("GET", "/user/repos", 500);
+    served.gitea.fail("GET", "/hooks", 500);
+    let (status, said) = connect(gitea::TOKEN);
+    assert!(status >= 400, "{status} {said}");
+    served.gitea.fail_none();
+    served.gitea.revoke();
+    assert_eq!(connect(gitea::TOKEN).0, 400);
+    // Not taken out where AWS does not take that.
+    for what in ["AmazonSSM.PutParameter|/GITEA", "AmazonSSM.DeleteParameter"] { served.aws.fail(what, 400, &denied, None) }
+    for which in ["", "gother"] {
+        let (status, said) = words(common::post(&link, "/gitea/disconnect", &[("gitea", which)]));
+        assert!(status >= 400 && said.contains("not authorized"), "{which}: {status} {said}");
+    }
+    served.aws.fail_none();
+    // A control plane from before Gitea: update it first, on the page too.
+    served.answer_as("0.35.0", &["giteas"]);
+    let (status, said) = connect(gitea::TOKEN);
+    assert!(status == 409 && said.contains("Update the control plane first"), "{status} {said}");
+    assert!(read(&link, "/?p=gitea&fragment=1").contains("Gitea is not connected"));
+    let _ = std::fs::remove_dir_all(&home);
+    // With no control plane at all.
+    let account = superci_testkit::Aws::serve();
+    let home = common::aws_only(&account);
+    let (_child, link) = common::dashboard(&home);
+    for path in ["/gitea/connect", "/gitea/repo", "/gitea/disconnect"] { assert!(common::post(&link, path, &[("url", "https://gitea.com"), ("token", "t")]).0 >= 400, "{path}") }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A job Gitea says no page of: its pages here say that, rather than link to nowhere.
+#[test]
+fn a_gitea_job_with_no_page_says_so() {
+    let (served, _) = with_computer(|_| {});
+    let (id, _) = served.gitea.queue("tests", &["superci"], served.now_ms());
+    assert_eq!(served.gitea_webhook(served.gitea.set(id, "html_url", "".into())), 200);
+    let run = served.gitea.job(id)["run_id"].as_u64().unwrap();
+    let home = common::signed_in(&served);
+    let (_child, link) = common::dashboard(&home);
+    for page in [format!("/?p=job&id={id}&gl=gt--0&fragment=1"), format!("/?p=run&repo=acme/app&id={run}&fragment=1")] {
+        let words = read(&link, &page);
+        assert!(words.contains("Gitea did not say where its page is."), "{page}: {words}");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A CI with two Giteas and nothing else moves to another control plane: both go along, one the other had from before
+/// goes, and what is no connection of one is not written there.
+#[test]
+fn giteas_go_along_when_a_ci_moves() {
+    let served = serve(|_| {});
+    served.connect_gitea();
+    served.aws.put(&format!("/superci/{PLANE}/CONTAINERS"), "off");
+    let mut two = gitea::Gitea::connection();
+    (two["url"], two["id"]) = ("https://gitea.com/two".into(), "gtwo".into());
+    served.aws.put(&format!("/superci/{PLANE}/GITEA_gtwo"), &two.to_string());
+    // (What the one before says it has, with one whose name can be none.)
+    let old = superci_testkit::front(&served.url, |method, target, status, body| {
+        let Some(mut v) = (method == "POST" && target.starts_with("/move/export")).then(|| serde_json::from_slice::<Value>(&body).ok()).flatten() else { return (status, body) };
+        v["giteas"].as_array_mut().unwrap().push(json!({ "id": "No Name!", "url": "https://git.example.com" }));
+        (status, v.to_string().into_bytes())
+    });
+    *served.aws.plane_url.lock().unwrap() = old.clone();
+    let aws = served.aws.clone();
+    let new = superci_testkit::serve_as("testplane0002", move |c| c.read_settings(&aws.settings("testplane0002")));
+    for (k, v) in new.aws.settings("testplane0002") { served.aws.put(&format!("/superci/testplane0002/{k}"), &v) }
+    let mut before = two.clone();
+    before["id"] = "gbefore".into();
+    for k in ["GITEA_gbefore", "GITEA_gtwo"] { served.aws.put(&format!("/superci/testplane0002/{k}"), &if k == "GITEA_gtwo" { two.to_string() } else { before.to_string() }) }
+    new.store.0.lock().unwrap().insert("standby".into(), "1".into());
+    let home = common::signed_in(&served);
+    let file = home.join("workspaces/default/sign-ins.json");
+    let mut kept: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    kept["plane"]["Aws"]["url"] = old.into();
+    kept["planes_more"] = json!([{ "Aws": { "account_id": "111111111111", "region": "us-east-1", "url": new.url, "plane_id": "testplane0002", "label": "superci" } }]);
+    kept["key"]["planes"] = json!([PLANE, "testplane0002"]);
+    std::fs::write(&file, kept.to_string()).unwrap();
+    served.aws.replaying(include_str!("../fixtures/aws/planes/delete.jsonl"), &[("http://new-plane.test", &new.url)]);
+    let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_MOVE_PAUSE_MS", "50")]);
+    let until = |what: &str, holds: &dyn Fn() -> bool| { let end = std::time::Instant::now() + std::time::Duration::from_secs(60); while !holds() { assert!(std::time::Instant::now() < end, "{what}"); std::thread::sleep(std::time::Duration::from_millis(100)) } };
+    until("both listed", &|| common::part(&link, "/?p=planes&inspect=deployments&fragment=1").1.contains(&new.url));
+    let page = read(&link, "/?p=move&to=testplane0002&fragment=1");
+    assert!(page.contains("Gitea and its webhooks") && !page.contains("GitHub App"), "{page}");
+    assert!(common::part(&link, "/?p=planes&inspect=deployments&fragment=1").1.contains("Gitea and its repositories' webhooks"));
+    let (status, to, said) = common::post(&link, "/plane/move", &[("plane", "testplane0002")]);
+    assert!(status == 303 && to == "/?p=planes&inspect=deployments", "{status} {to} {}", common::words(&said));
+    until("moved", &|| !served.store.under("moved_to").is_empty());
+    let mut there: Vec<String> = served.aws.settings("testplane0002").into_iter().map(|(k, _)| k).filter(|k| k.starts_with("GITEA")).collect();
+    there.sort();
+    assert_eq!(there, ["GITEA", "GITEA_gtwo"]);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A Gitea that makes runners for any number of jobs: its job gets none, and it is said why.
+#[test]
+fn a_gitea_that_makes_no_runners_for_one_job_runs_none_here() {
+    let (served, _) = with_computer(|_| {});
+    served.gitea.keeps_runners();
+    let (id, event) = served.gitea.queue("tests", &["superci"], served.now_ms());
+    served.gitea_webhook(event);
+    let it = record(&served, &id.to_string());
+    assert!(it["error"].as_str().is_some_and(|e| e.contains("registers no runners for one job alone")) && served.gitea.runners().is_empty(), "{it}");
+}
+
 /// In the browser: connected under Repositories with a token made there, a repository turned on and off on its page, a new
 /// token given, and disconnected.
 #[test]

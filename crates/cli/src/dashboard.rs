@@ -7858,7 +7858,7 @@ jobs:
         let running = from.jobs().iter().filter(|j| ["launching", "launched", "running"].contains(&j["state"].as_str().unwrap_or_default())).count();
         let ok = |t: &str| format!(r#"<span class="mv-ok">{}{t}</span>"#, superci_core::icons::icon("CheckCircle", true));
         let row = |title: &str, sub: &str, end: String| format!(r#"<div class="mv-row"><span><strong>{}</strong><small>{}</small></span><span class="pick-end">{end}</span></div>"#, esc(title), esc(sub), );
-        let mut rows = vec![row("Code hosts and routing", &format!("{}{} · queues, runner order, limits and the default machine{}", "GitHub App", match (from.gitlab, from.gitea) { (true, true) => ", GitLab, Gitea and their webhooks", (true, false) => ", GitLab and its webhooks", (false, true) => ", Gitea and its webhooks", _ => "" }, if jobs > 0 { format!(" · {jobs} job records") } else { String::new() }), ok("Transfer"))];
+        let mut rows = vec![row("Code hosts and routing", &format!("{}queues, runner order, limits and the default machine{}", hosts_said(from), if jobs > 0 { format!(" · {jobs} job records") } else { String::new() }), ok("Transfer"))];
         let mut needs = vec![];
         for c in &plan {
             match c {
@@ -7886,7 +7886,8 @@ jobs:
     fn move_dialog(&self, i: usize, from: &PlaneView, to: &PlaneView) -> String {
         let plan = self.carry_plan(from, to);
         let jobs = from.status.as_ref().and_then(|s| s["jobs"].as_array().map(|a| a.len())).unwrap_or(0);
-        let mut comes = vec!["Your GitHub App and its installations".to_string()];
+        let mut comes = vec![];
+        if from.github { comes.push("Your GitHub App and its installations".to_string()) }
         if from.gitlab { comes.push("GitLab and its projects' webhooks".into()) }
         if from.gitea { comes.push("Gitea and its repositories' webhooks".into()) }
         comes.push("The order of your runner providers, their limits and the default machine".into());
@@ -8051,14 +8052,21 @@ fn where_choices(name: &str, public: (&str, &str), own: (&str, &str), field: &st
 <div class="perm-field" data-own hidden>{field}</div>"#, public.0, public.1, own.0, own.1)
 }
 
+/// The code hosts a control plane is connected to, as what moves with it begins: "GitHub App, GitLab and its webhooks · ".
+fn hosts_said(v: &PlaneView) -> String {
+    let all: Vec<&str> = [(v.github, "GitHub App"), (v.gitlab, "GitLab"), (v.gitea, "Gitea")].into_iter().filter(|(is, _)| *is).map(|(_, n)| n).collect();
+    let hooks = match (v.gitlab, v.gitea) { (true, true) => " and their webhooks", (false, false) => "", _ => " and its webhooks" };
+    if all.is_empty() { String::new() } else { format!("{}{hooks} · ", all.join(", ")) }
+}
+
 /// The organizations (and GitLabs) whose jobs a control plane runs, in words: "GitHub: acme, GitLab: gitlab.com". (Of
-/// one that serves a code host of its own: GitHub's or GitLab's.)
+/// one that serves a code host of its own: that one's name, where nothing more is said.)
 fn serves(v: &PlaneView) -> String {
     let st = v.status.clone().unwrap_or_default();
     let mut what: Vec<String> = status_apps(&st).iter().filter_map(|a| a["owner"].as_str().map(|o| format!("GitHub: {o}"))).collect();
     what.extend(v.gitlabs().into_iter().map(|(_, url, _)| format!("GitLab: {}", url.trim_start_matches("https://"))));
     what.extend(v.giteas().into_iter().flatten().map(|(_, url)| format!("Gitea: {}", url.trim_start_matches("https://"))));
-    if what.is_empty() { what.push(if v.github { "GitHub" } else { "GitLab" }.into()) }
+    if what.is_empty() { what.push(if v.github { "GitHub" } else if v.gitlab { "GitLab" } else { "Gitea" }.into()) }
     what.join(", ")
 }
 
@@ -16203,6 +16211,12 @@ mod rest_tests {
     fn a_plane_serving_no_one_said_yet_is_said_by_its_code_host() {
         let v = |github: bool| PlaneView { plane: modal_plane("xyz000000001", "https://acme--superci-plane-xyz.modal.run"), online: true, github, installed: false, aws: false, runners: false, gitlab: !github, gitea: false, moved_to: None, standby: false, version: None, status: None };
         assert_eq!((serves(&v(true)), serves(&v(false))), ("GitHub".to_string(), "GitLab".to_string()));
+        let gitea = |status: Option<serde_json::Value>| PlaneView { gitlab: false, gitea: true, status, ..v(false) };
+        assert_eq!((serves(&gitea(None)), serves(&gitea(Some(serde_json::json!({ "giteas": [{ "id": "", "url": "https://git.acme.dev" }, { "id": "gtwo" }] }))))), ("Gitea".to_string(), "Gitea: git.acme.dev".to_string()));
+        // What moves with one, by what it is connected to.
+        let moves = |github: bool, gitlab: bool, gitea: bool| hosts_said(&PlaneView { github, gitlab, gitea, ..v(false) });
+        assert_eq!([moves(true, false, false), moves(true, true, false), moves(true, true, true), moves(false, false, true), moves(false, false, false)],
+            ["GitHub App · ", "GitHub App, GitLab and its webhooks · ", "GitHub App, GitLab, Gitea and their webhooks · ", "Gitea and its webhooks · ", ""]);
     }
 
     #[test]
