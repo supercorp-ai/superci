@@ -78,6 +78,8 @@ pub struct Config {
     pub gitlab: Option<GitLab>,
     /// Further GitLab connections (another GitLab, or another account's token); `gitlab` is the first one made.
     pub more_gitlabs: Vec<GitLab>,
+    /// Gitea, when connected (jobs from its repositories' webhooks), and each further connection: the first is in front.
+    pub giteas: Vec<crate::gitea::Gitea>,
     pub aws_region: Option<String>,
     pub aws_connect_token: Option<String>,
     /// The AWS regions machines go to, in order, set from the dashboard: the next one when a region has no spot
@@ -156,6 +158,8 @@ pub const BUILD: Option<&str> = option_env!("SUPERCI_BUILD_ID");
 mod app_asks;
 #[path = "beside.rs"]
 mod beside;
+#[path = "gitea_jobs.rs"]
+mod gitea_jobs;
 #[path = "gone_labels.rs"]
 mod gone_labels;
 #[path = "label_rows.rs"]
@@ -249,6 +253,10 @@ impl Config {
         self.gitlab = get("GITLAB").and_then(|v| serde_json::from_str(v).ok());
         // One for each further GitLab connection: GITLAB_<its name>.
         self.more_gitlabs = named("GITLAB_").filter_map(|(_, v)| serde_json::from_str::<crate::gitlab::GitLab>(v).ok()).filter(|g| crate::gitlab::valid_id(&g.id)).collect();
+        // The same of Gitea: GITEA, and GITEA_<its name>.
+        let gitea = |v: &str| serde_json::from_str::<crate::gitea::Gitea>(v).ok();
+        self.giteas = get("GITEA").and_then(|v| gitea(v)).map(|g| crate::gitea::Gitea { id: String::new(), ..g }).into_iter()
+            .chain(named("GITEA_").filter_map(|(_, v)| gitea(v)).filter(|g| crate::gitlab::valid_id(&g.id))).collect();
         self.machine = get("MACHINE").and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
         // One per dashboard session: DEVICE_KEY_<expires, unix seconds>_<random>.
         self.device_keys = named("DEVICE_KEY_").filter_map(|(n, v)| Some((n["DEVICE_KEY_".len()..].split('_').next().unwrap_or_default().parse::<u64>().ok()? * 1000, v.clone()))).collect();
@@ -296,6 +304,7 @@ impl Config {
             app: None,
             gitlab: None,
             more_gitlabs: Vec::new(),
+            giteas: Vec::new(),
             more_apps: Vec::new(),
             aws_region: None,
             aws_connect_token: None,
@@ -336,6 +345,8 @@ impl Config {
     pub fn sandbox_key(&self, provider: &str) -> Option<(crate::sandboxes::Sandboxes, &str)> { self.sandbox_keys.iter().find(|(s, _)| s.word() == provider).map(|(s, k)| (*s, k.as_str())) }
 
     pub fn gitlabs(&self) -> impl Iterator<Item = &GitLab> { self.gitlab.iter().chain(self.more_gitlabs.iter()) }
+    /// Every Gitea connection.
+    pub fn giteas(&self) -> impl Iterator<Item = &crate::gitea::Gitea> { self.giteas.iter() }
 }
 
 /// A job among the live ones, as it is now.
@@ -501,11 +512,18 @@ pub struct Job {
     #[serde(default)] pub retries: u32,
     /// Its machine's CPUs (what GitHub's runner of that size would have cost is compared by it).
     #[serde(default)] pub cpu: Option<u32>,
-    /// Where it comes from: "gitlab", or GitHub (empty). A GitLab job's project (`repo` is its path) and tags.
+    /// Where it comes from: "gitlab", "gitea", or GitHub (empty). A GitLab job's project (`repo` is its path) and tags.
     #[serde(default, skip_serializing_if = "String::is_empty")] pub provider: String,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub project_id: Option<u64>,
     /// Which GitLab connection it came through (see `GitLab::id`); nothing: the first.
     #[serde(default, skip_serializing_if = "String::is_empty")] pub gitlab: String,
+    /// Which Gitea connection (see `gitea::Gitea::id`), which time it was queued again there under the same id (its record
+    /// is of that time), and its run's page there.
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub gitea: String,
+    #[serde(default, skip_serializing_if = "no_time")] pub gitea_again: u32,
+    /// The job its runner was given by Gitea instead of it (its machine, and what this record says of it, are that one's).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub gitea_ran: Option<u64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub web: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub tags: Vec<String>,
     /// Its name and its workflow's (GitLab: its stage), for people to tell jobs apart.
     #[serde(default, skip_serializing_if = "String::is_empty")] pub name: String,
@@ -806,6 +824,8 @@ pub fn image_address(s: &str) -> Option<String> {
 impl Job {
     /// Whether it is a GitLab job (else GitHub's, or a run from a computer's).
     pub fn on_gitlab(&self) -> bool { self.provider == "gitlab" }
+    /// Whether it is a Gitea job.
+    pub fn on_gitea(&self) -> bool { self.provider == "gitea" }
     /// Whether its repository is public, where GitHub's sizes go by that on computers of your own (a GitHub job; GitLab's and
     /// a run from a computer have none).
     pub(crate) fn sized_public(&self) -> Option<bool> { self.provider.is_empty().then_some(self.public) }
@@ -825,7 +845,10 @@ pub fn waits_since(heard: u64, queued: Option<u64>, started: Option<u64>) -> u64
     if started.is_some_and(|s| s < heard) { queued } else { queued.max(heard) }
 }
 
-pub fn job_key(j: &Job) -> String { if j.on_gitlab() { format!("job:gl{}", gitlab::local(&j.gitlab, j.job_id)) } else { format!("job:{}", j.job_id) } }
+/// Whether a job was queued once alone (see `Job::gitea_again`).
+fn no_time(n: &u32) -> bool { *n == 0 }
+
+pub fn job_key(j: &Job) -> String { if j.on_gitea() { format!("job:gt{}", gitea_jobs::record(&j.gitea, j.job_id, j.gitea_again)) } else if j.on_gitlab() { format!("job:gl{}", gitlab::local(&j.gitlab, j.job_id)) } else { format!("job:{}", j.job_id) } }
 
 /// How long a job's record is kept once it is over (the dashboard's history; spend and usage are kept by the day).
 pub const JOB_KEPT_MS: u64 = 90 * 86_400_000;
@@ -1042,6 +1065,8 @@ pub fn hour_of(j: &Job, host_price: f64, now: u64) -> (u64, Hour) {
         let minutes = took.div_ceil(60_000).max(1);
         // (What the code host's runners would have charged, by its own rule: GitHub's whole minutes, GitLab's seconds.)
         let host = crate::catalog::named(if j.on_gitlab() { "gitlab" } else { "github" }).billing(crate::catalog::Meter::Unit, &crate::catalog::Ctx::default(), start);
+        // (A Gitea bills no minutes: it has no runners of its own that charge.)
+        let minutes = if j.on_gitea() { 0 } else { minutes };
         (h.ran, h.ms, h.billed, h.host_usd) = (1, took, minutes, host.billable_ms(took.max(1)) as f64 / 60_000.0 * host_price);
         // (One on GitHub's own machine, where a route sent it: GitHub charged what it cost. Nothing was saved there.)
         if j.there && j.cloud == "github" { h.host_usd = h.usd }
@@ -2058,6 +2083,11 @@ pub fn after_valid(after: &str, runs: bool) -> bool {
 fn job_named(url: &url::Url) -> std::result::Result<String, Response> {
     let q = |n: &str| url.query_pairs().find(|(k, _)| k == n).map(|(_, v)| v.into_owned());
     let Some(id) = q("id").filter(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit())) else { return Err(Response::text(400, "which job?")) };
+    // (A Gitea job's the same: `gt`, and `again`, which time it was queued.)
+    if let Some(g) = q("gt") {
+        if !(gitlab::valid_id(&g) || g.is_empty()) { return Err(Response::text(400, "which Gitea?")) }
+        return Ok(format!("job:gt{}", gitea_jobs::record(&g, id.parse().unwrap_or_default(), q("again").and_then(|n| n.parse().ok()).unwrap_or(0))))
+    }
     match q("gl") { Some(g) if gitlab::valid_id(&g) || g.is_empty() => Ok(format!("job:gl{}", gitlab::local(&g, id.parse().unwrap_or_default()))), Some(_) => Err(Response::text(400, "which GitLab?")), None => Ok(format!("job:{id}")) }
 }
 
@@ -2144,7 +2174,7 @@ pub fn gitlab_usd_per_minute(cpu: u32, at_ms: u64) -> f64 {
 pub const USAGE_PERIODS: [(&str, u64, usize); 3] = [("day", 3_600_000, 24), ("week", 86_400_000, 7), ("month", 86_400_000, 30)];
 
 /// A run's mark, once one of its jobs is counted: its code host (and connection), repository, run and attempt.
-fn run_mark(j: &Job) -> String { format!("counted-run:{}:{}:{}:{}:{}", j.provider, j.gitlab, j.repo, j.run_id, j.attempt.unwrap_or(0)) }
+fn run_mark(j: &Job) -> String { format!("counted-run:{}:{}:{}:{}:{}", j.provider, if j.on_gitea() { &j.gitea } else { &j.gitlab }, j.repo, j.run_id, j.attempt.unwrap_or(0)) }
 
 /// What jobs used in a period up to now, and what the code host's own runners would have charged for them: how many
 /// were queued, ran and did not run, their machines' minutes and the billed minutes (each job rounded up to a whole
@@ -2645,7 +2675,7 @@ impl<'a> ControlPlane<'a> {
                 // (Runners: a cloud's, your own computers' or a runner service's row in an order: each can take a job.)
                 let runners = aws || !self.config.launchers.is_empty() || !self.config.sandbox_keys.is_empty() || self.own_containers() || !self.computer_runners().is_empty() || self.label_rows_on();
                 let moved_to = get_json::<String>(self.store, "moved_to").await?;
-                let mut health = serde_json::json!({ "plane": self.config.plane_id, "label": self.config.label, "version": VERSION, "build": BUILD, "github": self.config.app.is_some(), "gitlab": self.config.gitlabs().next().is_some(), "installed": self.installed().await, "aws": aws, "runners": runners });
+                let mut health = serde_json::json!({ "plane": self.config.plane_id, "label": self.config.label, "version": VERSION, "build": BUILD, "github": self.config.app.is_some(), "gitlab": self.config.gitlabs().next().is_some(), "gitea": self.config.giteas().next().is_some(), "installed": self.installed().await, "aws": aws, "runners": runners });
                 // Moved: another control plane took over (the dashboard shows it as not in use). Standby: taking over,
                 // not yet in use.
                 if let Some(to) = moved_to { health["moved_to"] = to.into() }
@@ -2703,6 +2733,10 @@ impl<'a> ControlPlane<'a> {
             // Moved: events that still arrive here (sent just before the switch) go on to the new control plane.
             ("POST", "/webhook") => match self.forward(&req, "/webhook").await? { Some(r) => Ok(r), None => self.webhook(&req, &plane_url).await },
             ("POST", "/gitlab/webhook") => match self.forward(&req, "/gitlab/webhook").await? { Some(r) => Ok(r), None => self.gitlab_webhook(&req, &plane_url).await },
+            ("POST", "/gitea/webhook") => match self.forward(&req, "/gitea/webhook").await? { Some(r) => Ok(r), None => self.gitea_webhook(&req, &plane_url).await },
+            ("POST", "/gitea/check") => self.gitea_check(&url).await,
+            ("GET", "/gitea/repos") => self.gitea_repos_listed(&url, &plane_url).await,
+            ("POST", "/gitea/repos") => self.gitea_repos_set(&req, &plane_url).await,
             ("POST", "/aws/callback") => self.aws_callback(&req, &plane_url).await,
             // A spot machine saying AWS is taking it back, or a Modal Function started again after Modal preempted it
             // (only it has its job's link).
@@ -2713,6 +2747,7 @@ impl<'a> ControlPlane<'a> {
                 let found = match q.get("gl") {
                     Some(id) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') => get_json::<Job>(self.store, &format!("job:gl{id}")).await?,
                     Some(_) => None,
+                    None if q.contains_key("gt") => self.gitea_machine(&q).await?,
                     None => self.by_runner(q.get("runner").map(String::as_str)).await?,
                 };
                 let Some(mut j) = found else { return Ok(nothing_here()) };
@@ -2746,7 +2781,7 @@ impl<'a> ControlPlane<'a> {
                 }
                 // What the machine runs with this answer: the reason, in the job's own log on GitHub, where it is
                 // otherwise only "The runner has received a shutdown signal" (a GitHub job: GitLab's says its own).
-                let said = if !j.gitlab.is_empty() || q.contains_key("gl") || self.config.records.provider_of(&j.cloud) == "modal" { String::new() } else {
+                let said = if !j.gitlab.is_empty() || q.contains_key("gl") || j.on_gitea() || self.config.records.provider_of(&j.cloud) == "modal" { String::new() } else {
                     let again = self.again_said(&j).await;
                     aws::reclaim_said(&if j.provider == "local" { format!("SuperCI starts the job again by itself at once, {again}.") } else { format!("SuperCI runs the job again by itself, {again}, once its run has finished.") })
                 };
@@ -2758,6 +2793,7 @@ impl<'a> ControlPlane<'a> {
                 let found = match q.get("gl") {
                     Some(id) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') => get_json::<Job>(self.store, &format!("job:gl{id}")).await?,
                     Some(_) => None,
+                    None if q.contains_key("gt") => self.gitea_machine(&q).await?,
                     None => self.by_runner(q.get("runner").map(String::as_str)).await?,
                 };
                 let Some(j) = found else { return Ok(nothing_here()) };
@@ -3099,9 +3135,9 @@ impl<'a> ControlPlane<'a> {
         let Some(to) = get_json::<String>(self.store, "moved_to").await? else { return Ok(None) };
         // Only events that really come from GitHub or GitLab (as here before the move).
         let genuine = if path == "/webhook" { self.config.apps().any(|a| verify_hub_signature(&a.webhook_secret, &req.body, req.header("x-hub-signature-256"))) }
-            else { self.gitlab_signed(req).is_some() };
+            else if path == "/gitea/webhook" { self.gitea_signed(req).is_some() } else { self.gitlab_signed(req).is_some() };
         if !genuine { return Ok(Some(Response::text(401, "bad signature"))) }
-        let out = req.headers.iter().filter(|(k, _)| k.starts_with("x-hub-") || k.starts_with("x-github-") || k.starts_with("x-gitlab-") || k == "content-type" || k == "user-agent")
+        let out = req.headers.iter().filter(|(k, _)| k.starts_with("x-hub-") || k.starts_with("x-github-") || k.starts_with("x-gitlab-") || k.starts_with("x-gitea-") || k == "content-type" || k == "user-agent")
             .fold(Request::new("POST", &format!("{to}{path}")).with_body(req.body.clone()), |out, (k, v)| out.with_header(k, v));
         let r = self.http.send(out).await?;
         Ok(Some(Response::text(r.status, &r.body_text())))
@@ -3126,6 +3162,7 @@ impl<'a> ControlPlane<'a> {
                 self.store.delete(&k).await?;
             }
         }
+        let (gitea_repos, gitea_runners) = self.leave_gitea(plane_url).await?;
         // Each App by itself (one deleted on GitHub already does not keep the others installed); the SUPERCI variables
         // 0.22.0 wrote first, while it can (one it could not delete said, and the App let go of all the same).
         let (mut failed, mut variables) = (vec![], 0);
@@ -3138,7 +3175,7 @@ impl<'a> ControlPlane<'a> {
                 Err(e) => failed.push(format!("{}: {e}", app.owner)),
             }
         }
-        Ok(Response::json(&serde_json::json!({ "gitlab_projects": projects, "gitlab_runners": runners, "github_installations": installations, "github_variables": variables, "github_failed": failed })))
+        Ok(Response::json(&serde_json::json!({ "gitlab_projects": projects, "gitlab_runners": runners, "gitea_repos": gitea_repos, "gitea_runners": gitea_runners, "github_installations": installations, "github_variables": variables, "github_failed": failed })))
     }
 
     /// Whether a request carries this control plane's one-time move token (set through the cloud's API), unused.
@@ -3156,11 +3193,12 @@ impl<'a> ControlPlane<'a> {
         if !self.move_token_ok(req).await? { return Ok(Response::text(403, "no move token, or one used already")) }
         let records = |prefix: &'static str| async move { self.store.list(prefix).await };
         Ok(Response::json(&serde_json::json!({
-            "app": self.config.app, "more_apps": self.config.more_apps, "gitlab": self.config.gitlab, "more_gitlabs": self.config.more_gitlabs, "sandbox_keys": self.config.sandbox_keys.iter().map(|(s, k)| (s.secret(), k.clone())).collect::<BTreeMap<_, _>>(), "routing": self.config.routing, "machine": self.config.machine,
+            "app": self.config.app, "more_apps": self.config.more_apps, "gitlab": self.config.gitlab, "more_gitlabs": self.config.more_gitlabs, "giteas": self.config.giteas, "sandbox_keys": self.config.sandbox_keys.iter().map(|(s, k)| (s.secret(), k.clone())).collect::<BTreeMap<_, _>>(), "routing": self.config.routing, "machine": self.config.machine,
             // The secrets it keeps, as kept (the new control plane keeps them in its own cloud).
             "secrets": self.config.secrets.iter().map(|(n, s)| (n.clone(), serde_json::to_string(s).unwrap_or_default())).collect::<Vec<_>>(),
             // GitLab's project runners, the CI's people, and jobs that have finished (ones still running finish here).
             "state": records("glrunner:").await?.into_iter()
+                .chain(records(gitea_jobs::RUNNERS).await?).chain(records(gitea_jobs::REPOS).await?)
                 .chain(people::carried(self.store).await?)
                 .chain(records("job:").await?.into_iter().filter(|(_, v)| serde_json::from_str::<Job>(v).is_ok_and(|j| ["done", "failed", "cancelled", "swept", "orphan"].contains(&j.state.as_str()))))
                 .collect::<Vec<_>>(),
@@ -3179,7 +3217,7 @@ impl<'a> ControlPlane<'a> {
                 if until.is_none_or(|end| self.clock.now_ms() < end) && self.store.swap_until(k, None, v.to_string(), until).await? { taken += 1 }
                 continue
             }
-            if !(k.starts_with("glrunner:") || k.starts_with("job:")) { continue }
+            if !(k.starts_with("glrunner:") || k.starts_with(gitea_jobs::RUNNERS) || k.starts_with(gitea_jobs::REPOS) || k.starts_with("job:")) { continue }
             // A job comes with its indexes and counted in its day's totals here (its count there is not this one's).
             let job = k.starts_with("job:").then(|| serde_json::from_str::<Job>(v).ok()).flatten();
             let Some(mut j) = job else { if self.store.put_if_absent(k, v.to_string()).await? { taken += 1 } continue };
@@ -3216,6 +3254,7 @@ impl<'a> ControlPlane<'a> {
                 projects += 1;
             }
         }
+        let gitea_repos = if from.starts_with("https://") { self.claim_gitea(&from, plane_url).await? } else { 0 };
         // In use (again, when moving back to a control plane moved away from before).
         self.store.delete("moved_to").await?;
         self.store.delete("standby").await?;
@@ -3223,7 +3262,7 @@ impl<'a> ControlPlane<'a> {
         // after, never sent anywhere): for a while, jobs it did not tell of are looked for more often (`untold`).
         put_json(self.store, "claimed_at", &now).await?;
         self.timer.wake_in(60_000).await?;
-        Ok(Response::json(&serde_json::json!({ "github": self.config.app.is_some(), "github_apps": self.config.apps().count(), "github_failed": failed, "gitlab_projects": projects })))
+        Ok(Response::json(&serde_json::json!({ "github": self.config.app.is_some(), "github_apps": self.config.apps().count(), "github_failed": failed, "gitlab_projects": projects, "gitea_repos": gitea_repos })))
     }
 
     /// The CI's runners of people's own computers (not deleted), by word.
@@ -3392,7 +3431,7 @@ impl<'a> ControlPlane<'a> {
         // A counterpart may have been on the previous page. Read those in one batch.
         let mut rows = self.shown(&jobs).await;
         if jobs.iter().all(|j| j.ran.is_none() && j.ran_by.is_none()) { return Ok(rows) }
-        let mut peers: HashMap<_, _> = jobs.iter().filter(|j| !j.on_gitlab()).map(|j| (j.job_id, j)).collect();
+        let mut peers: HashMap<_, _> = jobs.iter().filter(|j| !j.on_gitlab() && !j.on_gitea()).map(|j| (j.job_id, j)).collect();
         let missing: Vec<_> = jobs.iter().flat_map(|j| [j.ran, j.ran_by]).flatten().filter(|id| !peers.contains_key(id)).map(|id| format!("job:{id}")).collect();
         let extra: Vec<Job> = if missing.is_empty() { vec![] } else {
             self.store.get_many(&missing).await?.into_iter().flatten().filter_map(|v| serde_json::from_str(&v).ok()).collect()
@@ -3438,7 +3477,9 @@ impl<'a> ControlPlane<'a> {
     /// among those when no other has the id).
     async fn job_by_id(&self, id: &str) -> Result<Option<Job>> {
         if let Some(j) = get_json::<Job>(self.store, &format!("job:{id}")).await? { return Ok(Some(j)) }
-        Ok(self.store.list("job:gl").await?.into_iter().filter_map(|(_, v)| serde_json::from_str::<Job>(&v).ok()).find(|j| j.job_id.to_string() == id))
+        let of = async |kind: &'static str| Ok::<_, String>(self.store.list(kind).await?.into_iter().filter_map(|(_, v)| serde_json::from_str::<Job>(&v).ok()).filter(|j| j.job_id.to_string() == id).max_by_key(|j| j.gitea_again));
+        // (A Gitea job's too: of the last time it was queued.)
+        match of("job:gl").await? { Some(j) => Ok(Some(j)), None if self.config.giteas().next().is_some() => of("job:gt").await, None => Ok(None) }
     }
 
     /// `GET /jobs?filter=&limit=&after=`: the jobs a filter holds (see `records::JOB_FIELDS`), the newest first (by
@@ -3674,10 +3715,12 @@ impl<'a> ControlPlane<'a> {
             match self.github_for(&j).await { Some((app, token)) => github::job_steps(self.http, &app.api(), &token, &j.repo, j.job_id).await.map(serde_json::Value::Array).unwrap_or_default(), _ => serde_json::Value::Null }
         } else { serde_json::Value::Null };
         // A run from a computer: each step's whole log as its runner sent it here, else the lines it sent as it went.
-        let mut source = if j.on_gitlab() { "GitLab's" } else { "its runner's" };
+        let mut source = if j.on_gitlab() { "GitLab's" } else if j.on_gitea() { "Gitea's" } else { "its runner's" };
         let fetched = if j.provider == "local" {
             let token = j.local.clone().unwrap_or_default();
             self.local_log(&token, &local).await
+        } else if j.on_gitea() {
+            match self.gitea_of(&j) { Some(g) => crate::gitea::job_log(self.http, g, &j.repo, j.job_id).await, None => Err("its Gitea is no longer connected".into()) }
         } else if j.on_gitlab() {
             match (self.gitlab_of(&j), j.project_id) { (Some(gl), Some(project)) => gitlab::job_trace(self.http, gl, project, j.job_id).await, _ => Err("its GitLab is no longer connected".into()) }
         } else {
@@ -3703,7 +3746,7 @@ impl<'a> ControlPlane<'a> {
         let fetched = match &made { Some(m) => { source = "the making of its image"; Ok(m["log"].as_str().unwrap_or_default().as_bytes().to_vec()) } None => fetched };
         let made = made.map(without_log);
         // Where its time went, once it has ended (a GitHub job's), and what its `superci-cache` moved (see `history`).
-        let (record, moved) = if j.on_gitlab() { (None, None) } else { crate::history::of_job(self.store, j.job_id).await? };
+        let (record, moved) = if j.on_gitlab() || j.on_gitea() { (None, None) } else { crate::history::of_job(self.store, j.job_id).await? };
         // (What it would take on each row of its queue, and the computers it went past: shown only. `null`, not an empty
         // list, where they could not be read.)
         let (estimates, skipped) = (self.estimates(&j).await.ok(), self.skipped(&j).await.ok());
@@ -3826,6 +3869,7 @@ impl<'a> ControlPlane<'a> {
             // Every GitLab connection (the first, then each further one, by its name), with its token's scopes.
             // (The first's scopes are the permissions' below, as read here: GitLab asked once.)
             "gitlabs": gitlabs.clone(),
+            "giteas": self.config.giteas().map(|g| serde_json::json!({ "id": g.id, "url": g.url })).collect::<Vec<_>>(),
             "routing": self.config.routing,
             "read_keys": if who.may(Need::Admin) { serde_json::json!(self.config.read_keys.iter().map(|(until, name, kept)| {
                 let mut k = serde_json::json!({ "name": name, "until_ms": until });
@@ -3912,6 +3956,8 @@ impl<'a> ControlPlane<'a> {
         let spec = self.config.parse_taken(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_else(|| self.config.machine.clone());
         let (cpu, at) = (j.cpu.or(spec.cpu).unwrap_or(2), j.started_ms.unwrap_or(j.at_ms));
         if j.on_gitlab() { return gitlab_usd_per_minute(cpu, at) }
+        // (Gitea has no runners of its own that charge.)
+        if j.on_gitea() { return 0.0 }
         if spec.gpu.is_some() { return github_gpu_usd_per_minute(at) }
         if spec.os() == "windows" { return github_windows_usd_per_minute(cpu, at) }
         github_usd_per_minute(cpu, spec.arch.as_deref() == Some("arm64"), at)
@@ -4333,7 +4379,7 @@ impl<'a> ControlPlane<'a> {
     async fn estimate_rows(&self, j: &Job) -> Result<Vec<crate::estimate::Row>> {
         use crate::estimate::{Cost, Place, Row};
         let Some(Ok(label)) = self.config.parse_taken(&j.label) else { return Ok(vec![]) };
-        let spec = Spec { gitlab: j.on_gitlab(), ..self.config.machine_for(&label) };
+        let spec = Spec { gitlab: j.on_gitlab(), gitea: j.on_gitea(), ..self.config.machine_for(&label) };
         let Ok(queue) = self.config.queue_for(spec.queue.as_deref()) else { return Ok(vec![]) };
         let aws = self.aws_connection().await?.is_some_and(|a| a.connected);
         let now = self.clock.now_ms();
@@ -4392,7 +4438,7 @@ impl<'a> ControlPlane<'a> {
 
     /// What a job would take on each row that may run it (see `estimate`): shown with it, never used to place it.
     async fn estimates(&self, j: &Job) -> Result<Vec<crate::estimate::Estimate>> {
-        if j.on_gitlab() { return Ok(vec![]) }
+        if j.on_gitlab() || j.on_gitea() { return Ok(vec![]) }
         let rows = self.estimate_rows(j).await?;
         if rows.is_empty() { return Ok(vec![]) }
         let key = crate::estimate::job_key(&j.repo, workflow_of(j), &j.name);
@@ -4710,7 +4756,9 @@ impl<'a> ControlPlane<'a> {
         // (Its queue's rules name branches or tags: a runner GitLab gives protected refs' jobs only.)
         let protected = self.config.queue_for(Some(&job.queue)).is_ok_and(|q| !q.allow.branches.is_empty() || !q.allow.tags.is_empty());
         let (id, token) = gitlab::create_runner(self.http, gl, job.project_id.ok_or("a GitLab job without its project")?, &tags, self.config.name(), &self.config.plane_id, job.job_id, protected).await?;
-        put_json(self.store, &format!("glrunner:{}", gitlab::local(&gl.id, id)), &serde_json::json!({ "id": id, "job": job.job_id, "gitlab": gl.id, "at_ms": self.clock.now_ms() })).await?;
+        let noted = put_json(self.store, &format!("glrunner:{}", gitlab::local(&gl.id, id)), &serde_json::json!({ "id": id, "job": job.job_id, "gitlab": gl.id, "at_ms": self.clock.now_ms() })).await;
+        // (One that could not be noted is nobody's to remove later: removed at once.)
+        if let Err(e) = noted { let _ = gitlab::delete_runner(self.http, gl, id).await; return Err(e) }
         job.runner_id = Some(id);
         Ok(token)
     }
@@ -4718,7 +4766,7 @@ impl<'a> ControlPlane<'a> {
     /// Withdraws a job's runner registration, on GitHub or GitLab.
     async fn withdraw_runner(&self, j: &Job) {
         let Some(rid) = j.runner_id else { return };
-        if j.on_gitlab() {
+        if j.on_gitea() { self.gitea_withdraw(j).await } else if j.on_gitlab() {
             if let Some(gl) = self.gitlab_of(j) { if gitlab::delete_runner(self.http, gl, rid).await.is_ok() { let _ = self.store.delete(&format!("glrunner:{}", gitlab::local(&gl.id, rid))).await; } }
         } else if let Some(app) = self.app_of(j) {
             if let Ok(t) = self.installation_token(app, j.installation_id).await { let _ = github::delete_runner(self.http, &app.api(), &t, &Self::owner_of(app), &j.repo, rid).await; }
@@ -4733,6 +4781,7 @@ impl<'a> ControlPlane<'a> {
     /// is no GitHub runner). False: GitHub refused, as the runner is running a job; or another job began on it since
     /// this copy was read, whose record holds the machine now (see `started`). An error: GitHub could not be asked.
     async fn let_go(&self, j: &mut Job) -> Result<bool> {
+        if j.on_gitea() { return self.gitea_let_go(j).await }
         let (Some(app), Some(runner_id)) = (self.app_of(j), j.runner_id) else { return Ok(true) };
         if !j.provider.is_empty() { return Ok(true) }
         let whose = self.store.get(&format!("runner:{}", j.runner.as_deref().unwrap_or_default())).await.ok().flatten();
@@ -4976,10 +5025,10 @@ impl<'a> ControlPlane<'a> {
     async fn again_said(&self, j: &Job) -> &'static str {
         let (_, again) = lost_said(self.config.records.provider_of(&j.cloud));
         if self.config.records.provider_of(&j.cloud) != "aws" { return again }
-        let spec = Spec { gitlab: j.on_gitlab(), ..self.config.parse_taken(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_default() };
+        let spec = Spec { gitlab: j.on_gitlab(), gitea: j.on_gitea(), ..self.config.parse_taken(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_default() };
         // (Its queue gone meanwhile: none of its rows, and it is said as any job lost is.)
         let queue = self.config.queue_for(spec.queue.as_deref()).unwrap_or_default();
-        match self.place((j.provider != "local").then_some(j.repo.as_str()), &queue, &spec, j.on_gitlab(), true, &SpotOut::default(), false, &[], None, (!j.on_gitlab()).then_some(j.public), Comes::Else).await {
+        match self.place((j.provider != "local").then_some(j.repo.as_str()), &queue, &spec, j.on_gitlab(), true, &SpotOut::default(), false, &[], None, (!j.on_gitlab() && !j.on_gitea()).then_some(j.public), Comes::Else).await {
             Ok(Placement::Run(places, _)) if places.iter().any(|(c, _, _)| self.config.records.aws_spot(c)) => "on a spot machine again as nothing else in the order can run it",
             _ => again,
         }
@@ -5244,6 +5293,8 @@ impl<'a> ControlPlane<'a> {
             // Limits from the order: turned off, jobs at once, spend this month.
             let pool = routing.pool(cloud);
             if default && pool.is_some_and(|p| p.off) { never.push(format!("{name} is turned off")); continue }
+            // (A Gitea job's machine starts from a script made here: where such a machine is, for now.)
+            if spec.gitea && !["aws", crate::hosts::PROVIDER].contains(&self.config.records.provider_of(cloud)) { never.push(format!("{name} runs no Gitea jobs yet")); continue }
             // A runner service's row: its machine for the job, carried there by the repository's carrier, while it has
             // room (its free minutes, its budget) and fewer jobs than it runs at once.
             if let Some(v) = crate::vendors::vendor(cloud) {
@@ -6441,10 +6492,10 @@ impl<'a> ControlPlane<'a> {
     /// The same, of one in a sweep's line.
     async fn start_in(&self, plane_url: &str, job: &mut Job, line: &mut Line) -> Result<()> {
         let key = job_key(job);
-        let gitlab = job.on_gitlab();
+        let (gitlab, gitea) = (job.on_gitlab(), job.on_gitea());
         let label = if job.label.is_empty() { self.config.label.clone() } else { job.label.clone() };
         let spec = match self.config.parse_taken(&label) {
-            Some(Ok(s)) => Ok(Spec { gitlab, ..self.config.machine_for(&s) }),
+            Some(Ok(s)) => Ok(Spec { gitlab, gitea, ..self.config.machine_for(&s) }),
             Some(Err(e)) => Err(e),
             None => Err(format!("{label} is not this control plane's label")),
         };
@@ -6463,7 +6514,8 @@ impl<'a> ControlPlane<'a> {
         // Whether it failed for what its label asks (not for its repository, nor for a cloud's hiccup): then any job with
         // that label fails here alike, and a failing runner can take it (see `fail_fast`).
         let mut intrinsic = false;
-        // Refused by its queue's rules, a GitLab job: cancelled there (GitLab cancels that one job).
+        // Refused by its queue's rules, a GitLab job: cancelled there (GitLab cancels that one job). A Gitea job too: its
+        // run is (see `gitea_give_up`).
         let mut refused_gitlab = false;
         // A storage error while looking for a finishing VM is transient, before any provider is chosen.
         let mut checking_room = false;
@@ -6473,6 +6525,7 @@ impl<'a> ControlPlane<'a> {
         let (mut asks, waited) = (None, job.error.as_deref().is_some_and(|e| [WAIT_FOR_SPOT, WAIT_FOR_SPOT_AT_LIMIT, AT_LIMIT_WAITING].iter().any(|w| e.starts_with(w))));
         let result: Result<()> = async {
             let spec = match spec { Ok(s) => s, Err(e) => { intrinsic = true; return Err(e) } };
+            if let Some(why) = gitea_jobs::not_yet(&spec).filter(|_| gitea) { intrinsic = true; return Err(why) }
             // Its queue (one there is none of fails every job with this label alike); its largest machine is the
             // queue's (`standard`'s: the CI's, as it was).
             let queue = match self.config.queue_for(spec.queue.as_deref()) { Ok(q) => q, Err(why) => { intrinsic = true; return Err(why) } };
@@ -6481,8 +6534,10 @@ impl<'a> ControlPlane<'a> {
             // can push a workflow writes). Not for a run from a computer, which says its own branch and event.
             (job.refused, job.no_arch) = (None, None);
             // Pinned to other queues: never here (no runner either: one of this queue's could take another of its jobs).
-            if let Some(why) = self.config.pinned_elsewhere(&queue.name, &job.repo) { if gitlab { refused_gitlab = true } return Err(why) }
-            if let Some(why) = self.queue_refuses(&queue, job).await {
+            if let Some(why) = self.config.pinned_elsewhere(&queue.name, &job.repo) { if gitlab || gitea { refused_gitlab = true } return Err(why) }
+            // (Gitea not saying is no refusal: asked again, as any who does not answer.)
+            if gitea { if let Some(why) = self.gitea_refuses(&queue, job, job.run_id).await? { refused_gitlab = true; job.refused = Some(why.clone()); return Err(why) } }
+            if let Some(why) = if gitea { None } else { self.queue_refuses(&queue, job).await } {
                 if gitlab { refused_gitlab = true; return Err(why) }
                 // (A run from a computer says its own branch and event: never in a queue with rules.)
                 if job.provider == "local" { return Err(why) }
@@ -6547,7 +6602,7 @@ impl<'a> ControlPlane<'a> {
                     // (Its run is cancelled at GitHub: left waiting there, any runner with its label could be given it,
                     // and a failing runner (see `fail_fast`) could be given another repository's job.)
                     Placement::Refused(why) => {
-                        if gitlab { refused_gitlab = true; return Err(why) }
+                        if gitlab || gitea { refused_gitlab = true; return Err(why) }
                         if job.provider == "local" { return Err(why) }
                         let cancelled = match self.github_for(job).await { Some((app, token)) => github::cancel_run(self.http, &app.api(), &token, &job.repo, job.run_id).await.is_ok(), None => false };
                         return Err(format!("{why}; {}", if cancelled { "its run was cancelled at GitHub" } else { "GitHub drops it after a day" }))
@@ -6612,10 +6667,14 @@ impl<'a> ControlPlane<'a> {
             // (Placed: the next in line may be. On your own computers it is once one of them has it: the next would find
             // the same room, and register a runner for a machine that is not to come.)
             if !matches!(places[0].1, Runner::Hosts(_)) { line.placed = None }
-            let mut name = format!("{}-{}{}{}", runner_prefix(self.config.name(), &self.config.plane_id), if gitlab { "gl" } else { "" }, if gitlab { gitlab::local(&job.gitlab, job.job_id) } else { job.job_id.to_string() }, job.runner_suffix);
+            let mut name = format!("{}-{}{}{}", runner_prefix(self.config.name(), &self.config.plane_id), if gitlab { "gl" } else if gitea { "gt" } else { "" }, if gitlab { gitlab::local(&job.gitlab, job.job_id) } else if gitea { gitea_jobs::record(&job.gitea, job.job_id, job.gitea_again) } else { job.job_id.to_string() }, job.runner_suffix);
             let work = if job.provider == "local" {
                 // A run from a computer: its runner takes the job from this control plane, at its own address.
                 Work::GitHub { jit: self.hand_local(plane_url, job, &name).await?, check: None }
+            } else if gitea {
+                let work = self.gitea_runner(job, &name, &label, &spec, checked, plane_url).await?;
+                self.keep_own(&key, job).await?;
+                work
             } else if gitlab {
                 let gl = self.gitlab_of(job).ok_or("its GitLab is not connected any more")?;
                 let token = self.gitlab_runner(gl, job).await?;
@@ -6753,7 +6812,7 @@ impl<'a> ControlPlane<'a> {
                         job.cpu = Some(size.cpu);
                         // A spot machine says when AWS takes it back, with a link only it has.
                         job.notice = (!on_demand).then(|| crate::crypto::random_token(18));
-                        let notice = job.notice.as_ref().map(|t| if gitlab { format!("{plane_url}/interrupted?gl={}&t={t}", gitlab::local(&job.gitlab, job.job_id)) } else { format!("{plane_url}/interrupted?runner={name}&t={t}") });
+                        let notice = job.notice.as_ref().map(|t| if gitlab { format!("{plane_url}/interrupted?gl={}&t={t}", gitlab::local(&job.gitlab, job.job_id)) } else if gitea { format!("{plane_url}/interrupted?gt={}&t={t}", gitea_jobs::record(&job.gitea, job.job_id, job.gitea_again)) } else { format!("{plane_url}/interrupted?runner={name}&t={t}") });
                         // (With an image of a repository's folder: taken by the machine's own `superci-job`, which asks
                         // before anything else whether the job may run there, then reads the folder.)
                         let own = spec.taken_image();
@@ -6766,7 +6825,7 @@ impl<'a> ControlPlane<'a> {
                         // (Never a reason for a machine not to start: without a link it can use, it starts as before.)
                         let user_data = if spec.os() == "linux" && plane_url.starts_with("https://") {
                             let token = job.hello.get_or_insert_with(|| crate::crypto::random_token(18)).clone();
-                            let link = if gitlab { format!("{plane_url}/hello?gl={}&t={token}", gitlab::local(&job.gitlab, job.job_id)) } else { format!("{plane_url}/hello?runner={name}&t={token}") };
+                            let link = if gitlab { format!("{plane_url}/hello?gl={}&t={token}", gitlab::local(&job.gitlab, job.job_id)) } else if gitea { format!("{plane_url}/hello?gt={}&t={token}", gitea_jobs::record(&job.gitea, job.job_id, job.gitea_again)) } else { format!("{plane_url}/hello?runner={name}&t={token}") };
                             aws::with_hello(user_data.clone(), &link).unwrap_or(user_data)
                         } else if spec.os() == "windows" && plane_url.starts_with("https://") {
                             // (A Windows machine says the same, and sends its runner's lines as they are written.)
@@ -6811,7 +6870,7 @@ impl<'a> ControlPlane<'a> {
                             // the start, on a disk of its own, only for a job whose last run used images, or, a job with
                             // no last run, whose repository's jobs did (see `layers::plan`); kept after every job.
                             // (`docker-cache=false`: Docker as it comes, nothing kept; `true`: the store from the start.)
-                            let images = spec.os() == "linux" && spec.ubuntu(now) == "ubuntu26" && spec.docker_cache != Some(false);
+                            let images = !gitea && spec.os() == "linux" && spec.ubuntu(now) == "ubuntu26" && spec.docker_cache != Some(false);
                             let used = if images { get_json::<crate::layers::Images>(self.store, &crate::layers::images_key(&job.repo, &job.workflow, &job.name)).await.ok().flatten() } else { None };
                             // (A job whose own last run said nothing, or is gone: its repository's other jobs.)
                             // (Only a job with images has a last run's word read: `used` is none for the others.)
@@ -6825,8 +6884,9 @@ impl<'a> ControlPlane<'a> {
                             // (One cache for a CI, in its first AWS account: a machine in a further one reaches it by links.)
                             let cache_creds = if a.name.is_empty() { Some(creds.clone()) } else { match self.aws_connection().await.ok().flatten().filter(|h| h.connected) { Some(home) => self.aws_creds(plane_url, &home).await.ok(), None => None } };
                             let (user_data, set_up, keeps) = match &cache_creds {
-                                Some(c) => self.with_cache(user_data.clone(), region, spec.os(), spec.arch(), images, setup, c, plane_url, &cache_runner, &key, now).await,
-                                None => (user_data.clone(), false, false),
+                                // (A Gitea job has Gitea's own cache server on its machine, not SuperCI's yet.)
+                                Some(c) if !gitea => self.with_cache(user_data.clone(), region, spec.os(), spec.arch(), images, setup, c, plane_url, &cache_runner, &key, now).await,
+                                _ => (user_data.clone(), false, false),
                             };
                             job.layers = set_up;
                             job.keeps = keeps;
@@ -7061,7 +7121,7 @@ impl<'a> ControlPlane<'a> {
                         let script = match (&work, own) { (Work::GitHub { jit, .. }, Some(_)) => crate::aws::in_image(&script, jit).expect("a script that starts a runner"), _ => script };
                         // GitHub's cache (and the tools') on the computer itself, through its cache node (see
                         // `hosts::CACHE_NODE`): the entries' records here, scoped as every machine's.
-                        let cache = has_cache(self.config.routing.cache.off, gitlab, spec.on_machine(), &plane_url).then(|| crate::crypto::random_token(18));
+                        let cache = has_cache(self.config.routing.cache.off, gitlab || gitea, spec.on_machine(), &plane_url).then(|| crate::crypto::random_token(18));
                         let with = if macos { aws::with_cache_macos } else { aws::with_cache };
                         // (Its hook shows as a step of the job's: only where a job of its repository needed it, as far as
                         // can be read: the job starts without it all the same.)
@@ -7331,6 +7391,7 @@ impl<'a> ControlPlane<'a> {
     /// fails here alike. It runs where it costs least and starts soonest (Cloudflare, Modal, AWS), for ten minutes at
     /// most. A GitLab job is cancelled instead (GitLab can cancel one job).
     async fn fail_fast(&self, plane_url: &str, job: &mut Job, why: &str) {
+        if job.on_gitea() { return self.gitea_give_up(job, why).await }
         if job.on_gitlab() {
             if let (Some(gl), Some(project)) = (self.gitlab_of(job), job.project_id) { let _ = gitlab::cancel_job(self.http, gl, project, job.job_id).await; }
             return;
@@ -9006,9 +9067,11 @@ impl<'a> ControlPlane<'a> {
             }
             // A job whose spot machine AWS took back: run again once its run has finished.
             if let Some(r) = j.rerun.clone().filter(|r| r.state == "pending") {
-                if self.run_again(&mut j, r, now).await { self.keep(&key, &j).await? } else { active += 1 }
+                if if j.on_gitea() { self.gitea_run_again(&mut j, r, now).await } else { self.run_again(&mut j, r, now).await } { self.keep(&key, &j).await? } else { active += 1 }
                 continue;
             }
+            // A job nothing here can run, whose run at Gitea is cancelled once the others of it are over.
+            if let (Some(why), true) = (j.fail_pending.clone(), j.on_gitea()) { if self.gitea_given_up(&mut j, &why, now).await { active += 1 } continue }
             // A failed job GitHub still has queued, its failing runner not started yet: tried again, for half an hour.
             if let (Some(why), false) = (j.fail_pending.clone(), j.on_gitlab()) {
                 if now.saturating_sub(j.ended_ms.unwrap_or(j.at_ms)) > 30 * 60_000 { j.fail_pending = None; self.keep(&key, &j).await?; continue }
@@ -9044,7 +9107,7 @@ impl<'a> ControlPlane<'a> {
                         (j.state, j.error) = ("failed".into(), Some(failed.clone()));
                         j.ended_ms.get_or_insert(now);
                         self.keep(&key, &j).await?;
-                        let waits = j.on_gitlab() || match self.github_for(&j).await {
+                        let waits = j.on_gitlab() || j.on_gitea() || match self.github_for(&j).await {
                             Some((app, t)) => github::job_state(self.http, &app.api(), &t, &j.repo, j.job_id).await.is_ok_and(|(status, _)| status == "queued"),
                             None => false,
                         };
@@ -9121,7 +9184,12 @@ impl<'a> ControlPlane<'a> {
                     let mut held_there = false;
                     // (A GitHub job's App and token, asked for once.)
                     let github = if j.provider.is_empty() { self.github_for(&j).await } else { None };
-                    if !gone && j.on_gitlab() {
+                    if !gone && j.on_gitea() {
+                        // (Gitea not answering: not known, and nothing said of the job for it.)
+                        let stands = self.gitea_settle(&j, &plane_url).await.unwrap_or(gitea_jobs::Stands::Unknown);
+                        if stands == gitea_jobs::Stands::Settled { active += 1; continue }
+                        (gone, waits_there) = (stands == gitea_jobs::Stands::Gone, stands == gitea_jobs::Stands::Waits);
+                    } else if !gone && j.on_gitlab() {
                         // GitLab has it on this machine's runner (the events that said so never came): as if told.
                         if self.gitlab_settle(&key, &mut j, now).await { if j.state == "running" { active += 1 } continue }
                         let status = match (self.gitlab_of(&j), j.project_id) { (Some(gl), Some(p)) => gitlab::job(self.http, gl, p, wanted).await.ok().map(|(_, s)| s), _ => None };
@@ -9342,6 +9410,7 @@ impl<'a> ControlPlane<'a> {
         let (left_waiting, left_active) = self.left_without(&plane_url, now).await?;
         (waiting, active) = (waiting + left_waiting, active + left_active);
         self.sweep_gitlab_runners(now).await?;
+        self.sweep_gitea_runners(now).await?;
         for (s, k) in &self.config.sandbox_keys { self.sweep_sandboxes(now, *s, k).await? }
         // Notes that only matter for a while: spot interruptions (counted for the pause), jobs asked to run again and
         // not arrived.
@@ -9417,6 +9486,7 @@ impl<'a> ControlPlane<'a> {
         let more = self.redeliver_failed().await;
         self.over_untold(&plane_url, unsure, now).await;
         self.untold_gitlab(&plane_url, now).await;
+        self.untold_gitea(&plane_url, now).await;
         let moved_lately = self.untold(&plane_url, now).await;
         // Every 20 seconds while jobs wait for room; every minute while machines are up, events are still to be asked for
         // again, or just after a move here; every five otherwise (redeliveries, jobs not told of).

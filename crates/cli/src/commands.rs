@@ -41,8 +41,8 @@ const HELP: &[(&str, &str, &str)] = &[
         "Each takes --queue=NAME where a queue has a say (list, create, order): that queue's, instead of the default queue's.\n\nlist      Runner providers in order, with their limits.\ncreate    Lets a cloud you are signed in to run jobs, in the default queue (--queue=NAME: in that queue instead). --region: where AWS machines start, for a control plane that\n          is not in AWS itself. daytona, e2b, freestyle, blaxel, gaara-sandboxes: with an API key of yours there, read from\n          SUPERCI_DAYTONA_KEY, SUPERCI_E2B_KEY, SUPERCI_FREESTYLE_KEY, SUPERCI_BLAXEL_KEY or SUPERCI_GAARA_KEY\n          (--token-env=NAME for another variable). It is\n          checked, goes to your control plane's secrets and is not kept on this machine; again with another key\n          replaces it. --url: Daytona's API address, when the one it shows with the key is not https://app.daytona.io/api.\n          On a control plane in Modal, everyone in your Modal workspace can read it.\nupdate    A provider's settings: jobs at once, dollars a month (for one with free minutes, past those; `free`:\n          only within its free minutes, credit or included usage, as Blacksmith's and the like are unless set, not AWS's;\n          `none` lifts the limit), and where it starts machines:\n          --regions for aws and aws-on-demand (each its own; aws's spot machines start where a job costs least, the\n          first counted 15% cheaper; aws-on-demand's in order), --location for cloudflare.\n          --networks (AWS's, a\n          network of your own per region; give it once per region) and --image (Cloudflare's) are the account's.\n          --without (your own computers'): jobs that ask for this architecture (x64, arm64) or for more than they give a\n          job (size) may go past them, so nothing says to change it any more (`superci hosts list` says which do); `none`\n          takes it back.\norder     aws (its spot machines), aws-on-demand, cloudflare, modal (its sandboxes), modal-functions (preemptible, a third of a sandbox's price; deployed when put in, taken out until then): the ones named, in that order; any not named is\n          taken out (its settings kept). A job goes to the first that can run it and is within its limits; when one\n          cannot start it, to the next.\ndelete    Takes it out and deletes what SuperCI made for it there. --only-here: forgets it without deleting its\n          part (for when you cannot sign in there). --stop-jobs: also when jobs are running on it."),
     ("workflows", "  superci workflows list\n  superci workflows update [--route-job] [--dry-run]",
         "The workflows of the checkout here (.github/workflows), each job's runs-on read for routing through SuperCI:\nplaced job by job as it is queued, on your clouds or computers, in the order you set. A fork's pull request runs\non GitHub's own runners. The machines of Blacksmith, GitHub and others need a route job in\nthe workflow, which lists its jobs: `uses: supercorp-ai/superci/.github/workflows/route.yml@v0`.\n\nlist      Each job: routed, can be routed, or something else (a list of labels, an expression), with the command\n          that routes it.\nupdate    Rewrites each job that can be routed to\n          `runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'LABEL' }}` (only that\n          line; GitHub's labels become SuperCI's: `ubuntu-latest` is plain `superci`, GitHub's standard machine for\n          the repository). Where the default queue has Blacksmith, GitHub or another provider that takes jobs only\n          through a route job, it writes that job and points each job's runs-on and needs at it. --route-job: writes it all the same, for\n          providers you plan to add. A job nothing in\n          the order can run is left where it is, with why. Commit and push the files yourself."),
-    ("repositories", "  superci repositories update [--repo=OWNER/NAME] [--dry-run]",
-        "update    Adds .github/workflows/superci.yml to this checkout and enables the carrier for the repository: runs\n          from a computer (`superci runs create`) reach GitHub's runners, Blacksmith and others through it.\n          CI jobs reach them through a route job instead (`uses: supercorp-ai/superci/.github/workflows/route.yml@v0`).\n          Commit the file on the default branch and each branch that uses the carrier. Existing files are kept.\n          An unpushed local branch can use its parent on GitHub when Git knows that branch."),
+    ("repositories", "  superci repositories update [--repo=OWNER/NAME] [--dry-run]\n  superci repositories list [--gitea=ID]\n  superci repositories update OWNER/NAME --enabled=true|false [--gitea=ID]",
+        "On GitHub (which repositories send their jobs here is chosen where the App is installed):\n\nupdate    Adds .github/workflows/superci.yml to this checkout and enables the carrier for the repository: runs\n          from a computer (`superci runs create`) reach GitHub's runners, Blacksmith and others through it.\n          CI jobs reach them through a route job instead (`uses: supercorp-ai/superci/.github/workflows/route.yml@v0`).\n          Commit the file on the default branch and each branch that uses the carrier. Existing files are kept.\n          An unpushed local branch can use its parent on GitHub when Git knows that branch.\n\nOn Gitea (GitLab's are `superci projects`):\n\nlist      The repositories a Gitea connection's token is an administrator of, each with whether its jobs come here.\nupdate    With --enabled=true, the repository's jobs with `runs-on: superci` run here from then on."),
     ("labels", "  superci labels list\n  superci labels create NAME\n  superci labels delete NAME --confirm\n  superci labels ignore NAME",
         "The labels workflows name in `runs-on`: a list, `superci` alone unless you add others. A workflow may name any\nof them (`runs-on: acmeci`, `acmeci/cpu=8`).\n\ncreate    Adds NAME to the list: 2 to 24 lowercase letters and digits. It becomes the one shown in examples.\ndelete    Stops answering to NAME: jobs that still name it wait for a runner that never comes. The last one stays.\nignore    Says nothing more of jobs that wait for NAME, a label you removed: for one that another workspace, or\n          other runners, take the jobs of. To undo it, add the label and remove it again."),
     ("name", "  superci name retrieve\n  superci name update NAME",
@@ -57,8 +57,8 @@ const HELP: &[(&str, &str, &str)] = &[
         "Public repositories allowed to run here. Jobs from public repositories are refused unless the repository is allowed.\nEven then, a fork's pull request and `pull_request_target` runs are refused."),
     ("runner_images", "  superci runner_images list\n  superci runner_images create NAME --reference=REGISTRY/IMAGE:TAG [--modal-secret=SECRET]\n  superci runner_images update NAME [--reference=REGISTRY/IMAGE:TAG] [--modal-secret=SECRET|--modal-secret=]\n  superci runner_images delete NAME",
         "Images of your own for jobs on Modal, with a repository's tools in them already: a job names one by its name in its\nlabel (`runs-on: superci/image=NAME`) and its sandbox starts from it in place of GitHub's runner image. Other providers\nrefuse such a job, saying why. A label is split at each /, so it says the name; the control plane keeps the address.\n\ncreate    NAME: 2 to 32 lowercase letters, digits and dashes (not beginning with ubuntu). --reference: where the image\n          is, as `docker pull` takes it. Make it FROM ghcr.io/actions/actions-runner: GitHub's runner\n          (/home/runner/run.sh) starts the job, and a job whose image has none fails, saying so. Modal keeps an\n          image by its address and does not fetch a tag pushed again: give each build a tag of its own, or its\n          digest (…@sha256:…). A public image needs nothing more. For a private registry, --modal-secret names a\n          Secret with REGISTRY_USERNAME and REGISTRY_PASSWORD (for ghcr.io, a token that reads packages), in each\n          Modal workspace that runs jobs (each reads its own); only its name is kept here.\nupdate    The same name, a new --reference (a new build's tag) or --modal-secret (empty: none), in one change:\n          a job that names it starts from the new image, and none finds the name missing meanwhile. What it does\n          not say stays as it is. A name there is not is refused.\ndelete    Jobs that still name it fail, saying so."),
-    ("connections", "  superci connections list\n  superci connections create github OWNER [--host=https://github.example.com]\n  superci connections create gitlab --url=https://gitlab.com [--gitlab=ID|new]\n  superci connections delete github OWNER --confirm\n  superci connections delete gitlab [ID] --confirm",
-        "Where jobs come from: the GitHub accounts and the GitLabs connected.\n\nlist      Each GitHub account with where its App is installed, and each GitLab.\ncreate    github: opens GitHub in the browser, where a person creates the App for OWNER (an organization, or your\n          own name) and chooses its repositories. GitHub offers that nowhere else. It ends when the App is\n          installed. --host: a GitHub Enterprise Server, or GitHub Enterprise Cloud with data residency.\n          gitlab: the token is read from SUPERCI_GITLAB_TOKEN (--token-env=NAME for another variable): a project,\n          group or personal access token with the scopes api, create_runner and manage_runner. It goes to your\n          control plane and is not kept on this machine. --gitlab=new: a further connection beside the first.\ndelete    github: a further organization; its App is uninstalled and forgotten (the first one goes with\n          `superci leave`). gitlab: its projects stop sending jobs here, and its token is forgotten."),
+    ("connections", "  superci connections list\n  superci connections create github OWNER [--host=https://github.example.com]\n  superci connections create gitlab --url=https://gitlab.com [--gitlab=ID|new]\n  superci connections create gitea --url=https://git.example.com\n  superci connections delete github OWNER --confirm\n  superci connections delete gitlab [ID] --confirm\n  superci connections delete gitea [ID] --confirm",
+        "Where jobs come from: the GitHub accounts, the GitLabs and the Giteas connected.\n\nlist      Each GitHub account with where its App is installed, each GitLab and each Gitea.\ncreate    github: opens GitHub in the browser, where a person creates the App for OWNER (an organization, or your\n          own name) and chooses its repositories. GitHub offers that nowhere else. It ends when the App is\n          installed. --host: a GitHub Enterprise Server, or GitHub Enterprise Cloud with data residency.\n          gitlab: the token is read from SUPERCI_GITLAB_TOKEN (--token-env=NAME for another variable): a project,\n          group or personal access token with the scopes api, create_runner and manage_runner. It goes to your\n          control plane and is not kept on this machine. --gitlab=new: a further connection beside the first.\n          gitea: the token is read from SUPERCI_GITEA_TOKEN (--token-env=NAME for another variable): an access\n          token with the scopes write:repository and read:user, of a person who is an administrator of the\n          repositories. Gitea 1.26.2 or newer. It goes to your control plane too. Its jobs run on AWS and on\n          your own computers, on Linux, for now.\ndelete    github: a further organization; its App is uninstalled and forgotten (the first one goes with\n          `superci leave`). gitlab: its projects stop sending jobs here, and its token is forgotten.\n          gitea: the same of its repositories."),
     ("deliveries", "  superci deliveries list\n  superci deliveries retrieve ID",
         "What GitHub says of the events it sent your control plane lately: for a job that never got a machine.\n\nlist      The newest hundred: when, what (a job queued, begun, ended), and how it was answered. A job that is in no\n          line was never sent by GitHub; the control plane finds such jobs by asking, within a few minutes.\nretrieve  One of them, with the job it was about, the address it was sent to and what was answered."),
     ("projects", "  superci projects list [--gitlab=ID]\n  superci projects update PROJECT_ID --enabled=true|false [--gitlab=ID]\n  superci projects update --all --enabled=true [--gitlab=ID]",
@@ -177,7 +177,7 @@ pub struct Args { pub words: Vec<String>, flags: HashMap<String, Vec<String>> }
 
 /// Flags that stand alone; every other flag takes the word after it.
 const SWITCHES: [&str; 17] = ["route-job", "default", "json", "confirm", "dry-run", "no-browser", "all", "only-here", "stop-jobs", "help", "version", "add", "runs", "quiet", "detach", "tests", "clear-caches"];
-const VALUES: [&str; 89] = ["without", "role", "owners", "members", "as", "by", "listen", "plan", "placement", "minute-usd", "nested-virt", "runner", "routed", "runners", "rows", "queue", "pins", "max-minutes", "repos", "branches", "tags", "events", "workflows", "forks", "filter", "limit", "after", "kind", "reference", "modal-secret", "label", "input", "event-payload", "docker-cache", "branch", "environment", "value-env", "images", "header", "extra-disk", "user-data", "period", "run", "out", "repo", "scope", "size-gb", "secret", "var", "workflow", "job", "event", "disk-speed", "workspace", "id", "from", "daily-usd", "aws-budget", "email", "enabled", "spot", "disk-iops", "gpu", "family", "scratch", "provider", "max-hours", "days", "bytes", "region", "account", "name", "plane", "host", "url", "gitlab", "max-jobs", "monthly-usd", "regions", "networks", "location", "image", "cpu", "ram", "disk", "arch", "os", "max-cpu", "token-env"];
+const VALUES: [&str; 90] = ["gitea", "without", "role", "owners", "members", "as", "by", "listen", "plan", "placement", "minute-usd", "nested-virt", "runner", "routed", "runners", "rows", "queue", "pins", "max-minutes", "repos", "branches", "tags", "events", "workflows", "forks", "filter", "limit", "after", "kind", "reference", "modal-secret", "label", "input", "event-payload", "docker-cache", "branch", "environment", "value-env", "images", "header", "extra-disk", "user-data", "period", "run", "out", "repo", "scope", "size-gb", "secret", "var", "workflow", "job", "event", "disk-speed", "workspace", "id", "from", "daily-usd", "aws-budget", "email", "enabled", "spot", "disk-iops", "gpu", "family", "scratch", "provider", "max-hours", "days", "bytes", "region", "account", "name", "plane", "host", "url", "gitlab", "max-jobs", "monthly-usd", "regions", "networks", "location", "image", "cpu", "ram", "disk", "arch", "os", "max-cpu", "token-env"];
 
 impl Args {
     pub fn parse(raw: &[String]) -> Result<Args> {
@@ -366,7 +366,7 @@ pub(crate) fn job_tests(v: &PlaneView, key: &str, j: &Value) -> Value {
     // (A failed job none of whose tests is read as failed: what failed is elsewhere in its log.)
     if failed_job(j) && tests["failed"].as_u64().unwrap_or(0) == 0 {
         // (The steps that failed, by name, where the control plane says: a type-check, say.)
-        let gl = if j["provider"] == "gitlab" { format!("&gl={}", j["gitlab"].as_str().unwrap_or_default()) } else { String::new() };
+        let gl = crate::dashboard::log_which(j);
         let failed: Vec<String> = crate::cloudflare::plane_get(v.plane.url(), key, &format!("/job/log?id={}&steps=1&bytes=1{gl}", j["job_id"])).ok()
             .and_then(|g| g["steps"].as_array().cloned()).unwrap_or_default().iter()
             .filter(|s| s["result"] == "failed" || s["conclusion"] == "failure").filter_map(|s| s["name"].as_str().map(str::to_string)).collect();
@@ -655,7 +655,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             // (By its run: the job found's own id.)
             let job_id = j["job_id"].as_u64().map(|n| n.to_string()).unwrap_or_else(|| id.to_string());
             let mut path = format!("/job/log?id={job_id}&bytes={}", args.get("bytes").unwrap_or("200000"));
-            if j["provider"] == "gitlab" { path += &format!("&gl={}", j["gitlab"].as_str().unwrap_or_default()) }
+            path += &crate::dashboard::log_which(&j);
             let got = crate::cloudflare::plane_get(v.plane.url(), &key, &path)
                 .map_err(|e| if e.contains("404") { "Reading a job's log needs control plane 0.11.0 or newer: `superci planes update`.".to_string() } else { e })?;
             let mut said = vec![job_line(&words), words["link"].as_str().unwrap_or_default().to_string()];
@@ -741,9 +741,11 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let (n, f) = (|k: &str| u[k].as_u64().unwrap_or(0), |k: &str| u[k].as_f64().unwrap_or(0.0));
             let span = match period { "week" => "7 days", "month" => "30 days", _ => "24 hours" };
             let (spent, theirs) = (f("usd"), f("host_usd"));
+            // (Jobs from a Gitea alone: nobody else would have charged for them.)
+            let beside = crate::dashboard::charging(&v.jobs()).is_some();
             let mut said = vec![format!("The last {span}: {} jobs, {} ran{}.", n("jobs"), n("ran"), if n("not_ran") > 0 { format!(", {} did not", n("not_ran")) } else { String::new() }),
-                format!("{:.1} machine minutes; {} minutes as GitHub bills them (each job rounded up).", f("machine_minutes"), n("billed_minutes")),
-                format!("Spent ${spent:.2}; the same jobs on the code host's own runners: ${theirs:.2}{}.", if theirs > spent { format!(" (${:.2} saved, {:.0}% less)", theirs - spent, (1.0 - spent / theirs) * 100.0) } else { String::new() })];
+                if beside { format!("{:.1} machine minutes; {} minutes as GitHub bills them (each job rounded up).", f("machine_minutes"), n("billed_minutes")) } else { format!("{:.1} machine minutes.", f("machine_minutes")) },
+                if !beside { format!("Spent ${spent:.2}.") } else { format!("Spent ${spent:.2}; the same jobs on the code host's own runners: ${theirs:.2}{}.", if theirs > spent { format!(" (${:.2} saved, {:.0}% less)", theirs - spent, (1.0 - spent / theirs) * 100.0) } else { String::new() }) }];
             if let Some(m) = u["wait_median_ms"].as_u64() { said.push(format!("Median wait for a machine: {} s.", (m + 500) / 1000)) }
             // (This calendar month's bill, by account: what spent anything.)
             if period == "month" {
@@ -1612,6 +1614,24 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
 
         // A vendor's machines (Blacksmith, GitHub's own, …), reached by their labels: a row in the order, nothing to
         // connect here (its App is installed on GitHub from the vendor's own page).
+        // A Gitea's repositories, each sending its jobs here or not.
+        ("repositories", "list") => {
+            let mut d = signed_in();
+            let (view, key) = look(&mut d)?;
+            let v = crate::cloudflare::plane_get(view.plane.url(), &key, &format!("/gitea/repos?g={}", gitea_of(&view, args.get("gitea"))?))?;
+            let said = v["repos"].as_array().into_iter().flatten().map(|r| format!("{}  {}", if r["enabled"] == true { "on " } else if r["unread"] == true { "?  " } else { "off" }, r["path"].as_str().unwrap_or_default())).collect::<Vec<_>>();
+            Ok(Done { said: if said.is_empty() { vec!["No repositories this token's person is an administrator of.".into()] } else { said }, data: v })
+        }
+        ("repositories", "update") if args.has("enabled") => {
+            let Some(enabled) = truth(args, "enabled")? else { return usage("Say which way: `superci repositories update OWNER/NAME --enabled=true` (or false).") };
+            let repo = w(2);
+            if !superci_core::gitea::repo_path(repo) { return usage("Say which: `superci repositories update OWNER/NAME --enabled=true` (they are in `superci repositories list`).") }
+            let mut d = ready_to_set()?;
+            in_use(&d)?;
+            let (which, label) = { let v = view(&mut d)?; (gitea_of(&v, args.get("gitea"))?, v.label()) };
+            apply!(d, args, format!("{} {repo}'s jobs here", if enabled { "send" } else { "stop sending" }), "/gitea/repo", &[field("gitea", which), field("repo", repo), field("enabled", if enabled { "true" } else { "false" })]);
+            Ok(Done::said(if enabled { format!("Its jobs come here now (runs-on: {label}).") } else { "Its jobs no longer come here.".into() }))
+        }
         ("repositories", "update") => {
             let root = crate::local_run::checkout_root("it adds .github/workflows/superci.yml")?;
             let repo = crate::local_run::repository(&root, args.get("repo"));
@@ -2145,8 +2165,28 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             apply!(d, args, would, "/gitlab/disconnect", &[field("gitlab", w(3))]);
             Ok(Done::said("GitLab is disconnected."))
         }
+        ("connections", "create") if w(2) == "gitea" => {
+            let name = args.get("token-env").unwrap_or("SUPERCI_GITEA_TOKEN");
+            let Some(token) = std::env::var(name).ok().filter(|t| !t.trim().is_empty()) else {
+                return usage(format!("Give the Gitea token by name: {name} (an access token with the scopes write:repository and read:user, of an administrator of the repositories). It goes to your control plane, and is not kept on this machine."))
+            };
+            let Some(url) = args.get("url") else { return usage("Say where it is: `superci connections create gitea --url=https://git.example.com`.") };
+            let mut d = ready()?;
+            in_use(&d)?;
+            apply!(d, args, format!("connect {url} with the token in {name}"), "/gitea/connect", &[field("url", url), field("token", token)]);
+            Ok(Done::said("Gitea is connected. Its repositories send jobs here once switched on: `superci repositories list`, then `superci repositories update OWNER/NAME --enabled=true`."))
+        }
+        ("connections", "delete") if w(2) == "gitea" => {
+            let would = "disconnect that Gitea: its repositories stop sending jobs here and its token is forgotten";
+            confirmed(args, would)?;
+            let mut d = ready()?;
+            in_use(&d)?;
+            let which = gitea_of(&view(&mut d)?, Some(w(3)).filter(|w| !w.is_empty()))?;
+            apply!(d, args, would, "/gitea/disconnect", &[field("gitea", which)]);
+            Ok(Done::said("Gitea is disconnected."))
+        }
         // (`superci connections create github OWNER` opens the browser: see `in_browser`.)
-        ("connections", operation @ ("create" | "delete")) => usage(if operation == "create" { "Say which: `superci connections create github OWNER`, or `superci connections create gitlab --url=https://gitlab.com`." } else { "Say which: `superci connections delete github OWNER --confirm`, or `superci connections delete gitlab [ID] --confirm`." }),
+        ("connections", operation @ ("create" | "delete")) => usage(if operation == "create" { "Say which: `superci connections create github OWNER`, `superci connections create gitlab --url=https://gitlab.com`, or `superci connections create gitea --url=https://git.example.com`." } else { "Say which: `superci connections delete github OWNER --confirm`, `superci connections delete gitlab [ID] --confirm`, or `superci connections delete gitea [ID] --confirm`." }),
         (word, operation) => usage(match HELP.iter().find(|(w, ..)| *w == word) {
             Some(_) if operation.is_empty() => format!("`superci {word}` takes an operation."),
             Some(_) => format!("`{operation}` is not an operation of `superci {word}`."),
@@ -2786,7 +2826,21 @@ pub fn free_minutes_words(st: &Value) -> Vec<String> {
     said
 }
 
-/// Where jobs come from: the GitHub accounts connected (with where each one's App is installed) and the GitLabs.
+/// Which Gitea connection: the one said (by its name, or its address), or the only one. With several and none said, they
+/// are named.
+fn gitea_of(view: &crate::view::PlaneView, said: Option<&str>) -> Result<String> {
+    let all = view.giteas().unwrap_or_default();
+    let host = |u: &str| u.trim_start_matches("https://").trim_end_matches('/').to_string();
+    match (said, all.as_slice()) {
+        (_, []) => Err("Gitea is not connected: `superci connections create gitea --url=https://git.example.com` (its token in SUPERCI_GITEA_TOKEN).".into()),
+        (None, [(id, _)]) => Ok(id.clone()),
+        (Some(s), _) if all.iter().any(|(id, u)| (!id.is_empty() && id == s) || host(u) == host(s)) => Ok(all.iter().find(|(id, u)| (!id.is_empty() && id == s) || host(u) == host(s)).map(|(id, _)| id.clone()).unwrap_or_default()),
+        _ => usage(format!("Say which Gitea: {}.", all.iter().map(|(_, u)| host(u)).collect::<Vec<_>>().join(", "))),
+    }
+}
+
+/// Where jobs come from: the GitHub accounts connected (with where each one's App is installed), the GitLabs and the
+/// Giteas.
 fn connections() -> Result<Done> {
     let view = view(&mut signed_in())?;
     let st = view.status.clone().unwrap_or_default();
@@ -2798,8 +2852,9 @@ fn connections() -> Result<Done> {
     let now = crate::dashboard::now_ms();
     said.extend(view.gitlabs().into_iter().map(|g| format!("gitlab  {}{}{}", g.1, if g.0.is_empty() { String::new() } else { format!("  ({})", g.0) },
         crate::view::gitlab_token_words(&view.gitlab_token(&g.0), now).map(|(_, w)| format!("  · {w}")).unwrap_or_default())));
+    said.extend(view.giteas().into_iter().flatten().map(|(id, url)| format!("gitea  {url}{}", if id.is_empty() { String::new() } else { format!("  ({id})") })));
     if said.is_empty() { said.push("Nothing is connected: `superci connections create github OWNER`, or `superci connections create gitlab --url=https://gitlab.com` (its token in SUPERCI_GITLAB_TOKEN).".into()) }
-    Ok(Done { said, data: json!({ "github": st["apps"], "installations": st["installations"], "gitlab": st["gitlabs"] }) })
+    Ok(Done { said, data: json!({ "github": st["apps"], "installations": st["installations"], "gitlab": st["gitlabs"], "gitea": st["giteas"] }) })
 }
 
 fn planes() -> Result<Done> {

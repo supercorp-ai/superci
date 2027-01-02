@@ -48,6 +48,9 @@ fn fixture(name: &str) -> Value {
 fn iso(ms: u64) -> String { format!("{}.{:03}Z", crate::github::iso(ms).trim_end_matches('Z'), ms % 1000) }
 
 impl GitLab {
+    /// The runners registered there now, by their ids.
+    pub fn runners(&self) -> Vec<u64> { self.lab.lock().unwrap().runners.keys().copied().collect() }
+
     /// The connection as the dashboard keeps it in the control plane's settings (`GITLAB`).
     pub fn connection() -> Value { json!({ "url": URL, "token": TOKEN, "hook_secret": HOOK_SECRET }) }
 

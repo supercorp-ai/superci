@@ -170,15 +170,15 @@ fn team() -> Ci {
 /// Every route there is, as `<method> <path>`, and who may ask it: O open (each with a proof of its own), P anyone
 /// themself, V a Viewer, R an Operator or a run key, M (operates) an Operator, A an Admin.
 const ROUTES: &str = "
-O GET /health | O GET /.well-known/openid-configuration | O GET /.well-known/jwks.json | O POST /webhook | O POST /gitlab/webhook | O POST /aws/callback
+O GET /health | O GET /.well-known/openid-configuration | O GET /.well-known/jwks.json | O POST /webhook | O POST /gitlab/webhook | O POST /gitea/webhook | O POST /gitea/check | O POST /aws/callback
 O POST /interrupted | O POST /hello | O POST /carrier | O POST /runner-check | O POST /hosts/join | O POST /hosts/join/poll | O POST /hosts/leave | O POST /hosts/hello | O POST /hosts/xcodes/again
 O GET /runner/a-token-of-a-runner/x | O PATCH /runner/a-token-of-a-runner/x | O GET /cache/a-token/cache | O POST /cache/a-token/v1 | O POST /join | O POST /join/poll
 V GET /me | V GET /status | V GET /job | V GET /job/log | V GET /jobs | V GET /run | V GET /runs | V GET /runs/12 | V GET /runs/12/log | V GET /runs/12/artifacts | V GET /workflows | V GET /labels/check
-V GET /hosts | V GET /caches | V GET /images | V GET /github/deliveries | V GET /gitlab/projects | V GET /people
+V GET /hosts | V GET /caches | V GET /images | V GET /github/deliveries | V GET /gitlab/projects | V GET /gitea/repos | V GET /people
 P GET /keys | P POST /keys | P DELETE /keys/0123456789abcdef | P POST /join/approve
 R POST /runs | R POST /runs/tree | R POST /runs/12/cancel
 M GET /github/default-branch | M POST /caches/delete | M POST /images/forget | M POST /xcodes/again | M POST /hosts/h1/clear | M POST /sandboxes/stop
-A POST /settings | A GET /secrets | A POST /keys/hello | A POST /hosts/approve | A DELETE /hosts/h1 | A POST /gitlab/projects | A GET /github/public-repos | A GET /workflows/past | A POST /github/uninstall | A POST /leave
+A POST /settings | A GET /secrets | A POST /keys/hello | A POST /hosts/approve | A DELETE /hosts/h1 | A POST /gitlab/projects | A POST /gitea/repos | A GET /github/public-repos | A GET /workflows/past | A POST /github/uninstall | A POST /leave
 A POST /move/export | A POST /move/import | A POST /move/claim | A POST /move/away | A POST /aws/accounts | A POST /aws/forget | A POST /permissions/given | A POST /permissions/later | A POST /bills | A POST /costs
 A POST /people | A POST /people/seen | A POST /people/access | A DELETE /people/gh:9";
 

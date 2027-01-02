@@ -190,7 +190,7 @@ fn asked(l: &Lack, w: &Way) -> String { Some(l.runs.clone()).filter(|_| w.arch).
 /// already), no place in the order, a queue's own jobs that go past them, and who comes first.
 pub(super) fn lines(v: &PlaneView, runners: &[String]) -> String {
     let mut out = String::new();
-    if !(v.gitlab || v.github && v.installed) && place::here().notice().is_empty() { out.push_str(&say("warn", "Warning", &format!("{} is not connected to GitHub yet", v.name()), "No jobs can come until it is.", Some(("Connect GitHub", "/?p=repos")))) }
+    if !v.has_code_host() && place::here().notice().is_empty() { out.push_str(&say("warn", "Warning", &format!("{} is not connected to GitHub yet", v.name()), "No jobs can come until it is.", Some(("Connect GitHub", "/?p=repos")))) }
     let order: Vec<String> = v.order().into_iter().filter(|p| !p.off).map(|p| p.cloud).collect();
     let (queues, default) = view_queues(v);
     if !order.iter().chain(queues.iter().flat_map(|q| q.order.iter())).any(|w| runners.contains(w)) {

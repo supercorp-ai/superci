@@ -140,5 +140,17 @@
     ],
     "why": "Gaara and Promigence are two more providers.",
     "users": "none: it is used only once it is added, a job reaches it only where somebody put it in the order"
+  },
+  "program · crates/plane-cloudflare/src": {
+    "was": "v0.35.0",
+    "now": "changed",
+    "why": "The names of the settings it reads have Gitea's connections among them (GITEA, GITEA_<name>).",
+    "users": "none: a control plane with no such setting reads and does what it did."
+  },
+  "program · crates/plane-modal/src": {
+    "was": "v0.35.0",
+    "now": "changed",
+    "why": "The launcher says that it runs no Gitea jobs, as it says of other work it does not know.",
+    "users": "none: a control plane sends Modal no Gitea job."
   }
 }

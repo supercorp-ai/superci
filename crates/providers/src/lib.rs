@@ -883,8 +883,9 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
         // (Its sizes are checked above: one at least.)
         if let Some(cpu) = cpus(&o.cpu).into_iter().find(|cpu| !f.prices.iter().any(|p| (p.meter == "machine" || p.meter == "unit") && fits(&p.at, *cpu))) { return Err(at(format!("offering {} has no price at {cpu} CPUs", o.id))) }
     }
-    // Billing: a rule for all, at least (one the program's tables can take, for a provider SuperCI uses).
-    if !f.billing.iter().any(|b| b.meter.is_none() && b.at == Where::default() && (coming || b.built_in())) && !(coming && f.prices.is_empty()) { return Err(at("a billing row for all its meters, with no where".into())) }
+    // Billing: a rule for all, at least (one the program's tables can take, for a provider SuperCI uses). One
+    // that has no machines and prices none (Gitea, whose jobs run on machines elsewhere) has nothing to bill.
+    if !f.billing.iter().any(|b| b.meter.is_none() && b.at == Where::default() && (coming || b.built_in())) && !((coming || f.offerings.is_empty()) && f.prices.is_empty()) { return Err(at("a billing row for all its meters, with no where".into())) }
     for b in &f.billing {
         let on = |e: String| at(format!("billing from {}: {e}", b.from));
         if let Some(m) = &b.meter { meter(m).map_err(on)?; }
@@ -1550,6 +1551,11 @@ mod tests {
         priced["prices"][0]["source"] = "pricing".into();
         priced["billing"] = json!([]);
         assert!(said(&priced).contains("a billing row for all its meters"), "{}", said(&priced));
+        // (One SuperCI uses, too, where it has machines or a price: a code host with neither has nothing to bill.)
+        let host = |rows: Value| { let mut f = json!({ "id": "acme", "name": "Acme", "type": "code-host", "website": "https://acme.example", "sources": service()["sources"], "plans": service()["plans"] }); f.as_object_mut().unwrap().extend(rows.as_object().unwrap().clone()); said(&f) };
+        assert_eq!(host(json!({})), "");
+        let priced = host(json!({ "prices": [service()["prices"][1]] }));
+        assert!(priced.contains("a billing row for all its meters"), "{priced}");
         // Built apart from the providers SuperCI uses: in COMING alone, with its logo.
         let all = vec![(serde_json::from_value::<File>(soon(json!({ "control_plane": "A function." }))).unwrap(), Some("logo.svg".to_string()))];
         let rust = rust(&all, &Currencies { schema: None, currencies: BTreeMap::new() });

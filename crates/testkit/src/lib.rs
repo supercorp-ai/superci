@@ -5,8 +5,10 @@
 //! against the control plane as it runs, offline.
 pub mod github;
 pub use github::GitHub;
+pub mod gitea;
 pub mod gitlab;
 pub mod sandboxes;
+pub use gitea::Gitea;
 pub use gitlab::GitLab;
 pub mod people;
 #[cfg(unix)]
@@ -207,7 +209,7 @@ impl Timer for NoTimer { async fn wake_in(&self, _ms: u64) -> io::Result<()> { O
 /// A control plane served on this computer: its address, its store, its machines, AWS as it finds it (its settings
 /// are SSM parameters there, `/superci/testplane0001/…`, read on every request), and a key with which the dashboard
 /// and the CLI reach it (and one for coding agents, which may also start runs).
-pub struct Served { pub plane: String, pub url: String, pub store: Shared, pub machines: Machines, pub aws: Aws, pub github: GitHub, pub gitlab: GitLab, pub key: String, pub run_key: String, clock: Now,
+pub struct Served { pub plane: String, pub url: String, pub store: Shared, pub machines: Machines, pub aws: Aws, pub github: GitHub, pub gitlab: GitLab, pub gitea: Gitea, pub key: String, pub run_key: String, clock: Now,
     /// The address the control plane is told it answers at, when not this computer's (`https://…`, as behind a
     /// deployed one's URL): its machines' links are made with it.
     pub public: Arc<Mutex<Option<String>>>,
@@ -286,6 +288,20 @@ impl Served {
 
     /// A GitLab connection, as the dashboard leaves it (`GitLab`).
     pub fn connect_gitlab(&self) { self.aws.put(&format!("/superci/{}/GITLAB", self.plane), &GitLab::connection().to_string()) }
+
+    /// A Gitea connection, as the CLI leaves it (`Gitea`).
+    pub fn connect_gitea(&self) { self.aws.put(&format!("/superci/{}/GITEA", self.plane), &Gitea::connection().to_string()) }
+
+    /// A job event of Gitea's (`Gitea::queue`, `take`, `finish`), with its signature: the control plane's answer.
+    pub fn gitea_webhook(&self, (body, signature): (Vec<u8>, String)) -> u16 {
+        let host = self.url.trim_start_matches("http://");
+        let mut s = TcpStream::connect(host).unwrap();
+        s.write_all(format!("POST /gitea/webhook HTTP/1.1\r\nhost: {host}\r\ncontent-type: application/json\r\nx-gitea-event: workflow_job\r\nx-gitea-signature: {signature}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes()).unwrap();
+        s.write_all(&body).unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out.get(9..12).and_then(|c| c.parse().ok()).unwrap_or(0)
+    }
 
     /// A job event of GitLab's (`GitLab::pending`, `running`, `finish`), with the webhook's secret: the control
     /// plane's answer.
@@ -403,9 +419,9 @@ pub fn serve_as(plane: &str, configure: impl Fn(&mut Config) + Send + 'static) -
             if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(&plane, &base, stream, old, &a))) { a.faults.panicked(p) }
         });
     });
-    let gitlab = github.gitlab.clone();
+    let (gitlab, gitea) = (github.gitlab.clone(), github.gitea.clone());
     let ends = Ends::of(&stop, &url, &aws);
-    Served { plane: plane.to_string(), url, store, machines, aws, github, gitlab, key, run_key, clock, down, public, ends }
+    Served { plane: plane.to_string(), url, store, machines, aws, github, gitlab, gitea, key, run_key, clock, down, public, ends }
 }
 
 /// A request as it arrived: method, target, headers, body.
@@ -1471,9 +1487,9 @@ pub fn serve_with_ends(configure: impl Fn(&mut Config) + Send + 'static) -> Serv
             if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(&plane, &base, stream, None, &a))) { a.faults.panicked(p) }
         });
     });
-    let gitlab = github.gitlab.clone();
+    let (gitlab, gitea) = (github.gitlab.clone(), github.gitea.clone());
     let ends = Ends::of(&stop, &url, &aws);
-    Served { plane: PLANE.to_string(), url, store, machines, aws, github, gitlab, key, run_key, clock, down, public, ends }
+    Served { plane: PLANE.to_string(), url, store, machines, aws, github, gitlab, gitea, key, run_key, clock, down, public, ends }
 }
 
 /// Somewhere that breaks off in the middle of every answer: well, by its first line, and with less than it says there is.
@@ -1592,9 +1608,9 @@ pub fn serve_deferring(configure: impl Fn(&mut Config) + Send + 'static) -> Serv
             let _ = write(stream, res.status, &res.headers, &res.body);
         });
     });
-    let gitlab = github.gitlab.clone();
+    let (gitlab, gitea) = (github.gitlab.clone(), github.gitea.clone());
     let ends = Ends::of(&stop, &url, &aws);
-    Served { plane: PLANE.to_string(), url, store, machines, aws, github, gitlab, key, run_key, clock, down, public, ends }
+    Served { plane: PLANE.to_string(), url, store, machines, aws, github, gitlab, gitea, key, run_key, clock, down, public, ends }
 }
 
 impl Served {

@@ -4,10 +4,6 @@
   "name": "Gitea",
   "type": "code-host",
   "website": "https://about.gitea.com",
-  "status": "coming",
-  "coming": {
-    "code_host": "Gitea Actions, on your runners."
-  },
   "notes": "Gitea itself is free, self-hosted software (MIT). Gitea Cloud (cloud.gitea.com) gives no public prices. Gitea Enterprise is a licence per user.",
   "sources": {
     "pricing": {

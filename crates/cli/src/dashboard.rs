@@ -609,7 +609,7 @@ pub fn job_words(j: &serde_json::Value) -> serde_json::Value {
 /// name alone (`rows.yml`: its path's start is the same for all, and on a narrow screen would be all that shows).
 fn workflow_said(v: &serde_json::Value) -> Option<String> {
     let w = v["workflow_name"].as_str().filter(|w| !w.is_empty()).or_else(|| v["workflow"].as_str().filter(|w| !w.is_empty()))?;
-    Some(if w.starts_with(".github/") || w.starts_with(".gitlab") { w.rsplit('/').next().unwrap_or(w).to_string() } else { w.to_string() })
+    Some(if w.starts_with(".github/") || w.starts_with(".gitlab") || w.starts_with(".gitea/") { w.rsplit('/').next().unwrap_or(w).to_string() } else { w.to_string() })
 }
 
 /// A workflow as commands say it: its file's whole path, as GitHub has it (what scripts read from `superci runs` and
@@ -923,7 +923,7 @@ fn job_table(jobs: &[serde_json::Value]) -> String {
         let name = j["name"].as_str().filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| job_names(j).0);
         let repo = j["repo"].as_str().unwrap_or_default();
         let workflow = workflow_said(j).unwrap_or_else(|| repo.rsplit('/').next().unwrap_or(repo).to_string());
-        let host = if j["provider"] == "local" { superci_core::icons::icon("TerminalWindow", false) } else if j["provider"] == "gitlab" { logo("gitlab", 12) } else { logo("github", 12) };
+        let host = if j["provider"] == "local" { superci_core::icons::icon("TerminalWindow", false) } else { logo(code_host(j).0, 12) };
         let (cloud, prov) = runs_view::ran_on(j);
         // (Its machine, on hover.)
         let provider = if cloud.is_empty() { format!(r#"<span class="faint">{}</span>"#, if state == "waiting" { "Pending" } else { "—" }) } else { format!(r#"<span class="pm">{}</span><span title="{}">{}</span>"#, logo(&runs_view::logo_key(j), 18), esc(&runner_text(j).1), esc(&prov)) };
@@ -2184,6 +2184,7 @@ impl Dashboard {
         let mut about = self.about.clone();
         about.hosts = apps.iter().filter_map(|a| a["owner"].as_str().map(|o| ("github".to_string(), o.to_string()))).collect();
         about.hosts.extend(v.gitlabs().into_iter().map(|(_, url, _)| ("gitlab".to_string(), url.trim_start_matches("https://").to_string())));
+        about.hosts.extend(v.giteas().into_iter().flatten().map(|(_, url)| ("gitea".to_string(), url.trim_start_matches("https://").to_string())));
         // A control plane that has not been named says "SuperCI": the name the workspace was given stands until
         // the control plane has it (see `adopt_deploy`).
         if v.name() != "SuperCI" || about.name.is_empty() { about.name = v.name() }
@@ -3466,7 +3467,7 @@ impl Dashboard {
                 let (id, gl) = (q("id"), q("gl"));
                 if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) || !gl.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') { return Ok(message(400, "Which job?", "")) }
                 let Some(v) = self.current()? else { return Ok(message(404, "No control plane", "")) };
-                let Some(job) = v.jobs().into_iter().find(|j| j["job_id"].as_u64().is_some_and(|n| n.to_string() == id) && (gl.is_empty() || j["gitlab"].as_str() == Some(gl))) else { return Ok(Response::new(200, "text/html; charset=utf-8", tests_html(&serde_json::json!({ "error": "not among the latest jobs" })))) };
+                let Some(job) = v.jobs().into_iter().find(|j| j["job_id"].as_u64().is_some_and(|n| n.to_string() == id) && (gl.is_empty() || job_which(j) == gl)) else { return Ok(Response::new(200, "text/html; charset=utf-8", tests_html(&serde_json::json!({ "error": "not among the latest jobs" })))) };
                 return Ok(Response::new(200, "text/html; charset=utf-8", tests_html(&crate::commands::job_tests(&v, &self.status_key, &job))))
             }
 
@@ -3475,9 +3476,9 @@ impl Dashboard {
                 let (id, gl) = (q("id"), q("gl"));
                 if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) || !gl.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') { return Ok(message(400, "Which job?", "")) }
                 let Some(v) = self.current()? else { return Ok(message(404, "No control plane", "")) };
-                let job = v.jobs().into_iter().find(|j| j["job_id"].as_u64().is_some_and(|n| n.to_string() == id) && (gl.is_empty() || j["gitlab"].as_str() == Some(gl)));
+                let job = v.jobs().into_iter().find(|j| j["job_id"].as_u64().is_some_and(|n| n.to_string() == id) && (gl.is_empty() || job_which(j) == gl));
                 let mut path = format!("/job/log?id={id}&bytes={}&steps=1", if req.path == "/job/raw" { 4_000_000 } else { 1_000_000 });
-                if !gl.is_empty() || job.as_ref().is_some_and(|j| j["provider"] == "gitlab") { path += &format!("&gl={gl}") }
+                path += &match &job { Some(j) => log_which(j), None if gl.is_empty() => String::new(), None => format!("&gl={gl}") };
                 // A GitHub job's whole log, from GitHub itself (any size).
                 if req.path == "/job/raw" && job.as_ref().is_some_and(|j| j["provider"].as_str().unwrap_or_default().is_empty()) {
                     if let Ok(url) = cloudflare::plane_get(v.plane.url(), &self.status_key, &format!("/job/log?id={id}&link=1")).map(|g| g["url"].as_str().unwrap_or_default().to_string()) {
@@ -3822,6 +3823,40 @@ impl Dashboard {
                     let w = which.clone();
                     wait_for(plane.url(), &self.status_key, move |s| !s["gitlabs"].as_array().is_some_and(|l| l.iter().any(|g| g["id"] == w.as_str())));
                 }
+                self.views = None;
+                Ok(Response::redirect("/?p=repos"))
+            }
+            // Gitea: its address and a token, checked here and kept in the control plane's secrets. One at an address connected
+            // already takes that connection's place (a new token); any other is a further connection.
+            ("POST", "/gitea/connect") => {
+                let plane = self.plane()?;
+                let Some(url) = superci_core::gitea::address(&field("url")) else { return Ok(message(400, "Gitea's address starts with https://", "")) };
+                let Some(have) = view::plane_view(&plane, Some(&self.status_key)).giteas() else { return Ok(message(409, "Update the control plane first", "This one is from before Gitea could be connected (Control plane → Update).")) };
+                let g = superci_core::gitea::Gitea { url: url.clone(), token: field("token"), hook_secret: random_token(24),
+                    id: match have.iter().find(|(_, at)| *at == url) { Some((id, _)) => id.clone(), None if have.is_empty() => String::new(), None => format!("g{}", superci_core::crypto::random_id(5).to_lowercase()) } };
+                let me = match gitea_check(&g) { Ok(me) => me, Err(e) => return Ok(message(400, "That Gitea cannot be connected", &esc(&e))) };
+                self.put_secret(&plane, &if g.id.is_empty() { "GITEA".to_string() } else { format!("GITEA_{}", g.id) }, &serde_json::to_string(&g).unwrap_or_default())?;
+                let (id, at) = (g.id.clone(), url.clone());
+                self.shown(&plane, move |s| s["giteas"].as_array().is_some_and(|l| l.iter().any(|g| g["id"] == id.as_str() && g["url"] == at.as_str())))?;
+                // Connected again: its webhooks get the new secret.
+                if have.iter().any(|(id, _)| *id == g.id) { cloudflare::plane_post(plane.url(), &self.status_key, "/gitea/repos", &serde_json::json!({ "refresh": true, "gitea": g.id }))?; }
+                eprintln!("Gitea connected as {me}");
+                self.views = None;
+                // (Its repositories are next.)
+                Ok(Response::redirect(&format!("/?p=gitea&g={}", g.id)))
+            }
+            ("POST", "/gitea/repo") => {
+                let plane = self.plane()?;
+                cloudflare::plane_post(plane.url(), &self.status_key, "/gitea/repos", &serde_json::json!({ "gitea": field("gitea"), "repo": field("repo"), "enabled": field("enabled") == "true" }))?;
+                Ok(Response::redirect(&format!("/?p=gitea&g={}", safe_id(&field("gitea")))))
+            }
+            // Its repositories stop sending jobs here (their webhooks go), then its token is forgotten.
+            ("POST", "/gitea/disconnect") => {
+                let plane = self.plane()?;
+                let which = safe_id(&field("gitea"));
+                let _ = cloudflare::plane_post(plane.url(), &self.status_key, "/gitea/repos", &serde_json::json!({ "all_off": true, "gitea": which }));
+                if which.is_empty() { self.put_secret(&plane, "GITEA", "off")? } else { self.drop_secret(&plane, &format!("GITEA_{which}"))? }
+                wait_for(plane.url(), &self.status_key, move |s| !s["giteas"].as_array().is_some_and(|l| l.iter().any(|g| g["id"] == which.as_str())));
                 self.views = None;
                 Ok(Response::redirect("/?p=repos"))
             }
@@ -5692,6 +5727,7 @@ mark();load()})();</script>"#;
             "share" if place::here().workspaces() => (share_view::page(current), false),
             "repos" => (self.repos_page(current), false),
             "gitlab" => (self.gitlab_page(current), false),
+            "gitea" => (gitea_view::page(current, &self.gitlab_shown, &self.status_key), false),
             _ => self.overview_page(current),
         };
         let updating = lock(&self.updating);
@@ -5723,7 +5759,7 @@ mark();load()})();</script>"#;
 
     fn sidebar_with(section: &str, search: &str) -> String {
         use superci_core::icons::icon;
-        let current = match section { "plane" | "move" => "planes", "queue" => "routing", "provider" => "providers", "gitlab" => "repos", "share" | "label" => "settings", "jobs" | "job" | "run" => "runs", s => s };
+        let current = match section { "plane" | "move" => "planes", "queue" => "routing", "provider" => "providers", "gitlab" | "gitea" => "repos", "share" | "label" => "settings", "jobs" | "job" | "run" => "runs", s => s };
         // (Named also as a label: in the narrow rail only the mark shows, its name on hover.)
         // (A dot beside it while something there needs somebody: the page's live part says where, see `marks`.)
         let link = |id: &str, label: &str, glyph: &str, after: &str| format!(r#"<a href="/?p={id}" aria-current="{}" aria-label="{label}">{}<span>{label}</span>{after}<i class="nav-dot" hidden></i></a>"#, current == id, icon(glyph, current == id));
@@ -5952,8 +5988,9 @@ mark();load()})();</script>"#;
         // What is there is on the way a job takes, lit as far as it is joined up; under it, what is next, with one button
         // to the page where it is done.
         let gh_done = v.github && v.installed;
-        let connected: Vec<String> = [v.app_owner().filter(|_| gh_done).map(|o| format!("GitHub · {o}")), v.gitlab_url().map(|u| format!("GitLab · {}", u.trim_start_matches("https://")))].into_iter().flatten().collect();
-        let from = gh_done || v.gitlab;
+        let connected: Vec<String> = [v.app_owner().filter(|_| gh_done).map(|o| format!("GitHub · {o}")), v.gitlab_url().map(|u| format!("GitLab · {}", u.trim_start_matches("https://")))].into_iter().flatten()
+            .chain(v.giteas().into_iter().flatten().map(|(_, u)| format!("Gitea · {}", u.trim_start_matches("https://")))).collect();
+        let from = v.has_code_host();
         let runners: Vec<(String, String)> = v.order().iter().filter(|p| !p.off).map(|p| { let (key, name, _) = pool_text(v, p); (key, name) }).collect();
         let now = if !from {
             format!("<h3>Connect GitHub or GitLab</h3>{}", if self.github_on_its_way(now_ms()) {
@@ -5963,13 +6000,14 @@ mark();load()})();</script>"#;
                 // The App exists and is installed nowhere yet: that is done on GitHub, from Repositories.
                 r#"<p>Your GitHub App is made; it still has to be installed where your runners should take jobs.</p><div class="do"><a class="button primary" href="/?p=repos">Finish on Repositories</a></div>"#.to_string()
             } else {
-                r#"<p>Where your jobs come from; one is enough, both work.</p><div class="do"><a class="button primary" href="/?p=repos&open=gh-add">Connect GitHub</a><a class="button secondary" href="/?p=repos&open=gl-add">Connect GitLab</a></div>"#.to_string()
+                format!(r#"<p>Where your jobs come from; one is enough, and several work.</p><div class="do"><a class="button primary" href="/?p=repos&open=gh-add">Connect GitHub</a><a class="button secondary" href="/?p=repos&open=gl-add">Connect GitLab</a>{}</div>"#,
+                    if v.giteas().is_some() { r#"<a class="button secondary" href="/?p=repos&open=gt-add">Connect Gitea</a>"# } else { "" })
             })
         } else if !v.runners {
             format!(r#"<h3>Add runners</h3><p>Where jobs run. Add one or more providers; the control plane picks per job.</p>{}<div class="do"><a class="button primary" href="/?p=providers">Add runners</a></div>"#, runner_kinds())
         } else { format!("<h3>Run your first job</h3>{}", first_job(v, default_arm_only(v, &self.status_key))) };
         let now = format!("{now}{}", if gh_done { place::here().after_github() } else { String::new() });
-        let card = SetUp { done: 1 + usize::from(from) + usize::from(v.runners), repos: from.then(|| (if gh_done { "github" } else { "gitlab" }.to_string(), connected.join(", "))), plane: Some(v.plane.place()),
+        let card = SetUp { done: 1 + usize::from(from) + usize::from(v.runners), repos: from.then(|| (if gh_done { "github" } else if v.gitlab { "gitlab" } else { "gitea" }.to_string(), connected.join(", "))), plane: Some(v.plane.place()),
             runners: v.runners.then(|| (runners.first().map(|r| r.0.clone()).unwrap_or_default(), runners.into_iter().map(|r| r.1).collect::<Vec<_>>().join(", "))), now }.card();
         (card, v.github && !v.installed)
     }
@@ -6548,11 +6586,14 @@ impl Dashboard {
         // GitHub: an App of the organization's own, made in a dialog; or what this place connects with one button.
         let (github_is, github_button) = (place::here().github_is(), place::here().github_button());
         // Nothing connected yet: the code hosts to pick from, each opening its dialog.
-        if !v.github && !on_its_way && gls.is_empty() {
+        let gts = v.giteas().unwrap_or_default();
+        if !v.github && !on_its_way && gls.is_empty() && gts.is_empty() {
             let row = |key: &str, title: &str, what: &str, end: &str| format!(r#"<div class="pick act">{}<span><strong>{}</strong><small>{}</small></span><span class="pick-end">{end}</span></div>"#, logo(key, 36), esc(title), esc(what));
-            let sources = format!(r#"<section class="card"><div class="card-head"><h2>Where jobs come from</h2></div><p class="note">Your code hosts send their jobs to your control plane; the ones that ask for your label run on your runners (<a href="/?p=workflows">in your workflows</a>).</p><div class="picks">{}{}<span id="gitlab"></span>{}{}{}</div></section>"#,
+            let sources = format!(r#"<section class="card"><div class="card-head"><h2>Where jobs come from</h2></div><p class="note">Your code hosts send their jobs to your control plane; the ones that ask for your label run on your runners (<a href="/?p=workflows">in your workflows</a>).</p><div class="picks">{}{}<span id="gitlab"></span>{}{}{}{}</div></section>"#,
                 row("github", "GitHub", github_is, &github_button.clone().unwrap_or_else(|| opens("gh-add", "Connect"))), if github_button.is_none() { github_dialog(false, &v.plane.place()) } else { String::new() },
-                row("gitlab", "GitLab", "gitlab.com or your own GitLab: jobs from the projects you turn on", &opens("gl-add", "Connect")), gitlab_dialog(false), more_rows("More code hosts", &soon(|c| c.code_host)));
+                row("gitlab", "GitLab", "gitlab.com or your own GitLab: jobs from the projects you turn on", &opens("gl-add", "Connect")), gitlab_dialog(false),
+                // (A control plane from before there could be one offers none.)
+                if v.giteas().is_some() { format!("{}{}", row("gitea", "Gitea", gitea_view::IS, &opens("gt-add", "Connect")), gitea_view::dialog(false)) } else { String::new() }, more_rows("More code hosts", &soon(|c| c.code_host)));
             return format!(r#"{bar}{note}<div class="cards">{sources}</div>"#)
         }
         // Connected: a card for each App and each GitLab, as Providers shows its accounts; one button to connect another.
@@ -6607,6 +6648,7 @@ impl Dashboard {
             };
             card("gitlab", &title, &what, &format!("{state}{chev}"), "", Some(format!("/?p=gitlab&g={id}")), if n == 0 { r#" id="gitlab""# } else { "" })
         }).collect::<String>();
+        let gitea = gts.iter().map(|(id, url)| card("gitea", &gitea_view::title(url, gts.len() > 1), &gitea_view::what(url), &format!("{}{chev}", pill("good", "Connected")), "", Some(format!("/?p=gitea&g={id}")), "")).collect::<String>();
         // Connect another: GitHub (the first, or another organization's App) or GitLab (the first, or another), in one dialog.
         let gh_old = v.github && view::older(v.version.as_deref(), "0.9.31");
         let gl_old = !gls.is_empty() && view::older(v.version.as_deref(), "0.9.37");
@@ -6625,14 +6667,18 @@ impl Dashboard {
             if gls.is_empty() { pick("gitlab", "GitLab", "gitlab.com or your own GitLab: jobs from the projects you turn on", Some("gl-add")) }
             else if gl_old { pick("gitlab", "Another GitLab", "Update the control plane first: several GitLabs need 0.9.37 or newer", None) }
             else { pick("gitlab", "Another GitLab", "Another server, or another account's token: its jobs run on the same runners", Some("gl-add")) },
+            if v.giteas().is_none() { pick("gitea", "Gitea", "Update the control plane first: this one is from before Gitea could be connected", None) }
+            else if gts.is_empty() { pick("gitea", "Gitea", gitea_view::IS, Some("gt-add")) }
+            else { pick("gitea", "Another Gitea", "Another server: its jobs run on the same runners", Some("gt-add")) },
         ].concat();
         let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
-        let dialog = format!(r#"<dialog class="dlg" id="connect-host" style="width:min(620px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Connect a code host</strong><small>Its jobs that ask for your label run on your runners</small></span>{close}</div><div class="picks">{picks}{}</div></div></dialog>{}{}"#,
-            more_rows("More code hosts", &soon(|c| c.code_host)), if gh_old || github_button.is_some() { String::new() } else { github_dialog(v.github, &v.plane.place()) }, if gl_old { String::new() } else { gitlab_dialog(!gls.is_empty()) });
+        let dialog = format!(r#"<dialog class="dlg" id="connect-host" style="width:min(620px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Connect a code host</strong><small>Its jobs that ask for your label run on your runners</small></span>{close}</div><div class="picks">{picks}{}</div></div></dialog>{}{}{}"#,
+            more_rows("More code hosts", &soon(|c| c.code_host)), if gh_old || github_button.is_some() { String::new() } else { github_dialog(v.github, &v.plane.place()) }, if gl_old { String::new() } else { gitlab_dialog(!gls.is_empty()) }, if v.giteas().is_none() { String::new() } else { gitea_view::dialog(!gts.is_empty()) });
         if !*lock(repos_manage()) { return format!("{note}{}{dialog}", repos_overview(v)) }
-        format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=repos">{}Repositories</a></div><div class="bar"><h1 class="page-title">Code hosts</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-host').showModal()">{ICON_PLUS} Connect a code host</button></span></div>{note}<div class="set-page hosts">{}{}{}</div>{dialog}"#, superci_core::icons::icon("ArrowLeft", false),
+        format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=repos">{}Repositories</a></div><div class="bar"><h1 class="page-title">Code hosts</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-host').showModal()">{ICON_PLUS} Connect a code host</button></span></div>{note}<div class="set-page hosts">{}{}{}{}</div>{dialog}"#, superci_core::icons::icon("ArrowLeft", false),
             if github.is_empty() { String::new() } else { format!(r#"<h2 class="list-title set-h top">GitHub App</h2><div class="set-rows">{github}</div>"#) },
-            if gitlab.is_empty() { String::new() } else { format!(r#"<h2 class="list-title set-h">GitLab</h2><div class="set-rows">{gitlab}</div>"#) }, self.repo_rows(v))
+            if gitlab.is_empty() { String::new() } else { format!(r#"<h2 class="list-title set-h">GitLab</h2><div class="set-rows">{gitlab}</div>"#) },
+            if gitea.is_empty() { String::new() } else { format!(r#"<h2 class="list-title set-h">Gitea</h2><div class="set-rows">{gitea}</div>"#) }, self.repo_rows(v))
     }
 
     /// GitHub's repositories as rows: each one whose jobs came here (how many, the last when), and each public one
@@ -6643,7 +6689,7 @@ impl Dashboard {
         let routing = v.routing();
         let public: Vec<String> = cloudflare::plane_get(v.plane.url(), &self.status_key, "/github/public-repos").ok().and_then(|r| r["repos"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())).unwrap_or_default();
         let mut seen: Vec<(String, usize, u64)> = vec![];
-        for j in v.jobs().iter().filter(|j| j["provider"] != "gitlab") {
+        for j in v.jobs().iter().filter(|j| !["gitlab", "gitea"].contains(&code_host(j).0)) {
             let Some(r) = j["repo"].as_str().filter(|r| !r.is_empty()) else { continue };
             let at = j["at_ms"].as_u64().unwrap_or_default();
             match seen.iter_mut().find(|s| s.0 == r) { Some(s) => { s.1 += 1; s.2 = s.2.max(at) } None => seen.push((r.to_string(), 1, at)) }
@@ -6945,11 +6991,11 @@ jobs:
             && j["attempt"].as_u64().filter(|a| *a > 0) == r["attempt"].as_u64()).collect();
         its.sort_by_key(|j| j["at_ms"].as_u64().unwrap_or_default());
         let link = r["link"].as_str().unwrap_or_default().to_string();
-        let at = if link.is_empty() { r#"<small class="faint">Run from a computer: it has no page at GitHub.</small>"#.to_string() }
-            else { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">{}{} run</a>"#, esc(&link), crate::logos::bare(if r["code_host"] == "gitlab" { "gitlab" } else { "github" }, 15), if r["code_host"] == "gitlab" { "GitLab" } else { "GitHub" }) };
+        let at = if link.is_empty() { r#"<small class="faint">{}</small>"#.replace("{}", if r["code_host"] == "gitea" { "Gitea did not say where its page is." } else { "Run from a computer: it has no page at GitHub." }) }
+            else { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">{}{} run</a>"#, esc(&link), crate::logos::bare(code_host_of(&r["code_host"]).0, 15), code_host_of(&r["code_host"]).1) };
         let going = kind == "accent";
         // While it runs: Cancel, as GitHub's does (a run of GitHub's, cancelled by GitHub; one from a computer, here).
-        let at = if going && r["code_host"] != "gitlab" {
+        let at = if going && !["gitlab", "gitea"].contains(&code_host_of(&r["code_host"]).0) {
             format!(r#"{at}<form method="post" action="/run/cancel"><input type="hidden" name="id" value="{}"><input type="hidden" name="repo" value="{}"><input type="hidden" name="attempt" value="{}"><button class="button secondary sm">Cancel run</button></form>"#,
                 r["id"], esc(r["repo"].as_str().unwrap_or_default()), r["attempt"].as_u64().unwrap_or(0))
         } else { at };
@@ -6968,7 +7014,7 @@ jobs:
         let machine_ms: u64 = its.iter().filter_map(|j| Some(j["ended_ms"].as_u64().unwrap_or(now_ms()).saturating_sub(j["started_ms"].as_u64()?))).sum();
         let last = r["last"]["job"].as_str().map(|l| format!(r#"{}<span>{}</span>"#, superci_core::icons::icon("FlagCheckered", false), esc(l))).unwrap_or_else(|| "—".into());
         let repo = r["repo"].as_str().unwrap_or_default();
-        let host = if r["code_host"] == "local" { format!(r#"<span class="host-mark">{}</span>"#, superci_core::icons::icon("TerminalWindow", false)) } else if r["code_host"] == "gitlab" { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("gitlab", 14)) } else { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("github", 14)) };
+        let host = if r["code_host"] == "local" { format!(r#"<span class="host-mark">{}</span>"#, superci_core::icons::icon("TerminalWindow", false)) } else { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare(code_host_of(&r["code_host"]).0, 14)) };
         let again = r["attempt"].as_u64().filter(|a| *a > 1).map(|a| format!(r#"<span>Attempt {a}</span>"#)).unwrap_or_default();
         let branch = r["branch"].as_str().map(|b| format!(r#"<span>{}{}</span>"#, superci_core::icons::icon("GitBranch", false), esc(b))).unwrap_or_default();
         let crumb = format!(r#"<a class="crumb" href="/?p=runs">{}Runs</a>"#, superci_core::icons::icon("ArrowLeft", false));
@@ -6986,7 +7032,7 @@ jobs:
         let back = &format!(r#"<a class="crumb" href="/?p=jobs">{}Runs</a>"#, superci_core::icons::icon("ArrowLeft", false));
         let Some(v) = v else { return format!(r#"<div class="bar crumbs">{back}</div><div class="bar"><h1 class="page-title">Job</h1></div>"#) };
         let (id, gl) = self.job_shown.clone();
-        let found = v.jobs().into_iter().find(|j| j["job_id"].as_u64().is_some_and(|n| n.to_string() == id) && (gl.is_empty() || j["gitlab"].as_str() == Some(gl.as_str())));
+        let found = v.jobs().into_iter().find(|j| j["job_id"].as_u64().is_some_and(|n| n.to_string() == id) && (gl.is_empty() || job_which(j) == gl));
         let Some(j) = found.map(|j| with_hosts(v, &j)) else {
             return format!(r#"<div class="bar crumbs">{back}</div><div class="bar"><h1 class="page-title">Job</h1></div><div class="cards">{}</div>"#, empty_state(&icon("jobs"), "Not among the latest jobs", "The control plane keeps the latest jobs; this one is not among them.", ""))
         };
@@ -6995,8 +7041,8 @@ jobs:
         let going = ["launching", "launched", "running", "waiting"].contains(&j["state"].as_str().unwrap_or_default());
         let row = |label: &str, value: String| if value.is_empty() { String::new() } else { format!(r#"<div><dt>{label}</dt><dd>{value}</dd></div>"#) };
         let link = job_link(&j);
-        let at = if link.is_empty() { r#"<small class="faint">Run from a computer: it has no page at GitHub.</small>"#.to_string() }
-            else { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">{}{} job</a>"#, esc(&link), crate::logos::bare(if j["provider"] == "gitlab" { "gitlab" } else { "github" }, 15), if j["provider"] == "gitlab" { "GitLab" } else { "GitHub" }) };
+        let at = if link.is_empty() { r#"<small class="faint">{}</small>"#.replace("{}", if j["provider"] == "gitea" { "Gitea did not say where its page is." } else { "Run from a computer: it has no page at GitHub." }) }
+            else { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">{}{} job</a>"#, esc(&link), crate::logos::bare(code_host(&j).0, 15), code_host(&j).1) };
         let why = { let w = plain_reason(&j); if (kind == "bad" || j["state"] == "waiting") && !w.is_empty() { format!(r#"<small class="jt-why {kind}">{}</small>"#, runs_view::linked(&w)) } else { String::new() } };
         // A job refused for being in a public repository not allowed here: allowing it is one press, back to this page.
         let allow = match (j["error"].as_str() == Some(superci_core::plane::PUBLIC_REFUSED), j["repo"].as_str()) {
@@ -7030,8 +7076,8 @@ jobs:
         let start = if start.is_empty() { String::new() } else { format!(r#"<section class="card"><div class="card-head"><h2>Its start</h2></div><ul class="steps">{start}</ul></section>"#) };
         // Its log: a part of the page of its own, kept as it is when the page is read again (its scroll, the steps
         // opened), that reads its log itself while the job goes on (see `log_view` and `superciLog`).
-        let gl = if j["provider"] == "gitlab" { j["gitlab"].as_str().unwrap_or_default().to_string() } else { String::new() };
-        let host = match j["provider"].as_str().unwrap_or_default() { "gitlab" => "gitlab", "local" => "local", _ => "github" };
+        let gl = job_which(&j);
+        let host = if j["provider"] == "local" { "local" } else { code_host(&j).0 };
         // (Its tests, as its whole log says them, once it is over: a press away, in the log's place.)
         let over = !["launching", "launched", "running", "waiting", "starting"].contains(&j["state"].as_str().unwrap_or_default());
         let (tests, tests_part) = if over { (format!(r#"<button type="button" class="button secondary sm" data-log-tests aria-pressed="false"><span class="ic-tests">{}</span><span class="ic-log" hidden>{}</span><span>Tests</span></button>"#, superci_core::icons::icon("TestTube", false), superci_core::icons::icon("TerminalWindow", false)),
@@ -7044,7 +7090,7 @@ jobs:
         let crumb = match &its_run { Some(r) => format!(r#"<a class="crumb" href="{}">{}{}</a>"#, esc(&run_page_link(r)), ico("ArrowLeft", false), esc(&run_names(r).0)), None => format!(r#"<a class="crumb" href="/?p=runs">{}Runs</a>"#, ico("ArrowLeft", false)) };
         let copy = format!(r#"<button type="button" class="button secondary sm" onclick="var u=new URL(location.href);u.searchParams.delete('k');navigator.clipboard.writeText(u.href);this.lastChild.textContent='Copied'">{}<span>Copy link</span></button>"#, ico("LinkSimple", false));
         // (A run from a computer's: no code host, the terminal it came from, as its run's row has.)
-        let host_logo = if j["provider"] == "local" { format!(r#"<span class="host-mark">{}</span>"#, superci_core::icons::icon("TerminalWindow", false)) } else if j["provider"] == "gitlab" { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("gitlab", 14)) } else { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("github", 14)) };
+        let host_logo = if j["provider"] == "local" { format!(r#"<span class="host-mark">{}</span>"#, superci_core::icons::icon("TerminalWindow", false)) } else { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare(code_host(&j).0, 14)) };
         let branch = j["branch"].as_str().filter(|b| !b.is_empty()).map(|b| format!(r#"<span>{}{}</span>"#, ico("GitBranch", false), esc(b))).unwrap_or_default();
         let (cloud, prov) = runs_view::ran_on(&j);
         let machine = runs_view::machine_said(&j);
@@ -7081,8 +7127,9 @@ jobs:
         };
         let why = if why.is_empty() || waiting { String::new() } else { format!(r#"<div class="job-why">{why}</div>"#) } + &not_chosen(v, &j) + &skips_view::job_went(v, &j);
         // Its run's other jobs, a menu away (Switch job); and its id, for `superci jobs retrieve`.
-        // (Of its own GitLab connection: another's project may have the same path, run and job ids.)
-        let same_host = |x: &serde_json::Value| x["gitlab"].as_str().unwrap_or_default() == j["gitlab"].as_str().unwrap_or_default();
+        // (Of its own GitLab or Gitea connection: another's project may have the same path, run and job ids.)
+        let of = |x: &serde_json::Value| (code_host(x).0, x["gitlab"].as_str().unwrap_or_default().to_string(), x["gitea"].as_str().unwrap_or_default().to_string());
+        let same_host = |x: &serde_json::Value| of(x) == of(&j);
         let siblings: Vec<&serde_json::Value> = its_run.as_ref().map(|r| jobs.iter().filter(|x| same_host(x) && x["repo"] == r["repo"] && x["run_id"] == r["id"] && r["job_ids"].as_array().is_some_and(|ids| ids.contains(&x["job_id"]))).collect()).unwrap_or_default();
         let switch = if siblings.len() < 2 { String::new() } else {
             let rows = siblings.iter().map(|x| format!(r#"<a href="{}"{}>{}<span>{}</span></a>"#, esc(&job_page_link(x)), if x["job_id"] == j["job_id"] { r#" aria-current="true""# } else { "" }, runs_view::state_icon(job_ended(x).0), esc(&job_names(x).0))).collect::<String>();
@@ -7660,7 +7707,7 @@ jobs:
         // permissions, its deployments.
         let (queues, _) = view_queues(v);
         let jobs = v.jobs();
-        let repos = { let mut r: Vec<&str> = jobs.iter().filter(|j| j["provider"] != "gitlab").filter_map(|j| j["repo"].as_str()).collect(); r.sort_unstable(); r.dedup(); r.len() };
+        let repos = { let mut r: Vec<&str> = jobs.iter().filter(|j| !["gitlab", "gitea"].contains(&code_host(j).0)).filter_map(|j| j["repo"].as_str()).collect(); r.sort_unstable(); r.dedup(); r.len() };
         let order = v.order();
         let not_ready = order.iter().filter(|p| !p.off && !pool_state(v, p, String::new(), self.aws_look()).1.is_empty()).count();
         let healthy = |ok: bool, word: &str| if ok { format!(r#"<span class="svc-ok">{}Healthy</span>"#, superci_core::icons::icon("CheckCircle", true)) } else { format!(r#"<span class="svc-warn">{}{word}</span>"#, superci_core::icons::icon("WarningCircle", true)) };
@@ -7756,7 +7803,7 @@ jobs:
         let running = from.jobs().iter().filter(|j| ["launching", "launched", "running"].contains(&j["state"].as_str().unwrap_or_default())).count();
         let ok = |t: &str| format!(r#"<span class="mv-ok">{}{t}</span>"#, superci_core::icons::icon("CheckCircle", true));
         let row = |title: &str, sub: &str, end: String| format!(r#"<div class="mv-row"><span><strong>{}</strong><small>{}</small></span><span class="pick-end">{end}</span></div>"#, esc(title), esc(sub), );
-        let mut rows = vec![row("Code hosts and routing", &format!("{}{} · queues, runner order, limits and the default machine{}", "GitHub App", if from.gitlab { ", GitLab and its webhooks" } else { "" }, if jobs > 0 { format!(" · {jobs} job records") } else { String::new() }), ok("Transfer"))];
+        let mut rows = vec![row("Code hosts and routing", &format!("{}{} · queues, runner order, limits and the default machine{}", "GitHub App", match (from.gitlab, from.gitea) { (true, true) => ", GitLab, Gitea and their webhooks", (true, false) => ", GitLab and its webhooks", (false, true) => ", Gitea and its webhooks", _ => "" }, if jobs > 0 { format!(" · {jobs} job records") } else { String::new() }), ok("Transfer"))];
         let mut needs = vec![];
         for c in &plan {
             match c {
@@ -7784,6 +7831,7 @@ jobs:
         let jobs = from.status.as_ref().and_then(|s| s["jobs"].as_array().map(|a| a.len())).unwrap_or(0);
         let mut comes = vec!["Your GitHub App and its installations".to_string()];
         if from.gitlab { comes.push("GitLab and its projects' webhooks".into()) }
+        if from.gitea { comes.push("Gitea and its repositories' webhooks".into()) }
         comes.push("The order of your runner providers, their limits and the default machine".into());
         if jobs > 0 { comes.push("Job history".into()) }
         let mut needs = vec![];
@@ -7952,6 +8000,7 @@ fn serves(v: &PlaneView) -> String {
     let st = v.status.clone().unwrap_or_default();
     let mut what: Vec<String> = status_apps(&st).iter().filter_map(|a| a["owner"].as_str().map(|o| format!("GitHub: {o}"))).collect();
     what.extend(v.gitlabs().into_iter().map(|(_, url, _)| format!("GitLab: {}", url.trim_start_matches("https://"))));
+    what.extend(v.giteas().into_iter().flatten().map(|(_, url)| format!("Gitea: {}", url.trim_start_matches("https://"))));
     if what.is_empty() { what.push(if v.github { "GitHub" } else { "GitLab" }.into()) }
     what.join(", ")
 }
@@ -8159,7 +8208,8 @@ fn setup_repos(v: &PlaneView) -> Vec<(String, bool, Vec<String>)> {
     let mut out: Vec<(String, bool, Vec<String>)> = vec![];
     for j in &jobs {
         let (Some(repo), provider) = (j["repo"].as_str().filter(|r| !r.is_empty()), j["provider"].as_str().unwrap_or_default()) else { continue };
-        if provider == "local" { continue }
+        // (A repository of Gitea's is switched on by the command line, and its workflows are not looked at yet.)
+        if ["local", "gitea"].contains(&provider) { continue }
         let at = match out.iter().position(|(r, _, _)| r == repo) { Some(at) => at, None => { out.push((repo.to_string(), provider == "gitlab", vec![])); out.len() - 1 } };
         let key = job_key(j["name"].as_str().unwrap_or_default().split(" (").next().unwrap_or_default());
         if !key.is_empty() && !out[at].2.contains(&key) && out[at].2.len() < 30 { out[at].2.push(key) }
@@ -8229,6 +8279,7 @@ mod between;
 pub mod given;
 mod keys_view;
 mod github_view;
+mod gitea_view;
 pub(crate) mod joined;
 pub(crate) mod people_view;
 mod share_view;
@@ -8479,7 +8530,7 @@ fn skeleton(section: &str, title: &str) -> String {
         "planes" => format!(r#"<div class="sk hero-sk"></div>{LOADING}{}{}"#, sec(rows(4, 2)), sec(rows(3, 2))),
         "workflows" => format!("{}{}", tools("wide"), rows(6, 4)),
         "images" => format!("{LOADING}{}{}", rows(4, 5), sec(rows(2, 5))),
-        "repos" | "gitlab" => format!("{LOADING}{}{}", sec(rows(2, 2)), sec(rows(4, 2))),
+        "repos" | "gitlab" | "gitea" => format!("{LOADING}{}{}", sec(rows(2, 2)), sec(rows(4, 2))),
         "changes" => format!(r#"<div class="sk hero-sk"></div>{LOADING}{}"#, rows(8, 3)),
         "providers" | "plane" => format!("{LOADING}{}", rows(5, 4)),
         _ => format!("{LOADING}{}", rows(6, 3)),
@@ -8500,7 +8551,7 @@ const DEPLOYMENTS: &str = "/?p=planes&inspect=deployments";
 
 fn section_name(section: &str) -> &str {
     match section {
-        s if ["plane", "planes", "move", "all", "changes", "routing", "providers", "provider", "queue", "workflows", "images", "settings", "share", "label", "jobs", "job", "runs", "run", "usage", "repos", "gitlab"].contains(&s) => s,
+        s if ["plane", "planes", "move", "all", "changes", "routing", "providers", "provider", "queue", "workflows", "images", "settings", "share", "label", "jobs", "job", "runs", "run", "usage", "repos", "gitlab", "gitea"].contains(&s) => s,
         _ => "overview",
     }
 }
@@ -8528,11 +8579,11 @@ fn last_good_ms() -> u64 {
 }
 
 /// Each section's title (any other: the overview).
-const SECTION_TITLES: [(&str, &str); 21] = [
+const SECTION_TITLES: [(&str, &str); 22] = [
     ("label", "Change label"),
     ("images", "Images"), ("queue", "Queue"), ("move", "Move the control plane"),
     ("plane", "Set up a control plane"), ("planes", "Control plane"), ("changes", "Changelog"), ("usage", "Usage"), ("providers", "Providers"), ("provider", "Provider"), ("routing", "Routing"),
-    ("workflows", "Workflows"), ("settings", "Settings"), ("share", "Share with your team"), ("all", "Control planes"), ("jobs", "Runs"), ("runs", "Runs"), ("job", "Job"), ("run", "Run"), ("repos", "Repositories"), ("gitlab", "GitLab"),
+    ("workflows", "Workflows"), ("settings", "Settings"), ("share", "Share with your team"), ("all", "Control planes"), ("jobs", "Runs"), ("runs", "Runs"), ("job", "Job"), ("run", "Run"), ("repos", "Repositories"), ("gitlab", "GitLab"), ("gitea", "Gitea"),
 ];
 
 fn section_title(section: &str) -> &'static str { SECTION_TITLES.iter().find(|(k, _)| *k == section).map_or("Overview", |(_, title)| *title) }
@@ -9880,7 +9931,7 @@ fn queue_cards(v: &PlaneView, pools: impl Fn(Option<AsQueue>) -> String) -> Stri
         let takes = past.and_then(|s| s["to"].as_str()).map(str::to_string);
         let first = if past.is_some() { takes.as_ref() } else { order.iter().find(|c| { let p = routing.pool(c).cloned().unwrap_or_else(|| Pool::of(c)); let (_, _, what) = pool_text(v, &p); state_in(v, Some(q), &p, what, None).1.is_empty() && skips_view::off(v, c).is_none() && skips_view::of(v, &q.name, c).is_none() }) };
         let nobody = match past { Some(s) => ("Nowhere yet", if s["fails"] == true { "Jobs fail" } else { "Jobs wait" }), None => ("Waiting", "No runner is ready") };
-        let host = like.map_or("github", |j| if j["provider"] == "gitlab" { "gitlab" } else { "github" });
+        let host = like.map_or("github", |j| code_host(j).0);
         let job_node = match like {
             // (A run from a computer's: the terminal it came from, in a tile as a waiting step's.)
             Some(j) => format!(r#"<a class="flow-node" href="{}">{}<span><b>{}</b><small>{}</small></span></a>"#, esc(&job_page_link(j)), if j["provider"] == "local" { format!(r#"<span class="flow-core term">{}</span>"#, ph("TerminalWindow")) } else { logo(host, 49) }, esc(&job_names(j).0), esc(j["repo"].as_str().unwrap_or_default())),
@@ -10353,9 +10404,42 @@ fn run_page_link(r: &serde_json::Value) -> String {
 /// A job's page here: what it is, how its start went, and its log (its page at its code host from there).
 fn job_page_link(j: &serde_json::Value) -> String {
     let id = j["job_id"].as_u64().unwrap_or_default();
-    match (j["provider"].as_str(), j["gitlab"].as_str().filter(|g| !g.is_empty())) {
-        (Some("gitlab"), Some(g)) => format!("/?p=job&id={id}&gl={g}"),
-        _ => format!("/?p=job&id={id}"),
+    match job_which(j) { g if g.is_empty() => format!("/?p=job&id={id}"), g => format!("/?p=job&id={id}&gl={g}") }
+}
+
+/// A job's code host: its word and its name (GitHub's unless said).
+fn code_host(j: &serde_json::Value) -> (&'static str, &'static str) { code_host_of(&j["provider"]) }
+
+/// The code hosts whose own runners would have charged for these jobs, in words: GitHub, GitLab or both. A Gitea has
+/// none that charge: nothing where every job came from one. (No jobs: GitHub.)
+pub(crate) fn charging(jobs: &[serde_json::Value]) -> Option<String> {
+    let from = |h: &str| jobs.iter().any(|j| code_host(j).0 == h);
+    match (from("github") || jobs.is_empty(), from("gitlab")) {
+        (true, true) => Some("GitHub and GitLab".into()), (true, false) => Some("GitHub".into()), (false, true) => Some("GitLab".into()), (false, false) => None,
+    }
+}
+
+/// The same by its word alone, as a run says it.
+fn code_host_of(word: &serde_json::Value) -> (&'static str, &'static str) {
+    match word.as_str() { Some("gitlab") => ("gitlab", "GitLab"), Some("gitea") => ("gitea", "Gitea"), _ => ("github", "GitHub") }
+}
+
+/// Which of the jobs with its id a job is, in a page's address (`gl`): its GitLab connection's name (the first has none);
+/// a Gitea job's, its connection's and which time it was queued there, as `gt-NAME-TIME` (no GitLab's name has a dash).
+fn job_which(j: &serde_json::Value) -> String {
+    match code_host(j).0 {
+        "gitlab" => j["gitlab"].as_str().unwrap_or_default().to_string(),
+        "gitea" => format!("gt-{}-{}", j["gitea"].as_str().unwrap_or_default(), j["gitea_again"].as_u64().unwrap_or_default()),
+        _ => String::new(),
+    }
+}
+
+/// The same, as the control plane is asked for the job's log.
+pub fn log_which(j: &serde_json::Value) -> String {
+    match code_host(j).0 {
+        "gitlab" => format!("&gl={}", j["gitlab"].as_str().unwrap_or_default()),
+        "gitea" => format!("&gt={}&again={}", j["gitea"].as_str().unwrap_or_default(), j["gitea_again"].as_u64().unwrap_or_default()),
+        _ => String::new(),
     }
 }
 
@@ -10385,7 +10469,7 @@ pub fn whole_log(plane_url: &str, key: &str, j: &serde_json::Value) -> Result<Ve
             if let Some(url) = got["url"].as_str() { return fetch_all(&[url.to_string()]) }
         }
     }
-    let gl = if provider == "gitlab" { format!("&gl={}", j["gitlab"].as_str().unwrap_or_default()) } else { String::new() };
+    let gl = log_which(j);
     let got = cloudflare::plane_get(plane_url, key, &format!("/job/log?id={id}&bytes=4000000{gl}"))?;
     // (Its end only is not the whole: said, not passed off as it.)
     if got["truncated"] == true {
@@ -10416,6 +10500,8 @@ fn job_link(j: &serde_json::Value) -> String {
     let (repo, job, run) = (j["repo"].as_str().unwrap_or_default(), j["job_id"].as_u64().unwrap_or_default(), j["run_id"].as_u64().unwrap_or_default());
     // (A run from a computer has no page at its code host: GitHub never knew of it.)
     if j["provider"] == "local" { return String::new() }
+    // (A Gitea run is numbered on its page otherwise than by its id: its page is kept with the job.)
+    if j["provider"] == "gitea" { return j["web"].as_str().filter(|w| !w.is_empty()).map(|w| format!("{w}/jobs/{job}")).unwrap_or_default() }
     if j["provider"] == "gitlab" { format!("{}/{repo}/-/jobs/{job}", j["gitlab_url"].as_str().unwrap_or("https://gitlab.com")) } else { format!("{}/{repo}/actions/runs/{run}/job/{job}", j["github_web"].as_str().unwrap_or("https://github.com")) }
 }
 
@@ -10653,10 +10739,12 @@ fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]
     } else { jobs_kpi };
     // Minutes: what the machines ran, and what the code host bills (each job rounded up to a minute).
     let minutes = |m: f64| if m == 0.0 { "0 min".to_string() } else if m >= 6000.0 { format!("{:.0} h", m / 60.0) } else if m >= 100.0 { format!("{:.0} min", m) } else { format!("{:.1} min", m) };
-    let host = if jobs.iter().any(|j| j["provider"] == "gitlab") && jobs.iter().any(|j| j["provider"] != "gitlab") { "GitHub and GitLab" } else if jobs.iter().any(|j| j["provider"] == "gitlab") { "GitLab" } else { "GitHub" };
+    let charges = charging(jobs);
+    let host = charges.as_deref().unwrap_or("Gitea");
     let minutes_spark = spark((0..count).map(|i| (s(i, "minutes"), 0.0, format!("{}: {}", step_name(i), minutes(s(i, "minutes"))))).collect());
     // (Hours from 6,000 minutes on.)
-    let minutes_kpi = kpi(minutes(f("machine_minutes")), "Machine time", minutes_spark, format!("{} billable min on {host}", n("billed_minutes")));
+    let minutes_kpi = kpi(minutes(f("machine_minutes")), "Machine time", minutes_spark,
+        if charges.is_some() { format!("{} billable min on {host}", n("billed_minutes")) } else { "Gitea bills no minutes".into() });
     // The wait for a machine: each step's median.
     let secs = |ms: u64| wait_words(ms).replace(" s", "s");
     let wait_spark = spark((0..count).map(|i| { let m = steps[i]["wait_median_ms"].as_u64(); (m.unwrap_or(0) as f64, 0.0, match m { Some(m) => format!("{}: {} median", step_name(i), secs(m)), None => format!("{}: no jobs", step_name(i)) }) }).collect());
@@ -10664,7 +10752,7 @@ fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]
         match (u["wait_fastest_ms"].as_u64(), u["wait_slowest_ms"].as_u64()) { (Some(a), Some(b)) => format!("{} – {}", secs(a), secs(b)), _ => "From queued to running".into() });
     // What it cost, beside what the code host's runners of the same sizes would have charged: what that saved.
     let (spent, theirs) = (f("usd"), f("host_usd"));
-    let spend_spark = spark((0..count).map(|i| (s(i, "usd"), 0.0, format!("{}: {} (at {host}: {})", step_name(i), usd(s(i, "usd")), usd(s(i, "host_usd"))))).collect());
+    let spend_spark = spark((0..count).map(|i| (s(i, "usd"), 0.0, if charges.is_some() { format!("{}: {} (at {host}: {})", step_name(i), usd(s(i, "usd")), usd(s(i, "host_usd"))) } else { format!("{}: {}", step_name(i), usd(s(i, "usd"))) })).collect());
     let top = spent.max(theirs).max(0.000_001);
     let compare = format!(r#"<div class="vs"><div><span>Yours</span><span class="vs-bar"><i class="you" style="width:{:.0}%"></i></span><span class="mono">{}</span></div><div><span>{host}</span><span class="vs-bar"><i class="them" style="width:{:.0}%"></i></span><span class="mono">{}</span></div></div>"#,
         spent / top * 100.0, usd(spent), theirs / top * 100.0, usd(theirs));
@@ -10673,7 +10761,7 @@ fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]
         else if theirs > spent { format!(r#"<span class="good-text">{} below {host}</span>"#, usd(theirs - spent)) } else { format!("{} above {host}", usd(spent - theirs)) };
     let versus = format!(r#"<span class="gh-mark" tabindex="0">{saved}<span class="gh-pop" role="tooltip"><strong>Against {host}'s own runners</strong>{compare}<small>The same jobs on runners of the same size there, each billed by the minute.</small></span></span>"#);
     // (With nothing on either side, nothing to compare: what it will say.)
-    let versus = if spent == 0.0 && theirs == 0.0 { format!("Beside what {host} would charge") } else { versus };
+    let versus = if charges.is_none() { "Across your providers".into() } else if spent == 0.0 && theirs == 0.0 { format!("Beside what {host} would charge") } else { versus };
     let spend_kpi = kpi(usd(spent), "Est. spend", spend_spark, versus);
     let figures = format!(r#"<div class="kpis four">{jobs_kpi}{minutes_kpi}{wait_kpi}{spend_kpi}</div>"#);
     if n("jobs") == 0 { figures.replace(r#"<div class="kpi">"#, r#"<div class="kpi is-empty">"#) } else { figures }
@@ -10766,10 +10854,12 @@ fn first_job(v: &PlaneView, arm: bool) -> String {
     let (label, why) = (if arm { format!("{}/arch=arm64", v.label()) } else { v.label() }, route_why(v));
     let swap = |was: &str, is: String| format!(r#"<div class="swap"><pre class="snippet">{}<span class="add">{is}</span></pre><button type="button" class="button secondary sm" data-copy="{is}" onclick="var b=this;navigator.clipboard.writeText(b.dataset.copy).then(function(){{b.textContent='Copied'}},function(){{}})">Copy</button></div>"#, if was.is_empty() { String::new() } else { format!("<span class=\"del\">{was}</span>\n") });
     let says = if why.is_empty() {
-        format!("<p>Change one line in any workflow, and its jobs run here.{}</p>{}{}", if arm { ARM_ONLY } else { "" }, if v.github { swap("runs-on: ubuntu-latest", format!("runs-on: {}", esc(&label))) } else { String::new() }, if v.gitlab { swap("", format!("tags: [{}]", esc(&label))) } else { String::new() })
+        format!("<p>Change one line in any workflow, and its jobs run here.{}</p>{}{}", if arm { ARM_ONLY } else { "" }, if v.github || v.gitea { swap("runs-on: ubuntu-latest", format!("runs-on: {}", esc(&label))) } else { String::new() }, if v.gitlab { swap("", format!("tags: [{}]", esc(&label))) } else { String::new() })
     } else { format!("<p>{why}</p>") };
     let (switch, prompt) = agent_switch((v, v.github, v.gitlab_url().is_some()), arm, "Use a coding agent");
-    format!(r#"{says}<div class="do"><a class="button primary" href="/?p=workflows&setup=1">Set up workflow</a>{switch}<span class="waiting-for"><span class="mini-spin"></span>Waiting for your first job</span></div>{prompt}"#)
+    // (Gitea's workflows are written there: none is set up from here yet.)
+    let set_up = if v.github || v.gitlab { r#"<a class="button primary" href="/?p=workflows&setup=1">Set up workflow</a>"# } else { "" };
+    format!(r#"{says}<div class="do">{set_up}{switch}<span class="waiting-for"><span class="mini-spin"></span>Waiting for your first job</span></div>{prompt}"#)
 }
 
 /// The button that opens a prompt for a coding agent, which changes the workflows, and the dialog it opens. (Neither
@@ -10942,7 +11032,7 @@ fn repos_overview(v: &PlaneView) -> String {
         wfs.sort_unstable();
         wfs.dedup();
         let latest = &rs[0];
-        let host = if latest["code_host"] == "gitlab" { format!(r#"<span class="host-tile">{}</span>"#, crate::logos::bare("gitlab", 13)) } else if latest["code_host"] == "local" { format!(r#"<span class="host-tile">{}</span>"#, ph("TerminalWindow")) } else { format!(r#"<span class="host-tile">{}</span>"#, crate::logos::bare("github", 13)) };
+        let host = if latest["code_host"] == "local" { format!(r#"<span class="host-tile">{}</span>"#, ph("TerminalWindow")) } else { format!(r#"<span class="host-tile">{}</span>"#, crate::logos::bare(code_host_of(&latest["code_host"]).0, 13)) };
         let bars = rs.iter().take(20).rev().map(|r| format!(r#"<i class="{}" title="{}"></i>"#, run_state(r).0, run_state(r).1)).collect::<String>();
         let to = format!("/?p=runs&filter={}", url::form_urlencoded::byte_serialize(format!("repo:{repo}").as_bytes()).collect::<String>());
         format!(r#"<a class="rp-row" href="{}" data-find="{}"><span class="wf-repo">{host}<span>{}</span></span><span>{}</span><span>{}</span><span class="wf-bars">{bars}</span><span class="faint">{}</span><span class="wf-go">{}</span></a>"#,
@@ -10972,7 +11062,7 @@ fn repos_overview(v: &PlaneView) -> String {
         None => look,
     };
     // (None ran yet: with a code host connected, the next step is a workflow; else connecting one.)
-    let connected = (v.github && v.installed) || v.gitlab;
+    let connected = v.has_code_host();
     let body = if repos.is_empty() && connected { empty_state(&icon("play"), "No repository ran jobs here yet", "Set up a workflow: its runs show here.", r#"<a class="button primary" href="/?p=workflows&setup=1">Set up workflow</a>"#) }
         else if repos.is_empty() { empty_state(&icon("play"), "No repository ran jobs here yet", "Connect a code host, then set up a workflow.", r#"<a class="button primary" href="/?p=repos&manage=1">Code hosts</a>"#) }
         else { format!(r#"<div class="rp-table"><div class="rp-row rp-top"><span>Repository</span><span>Workflows</span><span>Runs</span><span>Recent runs</span><span>Latest</span><span></span></div>{rows}</div>"#) };
@@ -11002,7 +11092,7 @@ fn workflow_inventory(v: &PlaneView, arm: bool) -> String {
         // (A run's jobs always have a queue: theirs, or the default.)
         let queue = if qs.len() > 1 { format!("{} queues", qs.len()) } else { qs.first().map(|q| esc(q)).unwrap_or_default() };
         let bars = rs.iter().take(20).rev().map(|r| format!(r#"<i class="{}" title="{}"></i>"#, run_state(r).0, run_state(r).1)).collect::<String>();
-        let host = if latest["code_host"] == "gitlab" { format!(r#"<span class="host-tile">{}</span>"#, crate::logos::bare("gitlab", 13)) } else if latest["code_host"] == "local" { format!(r#"<span class="host-tile">{}</span>"#, ph("TerminalWindow")) } else { format!(r#"<span class="host-tile">{}</span>"#, crate::logos::bare("github", 13)) };
+        let host = if latest["code_host"] == "local" { format!(r#"<span class="host-tile">{}</span>"#, ph("TerminalWindow")) } else { format!(r#"<span class="host-tile">{}</span>"#, crate::logos::bare(code_host_of(&latest["code_host"]).0, 13)) };
         let to = format!("/?p=runs&filter={}", url::form_urlencoded::byte_serialize(format!(r#"repo:{repo} workflow:"{name}""#).as_bytes()).collect::<String>());
         format!(r#"<a class="wf-row" href="{}" data-find="{}" data-repo="{}" data-queues="{}" title="{word}"><span class="wf-name">{}<strong>{}</strong></span><span class="wf-repo">{host}<span>{}</span></span><span class="wf-queue">{}<span>{queue}</span></span><span class="wf-bars">{bars}</span><span class="faint">{}</span><span class="wf-go">{}</span></a>"#,
             esc(&to), esc(&format!("{name} {repo} {}", qs.join(" ")).to_lowercase()), esc(repo), esc(&qs.join(" ")), runs_view::state_icon(kind), esc(name), esc(repo), ph("Stack"), ago(time_ms(&latest["created_at"])), ph("ArrowRight"))
@@ -11143,6 +11233,14 @@ fn gitlab_check(url: &str, token: &str) -> Result<String> {
     let missing: Vec<&str> = ["api", "create_runner", "manage_runner"].into_iter().filter(|s| !scopes.iter().any(|x| x == s)).collect();
     if !scopes.is_empty() && !missing.is_empty() { return Err(format!("it needs the scopes {}", missing.join(", "))) }
     Ok(format!("@{}", me["username"].as_str().unwrap_or("?")))
+}
+
+/// Whether a Gitea can be connected with its token: one new enough, that takes it. Who the token is.
+fn gitea_check(g: &superci_core::gitea::Gitea) -> Result<String> {
+    use futures::executor::block_on;
+    let http = crate::aws::Blocking::new();
+    if let Some(why) = superci_core::gitea::too_old(&block_on(superci_core::gitea::version(&http, g))?) { return Err(why) }
+    Ok(format!("@{}", block_on(superci_core::gitea::whoami(&http, g))?))
 }
 
 /// Whether a GitHub name is an organization or a person (GitHub's public profile; no sign-in needed).
@@ -11646,7 +11744,7 @@ fn answered(shared: &Arc<Mutex<Dashboard>>, req: &Req) -> Response {
                     *lock(skips_view::takes()) = (q("takes").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(32).collect(), q("job").chars().filter(|c| c.is_ascii_digit()).take(20).collect());
                 }
                 if q("p") == "queue" { d.queue_shown = q("name").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(32).collect() }
-                if q("p") == "job" { d.job_shown = (q("id").chars().filter(|c| c.is_ascii_digit()).take(20).collect(), q("gl").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(24).collect()) }
+                if q("p") == "job" { d.job_shown = (q("id").chars().filter(|c| c.is_ascii_digit()).take(20).collect(), q("gl").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(40).collect()) }
             };
             shown(&mut lock(shared));
             return Response::new(200, "text/html; charset=utf-8", Dashboard::live(shared, q("p"), q("plane").parse().ok(), new_here, req.last.as_deref(), &shown))
@@ -11832,6 +11930,12 @@ fn move_plane(w: &Writer, key: &str, from: &Plane, to: &Plane, old: serde_json::
     }
     for stale in cloudflare::status(to.url(), key).unwrap_or_default()["gitlabs"].as_array().into_iter().flatten().filter_map(|g| g["id"].as_str()).filter(|id| !id.is_empty() && !gitlabs.iter().any(|g| g == id)) {
         w.drop(to, &format!("GITLAB_{}", safe_id(stale)))?;
+    }
+    // The Gitea connections, the same way (the first is the setting without a name).
+    let giteas: Vec<(String, String)> = out["giteas"].as_array().into_iter().flatten().filter_map(|g| Some((g["id"].as_str().unwrap_or_default().to_string(), g.to_string()))).filter(|(id, _)| id.is_empty() || superci_core::gitlab::valid_id(id)).collect();
+    for (id, g) in &giteas { w.put(to, &if id.is_empty() { "GITEA".to_string() } else { format!("GITEA_{id}") }, g)? }
+    for stale in cloudflare::status(to.url(), key).unwrap_or_default()["giteas"].as_array().into_iter().flatten().filter_map(|g| g["id"].as_str()).filter(|id| !id.is_empty() && !giteas.iter().any(|(g, _)| g == id)) {
+        w.drop(to, &format!("GITEA_{}", safe_id(stale)))?;
     }
     // The keys of sandbox providers that come along.
     for s in plan.iter().filter_map(|c| match c { Carry::Comes(word) => Sandboxes::of(word), _ => None }) {
@@ -12629,7 +12733,7 @@ mod tests {
         let plane = Plane::Aws { account_id: "111111111111".into(), region: "us-east-1".into(), url: "https://abc.lambda-url.us-east-1.on.aws".into(), plane_id: "abcdefabcdef".into(), label: "superci".into() };
         let status = serde_json::json!({ "aws": { "account_id": "111111111111", "region": "us-east-1", "connected": true }, "aws_regions": ["us-east-1", "us-east-2"],
             "routing": { "order": [{ "cloud": "aws", "regions": ["us-east-1", "us-east-2"] }, { "cloud": "aws-on-demand", "regions": ["us-east-1"] }] } });
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
         let section = d.aws_account_section_for(Some(&view));
         preview("plane-aws-regions", &section);
         for said in [
@@ -12871,7 +12975,7 @@ mod tests {
     #[test]
     fn what_a_cloud_said_to_the_control_plane_in_use_is_a_line_each_above_the_pages() {
         let plane = |id: &str| Plane::Modal { workspace: "acme".into(), url: format!("https://acme--superci-plane-{id}.modal.run"), plane_id: id.into(), label: "superci".into() };
-        let view = |id: &str, said: serde_json::Value, standby: bool| PlaneView { plane: plane(id), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby,
+        let view = |id: &str, said: serde_json::Value, standby: bool| PlaneView { plane: plane(id), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby,
             version: Some(superci_core::plane::VERSION.into()), status: Some(serde_json::json!({ "cloud_says": said })) };
         // (An entry without its cloud or what it said, as a control plane of another version might keep one: passed over.)
         let says = serde_json::json!([{ "cloud": "modal", "said": "modal 1.6 is <deprecated>" }, { "said": "no cloud" }, { "cloud": "modal" }, { "cloud": "modal", "said": "upgrade by 2027-01-01" }]);
@@ -12889,7 +12993,7 @@ mod tests {
     #[test]
     fn a_runner_group_refusing_public_repositories_is_said_above_the_pages() {
         let plane = Plane::Modal { workspace: "acme".into(), url: "https://acme--superci-plane-p1.modal.run".into(), plane_id: "p1".into(), label: "superci".into() };
-        let view = |blocked: serde_json::Value| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false,
+        let view = |blocked: serde_json::Value| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false,
             version: Some(superci_core::plane::VERSION.into()), status: Some(serde_json::json!({ "public_blocked": blocked })) };
         let notice = public_blocked_notice(&[view(serde_json::json!([{ "owner": "acme", "repos": ["acme/site", "acme/docs"], "page": "https://github.com/organizations/acme/settings/actions/runner-groups/1" }]))]);
         assert_eq!(notice, r#"<div class="notice warn"><span>Jobs from acme/site, acme/docs would wait: acme's runner group does not allow public repositories, so GitHub gives them to none of your runners. Forks' pull requests stay on GitHub's own runners either way.</span><a class="button secondary sm" href="https://github.com/organizations/acme/settings/actions/runner-groups/1" target="_blank" rel="noopener">Allow on GitHub ↗</a></div>"#);
@@ -12902,7 +13006,7 @@ mod tests {
     #[test]
     fn runs_held_up_by_a_route_job_no_runner_got_are_said_above_the_pages() {
         let plane = Plane::Modal { workspace: "acme".into(), url: "https://acme--superci-plane-p1.modal.run".into(), plane_id: "p1".into(), label: "superci".into() };
-        let view = |status: Option<serde_json::Value>| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false,
+        let view = |status: Option<serde_json::Value>| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false,
             version: Some(superci_core::plane::VERSION.into()), status };
         let waits = |runs: serde_json::Value, page: serde_json::Value| view(Some(serde_json::json!({ "routes_waiting": [{ "repo": "acme/app", "runs": runs, "why": "Why.", "page": page, "link": "https://github.com/acme/app/actions/runs/2" }] })));
         let notice = |said: &str, at: &str, open: &str| format!(r#"<div class="notice warn"><span>acme/app: {said} route job. Why.</span><a class="button secondary sm" href="{at}" target="_blank" rel="noopener">{open} ↗</a></div>"#);
@@ -12937,7 +13041,7 @@ mod tests {
         let mut d = with_cloudflare(&[("a1", "Acme Inc.")]);
         let plane = Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme Inc.".into(), script: "superci".into(), url: "https://superci.acme.workers.dev".into(), plane_id: "p1".into(), label: "superci".into() };
         d.planes = vec![plane.clone()];
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(serde_json::json!({ "containers": true, "launchers": [] })) };
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(serde_json::json!({ "containers": true, "launchers": [] })) };
         let html = d.render("providers", &[view.clone()], None);
         preview("providers", &html);
         assert!(html.contains(r#" class="pick act">"#) && html.contains("Added") && html.contains(r#"action="/aws/signin""#) && html.contains(r#"action="/modal/signin""#));
@@ -13004,7 +13108,7 @@ mod tests {
         // wherever it is in the list; one that moved away is never in use.
         d.modal = Some(modal::Session { token_id: "ak-test".into(), token_secret: "as-test".into(), workspace: "acme".into() });
         let other = PlaneView { plane: Plane::Modal { workspace: "acme".into(), url: "https://acme--superci-plane-xyz.modal.run".into(), plane_id: "xyz000000001".into(), label: "superci".into() },
-            online: true, github: false, installed: false, aws: false, runners: false, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: None };
+            online: true, github: false, installed: false, aws: false, runners: false, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: None };
         assert_eq!(view::in_use(&[other.clone(), view.clone()]), 1);
         let html = d.render("planes", &[other.clone(), view.clone()], None);
         preview("planes-move", &html);
@@ -13116,7 +13220,7 @@ mod tests {
                      { "id": 2, "slug": "superci-beta-p1", "owner": "beta", "org": true, "permissions": { "organization_self_hosted_runners": "write", "actions": "read", "metadata": "read" } }],
             "installations": [{ "id": 42, "account": "acme", "repositories": "all", "permissions": perms, "app": 1 }],
             "permissions": { "github_app": perms, "denied": {} } });
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
         let html = d.render("repos", &[view.clone()], None);
         preview("repos-orgs", &html);
         // Each organization a card: the first connected, where it is installed in chips; the second's App made but not
@@ -13248,7 +13352,7 @@ mod tests {
         let plane = Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme Inc.".into(), script: "superci".into(), url: "https://superci.acme.workers.dev".into(), plane_id: "p1".into(), label: "superci".into() };
         d.planes = vec![plane.clone()];
         let status = serde_json::json!({ "containers": true, "own_cloud": "cloudflare", "launchers": [{ "cloud": "modal", "url": "https://acme--superci-runners-p1.modal.run" }], "permissions": {} });
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
         assert!(!d.render("planes", &[view.clone()], None).contains("data-refresh"));
         d.modal_pending = Some(modal::Pending::for_test());
         for page in ["planes", "routing", "jobs", "overview"] { assert!(d.render(page, &[view.clone()], None).contains("data-refresh"), "{page}") }
@@ -13268,7 +13372,7 @@ mod tests {
             "routing": { "order": [{ "cloud": "aws" }, { "cloud": "cloudflare" }, { "cloud": "modal" }] },
             "jobs": [{ "job_id": 7, "run_id": 70, "repo": "acme/app", "state": "running", "cloud": "modal", "at_ms": 1 }],
         });
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status.clone()) };
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status.clone()) };
         let page = |d: &mut Dashboard, word: &str, v: &PlaneView| { d.provider_shown = word.into(); d.render("provider", &[v.clone()], None) };
         let html: String = ["aws", "cloudflare", "modal"].iter().map(|w| page(&mut d, w, &view)).collect();
         preview("provider-remove", &html);
@@ -13311,7 +13415,7 @@ mod tests {
         // Two jobs queued together that ran on each other's machines: each machine's row is the job it ran. The
         // machine AWS took back was started for "E2E (2/2)" and ran "E2E (1/2)": that one is what failed, as on GitHub.
         let plane = Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme".into(), script: "superci".into(), url: "https://superci.acme.workers.dev".into(), plane_id: "p1".into(), label: "superci".into() };
-        let swapped = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: None, status: Some(serde_json::json!({ "jobs": [
+        let swapped = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: None, status: Some(serde_json::json!({ "jobs": [
             { "job_id": 12, "run_id": 5, "repo": "acme/app", "name": "E2E (2/2)", "workflow": "Tests", "state": "failed", "error": "AWS took back its spot machine; the job is run again, off spot machines once its run has finished", "cloud": "aws", "ran": 11 },
             { "job_id": 11, "run_id": 5, "repo": "acme/app", "name": "E2E (1/2)", "workflow": "Tests", "state": "done", "cloud": "aws", "ran": 12, "conclusion": "failure" },
             { "job_id": 12, "run_id": 5, "repo": "acme/app", "name": "E2E (2/2)", "workflow": "Tests", "state": "ignored" } ] })) };
@@ -13336,7 +13440,7 @@ mod tests {
                 row("blacksmith", 2900.0.into(), 60.0, false, true.into()), row("groundbox", 3000.0.into(), 0.0, false, false.into()), row("namespace", serde_json::Value::Null, 0.0, true, true.into()),
                 row("github", 20.0.into(), 60.0, false, serde_json::Value::Null), row("monkci", (-5.0).into(), 0.0, false, true.into())] },
                 { "owner": "beta", "vendors": [row("github", 1500.0.into(), 0.0, false, serde_json::Value::Null)] }] } });
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: None, status: Some(status.clone()) };
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: None, status: Some(status.clone()) };
         let x = |w: &str| vendor(w).unwrap();
         // What each gives, and its machines, in a few words.
         assert_eq!(["blacksmith", "starsling", "github", "namespace", "monkci", "avrea", "celesto"].map(|w| vendor_free(x(w))),
@@ -13445,7 +13549,7 @@ mod tests {
                 { "vendor": "blacksmith", "left": -85.0, "running": 0.0, "stalled": false, "installed": true, "app": "https://github.com/apps/blacksmith-sh", "free": "3000 minutes a month", "usd": 12.34, "past_usd": 0.34 },
                 { "vendor": "avrea", "left": null, "running": 0.0, "stalled": false, "installed": false, "app": "https://github.com/apps/avrea-organizations", "free": "$12 a month", "usd": 0.0, "past_usd": 0.0 },
                 { "vendor": "github", "left": 100.0, "running": 0.0, "stalled": false, "installed": null, "free": "the plan's included minutes", "past_usd": 0.0 }] }] } });
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: None, status: Some(status.clone()) };
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: None, status: Some(status.clone()) };
         // Three ways: free only (where its provider gives something), up to an amount, no limit.
         let field = spend_field(true, true, None, "n");
         assert!(field.contains(r#"value="free" checked"#) && !field.contains(r#"value="cap" checked"#) && !field.contains(r#"value="none" checked"#));
@@ -13549,7 +13653,7 @@ mod tests {
                 { "job_id": 7, "run_id": 70, "repo": "acme/app", "state": "waiting", "error": "waiting: Cloudflare runs 10 at once", "cloud": "", "at_ms": 1 },
             ],
         });
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
         // This month as the clouds bill it: Cloudflare's account within its included usage, Modal's after credits.
         *lock(&d.measured) = Measured { cloudflare: Some((0.9, 0.0)), modal: HashMap::from([("acme".to_string(), modal::Month { metered: 3.0, billed: 1.0, superci: 1.5 })]), ..Measured::default() };
         // In an AWS account whose organization allows no spot machines (as a project of AWS's new sign-up answered),
@@ -13732,7 +13836,7 @@ mod tests {
             // An AWS spot machine is paid from its launch: 10 minutes at $0.06/h.
             job(3, "aws", "done", Some(t + 60_000), Some(t + 600_000), 0.06, 4),
         ] });
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
         let html = d.render("overview", &[view], None);
         preview("overview-spend", &html);
         // $0.013 + $0.040 + $0.01 = $0.06; GitHub: 6 min × $0.012 + 9 min × $0.012 = $0.18 (65% less).
@@ -13743,7 +13847,7 @@ mod tests {
     #[test]
     fn the_cache_card_says_what_is_kept_and_clears_a_repository() {
         let plane = Plane::Aws { account_id: "123456789012".into(), region: "us-east-1".into(), url: "https://abc.lambda-url.us-east-1.on.aws".into(), plane_id: "p1".into(), label: "superci".into() };
-        let view = |st: serde_json::Value| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(st) };
+        let view = |st: serde_json::Value| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(st) };
         let status = |st: serde_json::Value| st;
         let v = view(status(serde_json::json!({})));
         let caches = serde_json::json!({ "repos": [{ "id": "gh77", "name": "acme/app", "entries": 3, "bytes": 3_400_000_000u64, "used_ms": 0 }, { "id": "gh78", "entries": 1, "bytes": 5_000_000, "used_ms": 7_100_000 }], "now_ms": 7_200_000 });
@@ -13777,7 +13881,7 @@ mod tests {
             "installations": [{ "id": 42, "account": "acme", "selection": "all", "permissions": { "organization_self_hosted_runners": "write", "metadata": "read" } }],
             "aws": { "account_id": "123456789012", "region": "us-east-1", "connected": true }, "gitlab": { "url": "https://gitlab.com" },
             "permissions": { "github_app": { "organization_self_hosted_runners": "write", "actions": "write", "metadata": "read" }, "gitlab_scopes": ["api", "create_runner"], "denied": denied } });
-        let view = |st: serde_json::Value| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: true, runners: true, gitlab: true, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(st) };
+        let view = |st: serde_json::Value| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: true, runners: true, gitlab: true, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(st) };
         // Not signed in to AWS: what AWS refused lately, with a sign-in.
         let html = d.render("planes", &[view(status(serde_json::json!({ "aws:MachineTraffic": { "at_ms": 1 } })))], None);
         // Each row: a few words and, when there is something to do, one button that opens its steps.
@@ -13905,7 +14009,7 @@ mod tests {
     #[test]
     fn public_repositories_are_chosen_in_a_dialog() {
         let plane = Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme".into(), script: "superci".into(), url: "https://superci.acme.workers.dev".into(), plane_id: "p1".into(), label: "superci".into() };
-        let v = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()),
+        let v = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()),
             status: Some(serde_json::json!({ "routing": { "public_repos": ["acme/site", "acme/gone"] } })) };
         let list: Vec<String> = ["docs", "site", "a", "b", "c", "d", "e", "f", "g"].iter().map(|n| format!("acme/{n}")).collect();
         let html = limits_card(&v, Some(list.clone()));
@@ -14111,7 +14215,7 @@ mod tests {
     #[test]
     fn another_teams_control_plane_is_never_moved_onto_deleted_or_written_with_the_wrong_sign_in() {
         let aws = |id: &str, account: &str| Plane::Aws { account_id: account.into(), region: "us-east-1".into(), url: format!("https://{id}.lambda-url.us-east-1.on.aws"), plane_id: id.into(), label: "superci".into() };
-        let seen = |plane: Plane, github: bool, moved_to: Option<&str>, standby: bool, online: bool| PlaneView { plane, online, github, installed: github, aws: true, runners: true, gitlab: false,
+        let seen = |plane: Plane, github: bool, moved_to: Option<&str>, standby: bool, online: bool| PlaneView { plane, online, github, installed: github, aws: true, runners: true, gitlab: false, gitea: false,
             moved_to: moved_to.map(str::to_string), standby, version: Some(superci_core::plane::VERSION.into()), status: None };
         let (ours, theirs, spare) = (aws("aaaaaaaaaaaa", "111111111111"), aws("bbbbbbbbbbbb", "222222222222"), aws("cccccccccccc", "111111111111"));
         // Another team's: GitHub sends it jobs. Not a place to move to, not deleted from beside ours, and not deleted
@@ -14237,7 +14341,7 @@ mod tests {
         *lock(repos_manage()) = true;
         let d = with_cloudflare(&[("a1", "Acme Inc.")]);
         let plane = Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme Inc.".into(), script: "superci".into(), url: "https://superci.acme.workers.dev".into(), plane_id: "p1".into(), label: "superci".into() };
-        let mut view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()),
+        let mut view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()),
             status: Some(serde_json::json!({ "containers": true, "launchers": [], "jobs": [], "app": { "slug": "superci-acme", "owner": "acme", "org": true }, "installations": [{ "account": "acme", "repositories": "all" }] })) };
         let html = d.render("repos", &[view.clone()], None);
         preview("repos", &html);
@@ -14378,7 +14482,7 @@ mod tests {
         assert_eq!((words["status"].as_str(), words["duration_ms"].as_u64(), words["jobs"].as_u64(), words["last"]["job"].as_str(), words["job_ids"].to_string(), words["last_said"].as_str()), (Some("failed"), Some(557_000), Some(3), Some("E2E (1/2)"), "[1,2,3]".to_string(), Some("Last to end: E2E (1/2), 6m 12s after 1m 5s waiting for a machine")));
         // The Jobs page has them under Runs, beside the jobs one by one.
         let status = serde_json::json!({ "containers": true, "launchers": [], "aws": { "account_id": "1", "region": "us-east-1" }, "jobs": jobs });
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
         let page = d.render("runs", &[view.clone()], None);
         preview("runs", &page);
         assert!(page.contains(r#"href="/?p=runs" aria-current="true">Runs</a>"#) && page.contains(r#"href="/?p=jobs" aria-current="false">Jobs</a>"#) && plain(&page).contains("4 runs"), "{page}");
@@ -14481,7 +14585,7 @@ mod tests {
             job(1, "done", "cloudflare", Some(8_000), 21_000, None), job(2, "done", "cloudflare", Some(9_000), 30_000, None), job(3, "done", "aws", Some(45_000), 240_000, None),
             job(4, "failed", "cloudflare", None, 0, Some("runner container: 502 the container cannot be kept running: JsValue(Error: Container connection temporarily unavailable)")),
             job(5, "waiting", "", None, 0, Some("waiting: Cloudflare runs 20 at once")), job(6, "failed", "cloudflare", None, 0, Some("runner container: 502 the container cannot be kept running")) ] });
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
         let html = d.render("overview", &[view], None);
         preview("overview-new", &html);
         // The control plane is one quiet chip: no address, version or label.
@@ -14546,7 +14650,7 @@ mod tests {
         let steps = |n: usize| (0..n).map(|i| serde_json::json!({ "ran": i % 2, "not_ran": 0, "minutes": i as f64, "usd": if i == 0 { 0.0 } else { i as f64 / 100.0 }, "wait_median_ms": i * 1_000 })).collect::<Vec<_>>();
         let usage = |minutes: f64, usd: f64, host: f64, wait: Option<u64>, n: usize| serde_json::json!({ "since_ms": t - 3_600_000, "step_ms": if n == 24 { 3_600_000 } else { 86_400_000 }, "runs": 9, "jobs": 100,
             "ran": 14, "not_ran": 1, "machine_minutes": minutes, "billed_minutes": 20, "usd": usd, "host_usd": host, "wait_median_ms": wait, "steps": steps(n) });
-        let view = |status: serde_json::Value| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false,
+        let view = |status: serde_json::Value| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false,
             version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
         let v = view(serde_json::json!({ "jobs": jobs, "usage": { "day": usage(30.0, 0.4, 1.0, Some(4_000), 24), "week": usage(7_000.0, 2.0, 1.0, None, 7), "month": usage(0.0, 0.0, 0.0, None, 0) } }));
         // A day: its figures, a bar an hour, the hours under it (the last says now), what GitHub would have charged more.
@@ -14663,7 +14767,7 @@ mod tests {
         let job = |id: u64, run: u64| serde_json::json!({ "job_id": id, "run_id": run, "repo": "acme/app", "state": "done", "conclusion": "success", "at_ms": t, "started_ms": t + 5_000, "ended_ms": t + 65_000,
             "launched_ms": t, "cloud": "cloudflare", "machine_id": "m", "machine_type": "4cpu-12gb", "cpu": 4, "usd_per_hour": 0.4, "name": format!("job{id}"), "workflow": "ci", "installation_id": 1, "runner": null, "runner_id": null, "error": null });
         let usage = |runs: bool| { let mut u = serde_json::json!({ "jobs": 3, "ran": 3, "not_ran": 0, "machine_minutes": 3.0, "billed_minutes": 3, "usd": 0.02, "host_usd": 0.05, "steps": (0..24).map(|i| serde_json::json!({ "ran": if i == 23 { 3 } else { (i == 22) as u64 }, "not_ran": (i == 22) as u64, "runs": if i == 23 { 2 } else { 0 }, "minutes": 0.0, "usd": 0.0, "host_usd": 0.0 })).collect::<Vec<_>>() }); if runs { u["runs"] = 2.into() } u };
-        let view = |runs: bool| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()),
+        let view = |runs: bool| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()),
             status: Some(serde_json::json!({ "containers": true, "launchers": [], "jobs": [job(1, 7), job(2, 7), job(3, 8)], "usage": { "day": usage(runs), "week": usage(runs), "month": usage(runs) } })) };
         let html = d.render("overview", &[view(true)], None);
         preview("overview-runs", &html);
@@ -14686,7 +14790,7 @@ mod tests {
         // A Cloudflare control plane in use: Modal's launcher in acme-two, AWS runners in 222222222222.
         let mut d = with_cloudflare(&[("a1", "Acme Inc.")]);
         let cf = |id: &str| Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme Inc.".into(), script: format!("superci-{id}"), url: format!("https://{id}.acme.workers.dev"), plane_id: id.into(), label: "superci".into() };
-        let view = |plane: Plane, st: serde_json::Value| PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(st) };
+        let view = |plane: Plane, st: serde_json::Value| PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(st) };
         let from = view(cf("p1"), serde_json::json!({ "launchers": [{ "cloud": "modal", "url": "https://acme-two--superci-runners-p1.modal.run" }], "aws": { "account_id": "222222222222", "region": "us-east-1" }, "jobs": [] }));
         let to = view(cf("p2"), serde_json::json!({ "jobs": [] }));
         let session = |w: &str| modal::Session { token_id: format!("ak-{w}"), token_secret: "as".into(), workspace: w.into() };
@@ -14802,9 +14906,9 @@ mod tests {
         let mut d = with_cloudflare(&[("a1", "Acme Inc.")]);
         let cf = Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme Inc.".into(), script: "superci".into(), url: "https://superci.acme.workers.dev".into(), plane_id: "p1".into(), label: "superci".into() };
         let aws_plane = Plane::Aws { account_id: "123456789012".into(), region: "us-east-1".into(), url: "https://x.lambda-url.us-east-1.on.aws".into(), plane_id: "p2".into(), label: "superci".into() };
-        let from = PlaneView { plane: cf, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()),
+        let from = PlaneView { plane: cf, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()),
             status: Some(serde_json::json!({ "containers": true, "own_cloud": "cloudflare", "launchers": [{ "cloud": "modal", "url": "https://m" }], "aws": { "account_id": "123456789012", "region": "us-east-1" }, "jobs": [] })) };
-        let to = PlaneView { plane: aws_plane, online: true, github: false, installed: false, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(serde_json::json!({ "jobs": [] })) };
+        let to = PlaneView { plane: aws_plane, online: true, github: false, installed: false, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(serde_json::json!({ "jobs": [] })) };
         // Cloudflare's containers come (a launcher there for the new one); Modal needs a sign-in first; AWS is the new one's own account.
         assert_eq!(d.carry_plan(&from, &to), vec![Carry::Comes("cloudflare"), Carry::NeedsSignIn("modal"), Carry::Comes("aws")]);
         assert!(d.move_dialog(0, &from, &to).contains(r#"<button class="button primary sm" disabled>Move</button>"#), "not before the sign-in");
@@ -14824,10 +14928,10 @@ mod tests {
         d.modal = Some(modal::Session { token_id: "ak".into(), token_secret: "as".into(), workspace: "acme".into() });
         let aws_url = "https://abc.lambda-url.us-east-1.on.aws";
         let cf = PlaneView { plane: Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme Inc.".into(), script: "superci".into(), url: "https://superci.acme.workers.dev".into(), plane_id: "p1".into(), label: "superci".into() },
-            online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: Some(aws_url.into()), standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(serde_json::json!({ "jobs": [] })) };
+            online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: Some(aws_url.into()), standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(serde_json::json!({ "jobs": [] })) };
         let modal_plane = PlaneView { plane: Plane::Modal { workspace: "acme".into(), url: "https://acme--superci-plane-xyz.modal.run".into(), plane_id: "p2".into(), label: "superci".into() },
-            online: true, github: false, installed: false, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(serde_json::json!({ "jobs": [] })) };
-        let seen = PlaneView { plane: Plane::Seen { url: aws_url.into(), plane_id: "p3".into() }, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: None };
+            online: true, github: false, installed: false, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(serde_json::json!({ "jobs": [] })) };
+        let seen = PlaneView { plane: Plane::Seen { url: aws_url.into(), plane_id: "p3".into() }, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: None };
         let views = [cf, modal_plane, seen];
         assert_eq!(view::in_use(&views), 2, "the one it moved to, though this session cannot read it");
         // Changelog compares with the one in use only (one not in use may be older).
@@ -15031,7 +15135,7 @@ mod tests {
         let left = "Its Cloudflare launcher was not updated: the Cloudflare sign-in has expired. Sign in again (`superci login cloudflare`) and update once more.";
         *lock(&d.updating) = Some(Update { plane: "abcdef123456".into(), steps: &UPDATE_AWS, at: 3, result: Some(Ok(())), ended_ms: now_ms() - 11 * 60_000, note: left.into() });
         assert_eq!(d.wait(Background::Update, &mut |_| {}).unwrap(), format!("Updated to {DASHBOARD_VERSION}. {left}"));
-        let updated = PlaneView { plane: d.plane_in_use().unwrap(), online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(DASHBOARD_VERSION.into()), status: None };
+        let updated = PlaneView { plane: d.plane_in_use().unwrap(), online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(DASHBOARD_VERSION.into()), status: None };
         let card = side_update(&updated, lock(&d.updating).as_ref(), &[], true);
         assert!(card.contains(&format!("Updated to {DASHBOARD_VERSION}")) && card.contains("Its Cloudflare launcher was not updated: the Cloudflare sign-in has expired."), "{card}");
         assert_eq!(d.wait(Background::Move, &mut |_| {}).unwrap_err(), "no move was started");
@@ -15485,7 +15589,7 @@ mod rest_tests {
         for state in ["cancelled", "orphan"] { assert_eq!(job_words(&serde_json::json!({ "state": state }))["status"], "cancelled") }
         assert_eq!(plain_reason(&serde_json::json!({ "state": "waiting" })), "Waiting for a free runner");
         // GitLab's own, alone, is what runners are best near.
-        let gitlab_only = PlaneView { plane: aws_plane("p1", NOWHERE), online: true, github: false, installed: false, aws: false, runners: false, gitlab: true, moved_to: None, standby: false, version: None,
+        let gitlab_only = PlaneView { plane: aws_plane("p1", NOWHERE), online: true, github: false, installed: false, aws: false, runners: false, gitlab: true, gitea: false, moved_to: None, standby: false, version: None,
             status: Some(serde_json::json!({ "gitlab": { "url": "https://gitlab.com" } })) };
         assert_eq!(closest(Some(&gitlab_only)), "closest to GitLab");
         // Refusals by the organization's resource policies, a permissions boundary and the session's policy.
@@ -15799,7 +15903,7 @@ mod rest_tests {
 
     /// A control plane's view as a page has it: online at this version, answering with `status`.
     pub(super) fn seen_as(plane: Plane, status: serde_json::Value) -> PlaneView {
-        PlaneView { plane, online: true, github: false, installed: false, aws: false, runners: false, gitlab: false, moved_to: None, standby: false, version: Some(DASHBOARD_VERSION.into()), status: Some(status) }
+        PlaneView { plane, online: true, github: false, installed: false, aws: false, runners: false, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(DASHBOARD_VERSION.into()), status: Some(status) }
     }
 
     /// A folder for one test, gone when it ends.
@@ -16014,7 +16118,7 @@ mod rest_tests {
     /// A background reading is kept only when whole; a queue's change is shown only once its settings are there too.
     #[test]
     fn a_reading_is_kept_only_whole_and_a_queue_change_only_once_its_settings_show() {
-        let v = |online: bool, status: Option<serde_json::Value>| PlaneView { plane: modal_plane("xyz000000001", "https://a.modal.run"), online, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: None, status };
+        let v = |online: bool, status: Option<serde_json::Value>| PlaneView { plane: modal_plane("xyz000000001", "https://a.modal.run"), online, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: None, status };
         let keyed: HashSet<String> = ["xyz000000001".to_string()].into();
         assert!(whole_reading(&[v(false, None)], &keyed) && whole_reading(&[v(true, Some(serde_json::json!({})))], &keyed) && whole_reading(&[v(true, None)], &HashSet::new()));
         assert!(!whole_reading(&[v(true, None)], &keyed));
@@ -16027,7 +16131,7 @@ mod rest_tests {
     /// A control plane whose organizations are not said yet (no status read): said by its code host alone.
     #[test]
     fn a_plane_serving_no_one_said_yet_is_said_by_its_code_host() {
-        let v = |github: bool| PlaneView { plane: modal_plane("xyz000000001", "https://acme--superci-plane-xyz.modal.run"), online: true, github, installed: false, aws: false, runners: false, gitlab: !github, moved_to: None, standby: false, version: None, status: None };
+        let v = |github: bool| PlaneView { plane: modal_plane("xyz000000001", "https://acme--superci-plane-xyz.modal.run"), online: true, github, installed: false, aws: false, runners: false, gitlab: !github, gitea: false, moved_to: None, standby: false, version: None, status: None };
         assert_eq!((serves(&v(true)), serves(&v(false))), ("GitHub".to_string(), "GitLab".to_string()));
     }
 
@@ -17598,7 +17702,7 @@ mod rest_tests {
     fn each_page_loads_in_its_own_shapes() {
         let body = |section: &str| { let page = skeleton(section, "T"); page[page.find("</h1></div>").unwrap()..].to_string() };
         let plain_rows = body("nowhere");
-        for section in ["routing", "job", "run", "jobs", "runs", "settings", "planes", "workflows", "repos", "gitlab", "changes", "providers", "plane"] {
+        for section in ["routing", "job", "run", "jobs", "runs", "settings", "planes", "workflows", "repos", "gitlab", "gitea", "changes", "providers", "plane"] {
             assert_ne!(body(section), plain_rows, "{section}");
         }
         assert!(body("job").contains(&format!(r#"<div class="log-steps">{}</div>"#, sk_steps())) && !body("run").contains("log-steps"));
