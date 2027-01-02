@@ -67,10 +67,11 @@ impl Browser {
     /// Opens an address, or sends a form there: where it sends the browser on to, and its page.
     fn goes(&self, url: &str, form: Option<&[(String, String)]>) -> (String, String) {
         let mut c = Command::new("curl");
-        c.args(["-q", "-s", "-m", "30", "-b"]).arg(&self.jar).arg("-c").arg(&self.jar).args(["-H", &format!("origin: {AT}"), "-e", &format!("{AT}/"), "-w", "\n%{redirect_url}", url]);
+        c.args(["-q", "-s", "-m", "30", "-b"]).arg(&self.jar).arg("-c").arg(&self.jar).args(["-H", &format!("origin: {AT}"), "-e", &format!("{AT}/"), "-w", "\n-> %{redirect_url}", url]);
         for (k, v) in form.into_iter().flatten() { c.args(["--data-urlencode", &format!("{k}={v}")]); }
         let all = said(&mut c);
-        all.rsplit_once('\n').map_or_else(|| (all.clone(), String::new()), |(page, to)| (to.to_string(), page.to_string()))
+        let (page, to) = all.rsplit_once("\n->").unwrap();
+        (to.trim().to_string(), page.to_string())
     }
     /// Says yes to what an application asks, where Gitea asks: where it sends the browser back to, and what it said.
     fn agrees(&self, link: &str) -> (String, String) {

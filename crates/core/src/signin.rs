@@ -267,10 +267,17 @@ impl Application {
 
 /// Somebody on their way: to where, and for which computer. `cookie`: what their browser has to come back with.
 #[derive(Serialize, Deserialize)]
-struct Going { with: With, verifier: String, port: u16, state: String, challenge: String, cookie: String, from: String }
+struct Going { with: With, verifier: String, port: u16, state: String, challenge: String, cookie: String, from: String, until_ms: u64 }
 /// Somebody back: who they are, for the computer that can say what this is the challenge of.
 #[derive(Serialize, Deserialize)]
-struct Back { who: Who, with: With, challenge: String }
+struct Back { who: Who, with: With, challenge: String, until_ms: u64 }
+/// A record of either, while it is good: a store removes one that has ended in its own time.
+fn good<T: serde::de::DeserializeOwned>(kept: Option<&str>, until: impl Fn(&T) -> u64, now: u64) -> Option<T> { serde_json::from_str(kept?).ok().filter(|r| until(r) > now) }
+/// Takes it: once, whoever comes with it again finds it gone.
+async fn taken(store: &dyn Store, key: &str, kept: Option<&str>, until: u64) -> Result<bool> {
+    if !store.swap_until(key, kept, "{}".into(), Some(until)).await? { return Ok(false) }
+    store.delete(key).await.map(|()| true)
+}
 
 fn going(state: &str) -> String { format!("psign:{}", sha256_hex(state.as_bytes())) }
 fn back(code: &str) -> String { format!("pback:{}", sha256_hex(code.as_bytes())) }
@@ -295,11 +302,11 @@ pub async fn goes(c: &Config, store: &dyn Store, now: u64, at: &str, way: &str, 
     let port = of("port").parse::<u16>().ok().filter(|p| *p >= 1024);
     let (Some(port), true, true) = (port, word(of("state"), 16), word(of("challenge"), 43)) else { return Ok(said(400, "A computer begins this: superci join, and this address.")) };
     let from = crate::hosts::mark_of(network);
-    let on_their_way: Vec<Going> = store.list("psign:").await?.into_iter().filter_map(|(_, v)| serde_json::from_str(&v).ok()).collect();
+    let on_their_way: Vec<Going> = store.list("psign:").await?.into_iter().filter_map(|(_, v)| good(Some(&v), |g: &Going| g.until_ms, now)).collect();
     if crate::hosts::full(on_their_way.iter().map(|g| g.from.as_str()), &from) { return Ok(said(429, "Too many people are signing in just now. Try again in a few minutes.")) }
     let (state, verifier, cookie) = (token(), verifier(), token());
-    let g = Going { with: a.with, verifier: verifier.clone(), port, state: of("state").into(), challenge: of("challenge").into(), cookie: sha256_hex(cookie.as_bytes()), from };
-    store.put_until(&going(&state), crate::io::json(&g), now + SIGNS_IN_MS).await?;
+    let g = Going { with: a.with, verifier: verifier.clone(), port, state: of("state").into(), challenge: of("challenge").into(), cookie: sha256_hex(cookie.as_bytes()), from, until_ms: now + SIGNS_IN_MS };
+    store.put_until(&going(&state), crate::io::json(&g), g.until_ms).await?;
     let secure = if at.starts_with("https://") { "; Secure" } else { "" };
     Ok(sends(&a.link(&format!("{at}{DONE}"), &state, &verifier)).with_header("set-cookie", &format!("{COOKIE}={cookie}; Path={DONE}; Max-Age={}; HttpOnly; SameSite=Lax{secure}", SIGNS_IN_MS / 1000)))
 }
@@ -311,12 +318,10 @@ pub async fn done(c: &Config, store: &dyn Store, http: &dyn Http, now: u64, at: 
     let of = |k: &str| q.get(k).map(String::as_str).unwrap_or_default();
     let key = going(of("state"));
     let kept = store.get(&key).await?;
-    let g: Option<Going> = kept.as_deref().and_then(|v| serde_json::from_str(v).ok());
+    let g = good(kept.as_deref(), |g: &Going| g.until_ms, now);
     let cookie = cookies.split(';').find_map(|c| c.trim().strip_prefix(COOKIE)?.strip_prefix('=')).unwrap_or_default();
     let Some(g) = g.filter(|g| safe_eq(sha256_hex(cookie.as_bytes()).as_bytes(), g.cookie.as_bytes())) else { return Ok(said(400, OVER)) };
-    // (Once: whoever comes with it again finds it gone.)
-    if !store.swap(&key, kept.as_deref(), "{}".into()).await? { return Ok(said(400, OVER)) }
-    store.delete(&key).await?;
+    if !taken(store, &key, kept.as_deref(), g.until_ms).await? { return Ok(said(400, OVER)) }
     let on = |k: &str, v: &str| sends(&link(&format!("http://127.0.0.1:{}{BACK}", g.port), &[(k, v), ("state", &g.state)]));
     let its = g.with.called();
     let Some(a) = c.sign_ins.iter().find(|a| a.with == g.with) else { return Ok(on("error", &format!("Nobody signs in with {its} here any more."))) };
@@ -334,7 +339,7 @@ pub async fn done(c: &Config, store: &dyn Store, http: &dyn Http, now: u64, at: 
         Err(Not::Busy(why) | Not::Said(why)) => return Ok(on("error", &why)),
     };
     let code = token();
-    store.put_until(&back(&code), crate::io::json(&Back { who, with: g.with, challenge: g.challenge.clone() }), now + CODE_MS).await?;
+    store.put_until(&back(&code), crate::io::json(&Back { who, with: g.with, challenge: g.challenge.clone(), until_ms: now + CODE_MS }), now + CODE_MS).await?;
     Ok(on("code", &code))
 }
 
@@ -343,11 +348,10 @@ pub async fn key(c: &Config, store: &dyn Store, now: u64, raw: &[u8]) -> Result<
     let v: Value = serde_json::from_slice(raw).unwrap_or_default();
     let at = back(&text(&v, "code"));
     let kept = store.get(&at).await?;
-    let its = kept.as_deref().and_then(|k| serde_json::from_str::<Back>(k).ok()).filter(|b| safe_eq(challenge(&text(&v, "verifier")).as_bytes(), b.challenge.as_bytes()));
+    let its = good(kept.as_deref(), |b: &Back| b.until_ms, now).filter(|b| safe_eq(challenge(&text(&v, "verifier")).as_bytes(), b.challenge.as_bytes()));
     let (Some(b), true) = (its, c.keeps.is_some()) else { return Ok(error(404, "This sign-in is over, or was used already. Start it again")) };
-    if !store.swap(&at, kept.as_deref(), "{}".into()).await? { return Ok(error(404, "This sign-in is over, or was used already. Start it again")) }
-    store.delete(&at).await?;
     let name = people::line(&v["name"], 60);
     if name.is_empty() { return Ok(error(400, "Say the computer's name")) }
+    if !taken(store, &at, kept.as_deref(), b.until_ms).await? { return Ok(error(404, "This sign-in is over, or was used already. Start it again")) }
     people::signed_in(store, now, &b.who, b.with.called(), &name, now + KEY_MS).await
 }

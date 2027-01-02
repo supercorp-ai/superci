@@ -90,6 +90,18 @@ impl Http for Nowhere { async fn send(&self, r: Request) -> io::Result<Response>
 #[async_trait(?Send)]
 impl Timer for Nowhere { async fn wake_in(&self, _: u64) -> io::Result<()> { Ok(()) } }
 
+/// GitHub, GitLab and a Gitea, as they answer of an address (its end), and what each was asked. Anything else: nobody is there.
+#[derive(Default, Clone)]
+struct Web { says: RefCell<Vec<(&'static str, u16, String)>>, asked: RefCell<Vec<(String, String)>> }
+impl Web { fn say(&self, of: &'static str, status: u16, body: impl ToString) { let mut all = self.says.borrow_mut(); all.retain(|(o, ..)| *o != of); all.push((of, status, body.to_string())) } }
+#[async_trait(?Send)]
+impl Http for Web {
+    async fn send(&self, r: Request) -> io::Result<Response> {
+        self.asked.borrow_mut().push((r.url.clone(), String::from_utf8_lossy(&r.body).into()));
+        self.says.borrow().iter().find(|(of, ..)| r.url.ends_with(of)).map(|(_, status, body)| Response::text(*status, body)).ok_or_else(|| format!("nobody at {}", r.url))
+    }
+}
+
 struct Now(Cell<u64>);
 impl Clock for Now { fn now_ms(&self) -> u64 { self.0.get() } }
 
@@ -102,7 +114,7 @@ const RUN: &str = "superci-run-key-of-a-script-00001";
 
 /// A CI with nobody in it yet: a computer signed in to its cloud, and a read and a run key made there. `kept`: its settings,
 /// where it keeps them itself.
-struct Ci { store: Memory, now: Now, config: Config, cache: Cache, kept: Option<Arc<Kept>> }
+struct Ci { store: Memory, now: Now, config: Config, cache: Cache, kept: Option<Arc<Kept>>, web: Web }
 
 impl Default for Ci {
     fn default() -> Self {
@@ -111,7 +123,7 @@ impl Default for Ci {
         config.device_key_names = vec![("DEVICE_KEY_LAPTOP".into(), DEVICE.into())];
         let hash = |k: &str| superci_core::crypto::sha256_hex(k.as_bytes());
         config.read_keys = vec![(u64::MAX, "AGENT".into(), hash(READ)), (u64::MAX, "BOT".into(), format!("{}:runs", hash(RUN)))];
-        Ci { store: Memory::default(), now: Now(Cell::new(T)), config, cache: Cache::default(), kept: None }
+        Ci { store: Memory::default(), now: Now(Cell::new(T)), config, cache: Cache::default(), kept: None, web: Web::default() }
     }
 }
 
@@ -135,7 +147,7 @@ impl Ci {
     /// (What changes something takes a millisecond: no two changes are of one.)
     fn handle(&self, r: Request) -> Response {
         let changes = r.method != "GET";
-        let answer = block_on(ControlPlane { store: &self.store, http: &Nowhere, clock: &self.now, timer: &Nowhere, config: &self.settings(), cache: &self.cache, containers: None }.handle(r));
+        let answer = block_on(ControlPlane { store: &self.store, http: &self.web, clock: &self.now, timer: &Nowhere, config: &self.settings(), cache: &self.cache, containers: None }.handle(r));
         if changes { self.now.0.set(self.now.0.get() + 1) }
         answer
     }
@@ -144,17 +156,17 @@ impl Ci {
     /// The same CI from here on, by itself.
     fn again(&self) -> Ci {
         let kept = self.kept.as_ref().map(|k| Arc::new(Kept { all: Mutex::new(k.all.lock().unwrap().clone()), fails: AtomicBool::new(k.fails.load(SeqCst)) }));
-        Ci { store: self.store.clone(), now: Now(Cell::new(self.now.0.get())), config: self.config.clone(), cache: Cache::default(), kept }
+        Ci { store: self.store.clone(), now: Now(Cell::new(self.now.0.get())), config: self.config.clone(), cache: Cache::default(), kept, web: self.web.clone() }
     }
     /// What is asked, while something else is asked by others: right before the store's operation numbered `n` (asked on
     /// another machine of the control plane's: with nothing remembered). Both answers; none to the others, when that is
     /// done before then.
     fn at_once(&self, n: usize, asked: &Asks, others: &Asks) -> ((u16, Value), Option<(u16, Value)>) {
-        let (said, config, now, theirs) = (Rc::new(RefCell::new(None)), self.settings(), self.now.0.get(), others.clone());
+        let (said, config, now, theirs, web) = (Rc::new(RefCell::new(None)), self.settings(), self.now.0.get(), others.clone(), self.web.clone());
         let answer = said.clone();
         self.store.ops.set(0);
         self.store.meanwhile.replace(Some(Rc::new(move |store: &Memory, at: usize, _: &str| if at == n {
-            let plane = ControlPlane { store, http: &Nowhere, clock: &Now(Cell::new(now)), timer: &Nowhere, config: &config, cache: &Cache::default(), containers: None };
+            let plane = ControlPlane { store, http: &web, clock: &Now(Cell::new(now)), timer: &Nowhere, config: &config, cache: &Cache::default(), containers: None };
             store.done.borrow_mut().push("others".into());
             *answer.borrow_mut() = Some(told(plane.handle(theirs.request()).now_or_never().expect("nothing here is waited for")));
             store.done.borrow_mut().push("back".into());
@@ -216,6 +228,7 @@ const ROUTES: &str = "
 O GET /health | O GET /.well-known/openid-configuration | O GET /.well-known/jwks.json | O POST /webhook | O POST /gitlab/webhook | O POST /gitea/webhook | O POST /gitea/check | O POST /aws/callback
 O POST /interrupted | O POST /hello | O POST /carrier | O POST /runner-check | O POST /hosts/join | O POST /hosts/join/poll | O POST /hosts/leave | O POST /hosts/hello | O POST /hosts/xcodes/again
 O GET /runner/a-token-of-a-runner/x | O PATCH /runner/a-token-of-a-runner/x | O GET /cache/a-token/cache | O POST /cache/a-token/v1 | O POST /join | O POST /join/poll | O POST /join/code
+O GET /signin | O GET /signin/github | O GET /signin/done | O POST /signin/key
 V GET /me | V GET /status | V GET /job | V GET /job/log | V GET /jobs | V GET /run | V GET /runs | V GET /runs/12 | V GET /runs/12/log | V GET /runs/12/artifacts | V GET /workflows | V GET /labels/check
 V GET /hosts | V GET /caches | V GET /images | V GET /github/deliveries | V GET /gitlab/projects | V GET /gitea/repos | V GET /people
 P GET /keys | P POST /keys | P DELETE /keys/0123456789abcdef | P POST /join/approve
@@ -1437,6 +1450,190 @@ fn a_code_lets_one_in_and_is_not_lost_when_that_fails() {
     ci.store.ops.set(0);
     ci.store.fail_at.set(Some(0));
     assert!(block_on(keeps::new_code(&ci.store, T)).is_err());
+}
+
+// ---- Signing in at a server
+
+const VERIFIER: &str = "what-the-computer-proves-itself-by-0123456789";
+const STATE: &str = "the-computers-own-state-01";
+const WAYS: [(&str, &str, &str, &str); 3] = [("github", "github.com", "/login/oauth/access_token", "/user"), ("gitlab", "gitlab.acme.dev", "/oauth/token", "/oauth/userinfo"), ("gitea", "https://git.acme.dev/code", "/login/oauth/access_token", "/login/oauth/userinfo")];
+
+/// A server that has an application at each of the three, all of which let in Ann, and nobody among its people yet.
+fn signs_in_at() -> Ci {
+    let ci = Ci::on_a_server(Some(DEVICE));
+    for (way, at, token, who) in WAYS {
+        assert_eq!(ci.post(DEVICE, "/config", json!({ format!("SIGN_IN_{}", way.to_uppercase()): json!({ "at": at, "slug": "", "client_id": format!("id-at-{way}"), "client_secret": format!("secret-at-{way}") }).to_string() })).0, 200);
+        ci.web.say(token, 200, json!({ "access_token": "a-token-of-anns" }));
+        ci.web.say(who, 200, if way == "github" { json!({ "id": 1, "login": "ann", "name": "Ann", "avatar_url": "https://avatars.example/1" }) } else { json!({ "sub": "1", "preferred_username": "ann", "name": "Ann", "picture": "https://avatars.example/1" }) });
+    }
+    ci
+}
+fn query(to: &str) -> BTreeMap<String, String> { url::Url::parse(to).unwrap().query_pairs().into_owned().collect() }
+fn header<'a>(r: &'a Response, name: &str) -> &'a str { r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str()).unwrap_or_default() }
+/// A browser opens an address here, with a cookie.
+fn opens(ci: &Ci, path: &str, cookie: &str) -> Response { ci.handle(Request::new("GET", &format!("{PLANE}{path}")).with_header("cookie", cookie)) }
+/// On its way from a computer: where it is sent, and the cookie it was given.
+fn on_its_way(ci: &Ci, way: &str) -> (String, String) {
+    let r = opens(ci, &format!("/signin/{way}?port=51234&state={STATE}&challenge={}", superci_core::signin::challenge(VERIFIER)), "");
+    assert_eq!(r.status, 303, "{}", String::from_utf8_lossy(&r.body));
+    (header(&r, "location").into(), header(&r, "set-cookie").split(';').next().unwrap().into())
+}
+/// Back from there: what its computer is told.
+fn comes_back(ci: &Ci, to: &str, cookie: &str, with: &str) -> BTreeMap<String, String> {
+    let r = opens(ci, &format!("/signin/done?{with}&state={}", query(to)["state"]), cookie);
+    let to = header(&r, "location");
+    assert!(r.status == 303 && to.starts_with("http://127.0.0.1:51234/oauth/callback?"), "{} {to}", r.status);
+    query(to)
+}
+fn asks_key(code: &str, verifier: &str, name: &str) -> Asks { Asks::new("", "POST", "/signin/key", json!({ "code": code, "verifier": verifier, "name": name })) }
+
+/// With each of the three: on to it with what it is asked for and no more, back, and the computer has a key that is its
+/// person's: their role, as it is from one request to the next, and nothing once they are gone.
+#[test]
+fn somebody_signs_in_at_a_server_and_their_computer_works_as_them() {
+    let ci = signs_in_at();
+    assert_eq!(ci.get("", "/signin"), (200, json!({ "ways": [{ "with": "github", "at": "github.com" }, { "with": "gitlab", "at": "gitlab.acme.dev" }, { "with": "gitea", "at": "git.acme.dev/code" }] })));
+    for (way, id, page, scope) in [("github", "gh:1", "https://github.com/login/oauth/authorize?", ""), ("gitlab", "gl:gitlab.acme.dev:1", "https://gitlab.acme.dev/oauth/authorize?", "openid profile"), ("gitea", "gt:git.acme.dev_code:1", "https://git.acme.dev/code/login/oauth/authorize?", "openid profile groups read:user")] {
+        assert_eq!(ci.post(DEVICE, "/people", json!({ "id": id, "name": "Ann", "role": "operator" })).0, 200);
+        let (to, cookie) = on_its_way(&ci, way);
+        let q = query(&to);
+        assert!(to.starts_with(page) && q["client_id"] == format!("id-at-{way}") && q["redirect_uri"] == format!("{PLANE}/signin/done") && q["code_challenge_method"] == "S256" && q.get("scope").map_or("", String::as_str) == scope, "{to}");
+        // (Neither secret nor verifier is in what a browser shows, and it is the control plane's own state, not the computer's.)
+        assert!(!to.contains("secret-at") && q["state"] != STATE);
+        ci.web.asked.borrow_mut().clear();
+        let told = comes_back(&ci, &to, &cookie, "code=c0de-from-there");
+        assert_eq!(told["state"], STATE);
+        let form: BTreeMap<String, String> = url::form_urlencoded::parse(ci.web.asked.borrow()[0].1.as_bytes()).into_owned().collect();
+        assert_eq!((form["code"].as_str(), form["client_secret"].clone(), superci_core::signin::challenge(&form["code_verifier"])), ("c0de-from-there", format!("secret-at-{way}"), q["code_challenge"].clone()));
+        // Kept of it until then: nothing it can be taken from.
+        assert!(!ci.store.kept.borrow().iter().any(|(k, v)| [&told["code"], "a-token-of-anns"].iter().any(|s| k.contains(*s) || v.contains(*s))), "a code or a token is kept");
+        let (status, v) = asks_key(&told["code"], VERIFIER, " Ann's laptop ").of(&ci);
+        assert_eq!((status, v["person"]["id"].as_str(), v["person"]["role"].as_str(), about(&v["until_ms"], T + 90 * DAY)), (200, Some(id), Some("operator"), true), "{v}");
+        let key = v["key"].as_str().unwrap();
+        let you = |ci: &Ci| ci.get(key, "/status").1["you"].clone();
+        assert_eq!((you(&ci)["id"].as_str(), you(&ci)["role"].as_str(), ci.get(key, "/keys").1["keys"][0]["name"].as_str()), (Some(id), Some("operator"), Some("Ann's laptop")));
+        assert!(ci.store.under("psign:").is_empty() && ci.store.under("pback:").is_empty());
+        // As an Admin makes them, from the next request on; and gone, they have nothing here.
+        assert_eq!(ci.get(key, "/config").0, 403);
+        assert_eq!(ci.post(DEVICE, "/people", json!({ "id": id, "role": "admin" })).0, 200);
+        assert_eq!((ci.get(key, "/config").0, you(&ci)["role"].as_str()), (200, Some("admin")));
+        assert_eq!(ci.ask(DEVICE, "DELETE", &format!("/people/{id}"), json!({})).0, 200);
+        assert!([401, 404].contains(&ci.get(key, "/status").0));
+    }
+    // A computer let in with a code is nobody: and sees what there is to sign in with, but none of its secrets.
+    let status = ci.get(DEVICE, "/status").1;
+    assert_eq!((&status["you"], status["sign_ins"][2].clone()), (&Value::Null, json!({ "with": "gitea", "at": "https://git.acme.dev/code", "slug": "" })));
+    assert!(!status.to_string().contains("secret-at"));
+}
+
+/// Everything that lets nobody in: each says so where whoever reads it can do something about it.
+#[test]
+fn signing_in_at_a_server_lets_in_nobody_else() {
+    let ci = signs_in_at();
+    let proof = superci_core::signin::challenge(VERIFIER);
+    // Not begun by a computer, or not as one begins it.
+    for (path, status) in [("/signin/bitbucket?port=51234".to_string(), 404), ("/signin/github".into(), 400), (format!("/signin/github?port=80&state={STATE}&challenge={proof}"), 400), (format!("/signin/github?port=70000&state={STATE}&challenge={proof}"), 400),
+        (format!("/signin/github?port=51234&state=short&challenge={proof}"), 400), (format!("/signin/github?port=51234&state={STATE}%0d%0a&challenge={proof}"), 400), (format!("/signin/github?port=51234&state={STATE}&challenge=short"), 400), (format!("/signin/github?port=51234&state={}&challenge={proof}", "s".repeat(129)), 400), ("/signin/done".into(), 400), ("/signin/done?code=x&state=y".into(), 400)] {
+        assert_eq!((opens(&ci, &path, "").status, ci.store.under("psign:").len()), (status, 0), "{path}");
+    }
+    // Back in another browser, or too late: nobody is let in, and who began it can go on.
+    let (to, cookie) = on_its_way(&ci, "github");
+    let done = format!("/signin/done?code=c0de&state={}", query(&to)["state"]);
+    for cookie in ["", "superci_signin=another", "other=1; superci_signin="] { assert_eq!(opens(&ci, &done, cookie).status, 400, "{cookie}") }
+    let later = ci.again();
+    later.now.0.set(ci.now.0.get() + 600_001);
+    assert_eq!(opens(&later, &done, &cookie).status, 400);
+    let code = comes_back(&ci, &to, &format!("other=1; {cookie}"), "code=c0de")["code"].clone();
+    assert_eq!(opens(&ci, &done, &cookie).status, 400);
+    // Not one of its people: signing in adds nobody.
+    let (status, v) = asks_key(&code, VERIFIER, "laptop").of(&ci);
+    assert!(status == 403 && v["error"].as_str().unwrap().contains("Ann (ann on GitHub) is not one of this CI's people"), "{v}");
+    assert!(ci.store.under("person:").is_empty() && ci.store.under("pkey:").is_empty());
+
+    // The code is the computer's that began it, once and for a minute, and it says what it is called.
+    assert_eq!(ci.seen("gh:1", "Ann", "github:acme", false).0, 200);
+    let code = || { let (to, cookie) = on_its_way(&ci, "github"); comes_back(&ci, &to, &cookie, "code=c0de")["code"].clone() };
+    let over = (404, "This sign-in is over, or was used already. Start it again");
+    let its = code();
+    assert_eq!(said(&asks_key(&its, "another-verifier-of-somebody-who-saw-the-code", "laptop").of(&ci)), over);
+    assert_eq!(said(&asks_key(&its, VERIFIER, " ").of(&ci)), (400, "Say the computer's name"));
+    let later = ci.again();
+    later.now.0.set(ci.now.0.get() + 60_001);
+    assert_eq!(said(&asks_key(&its, VERIFIER, "laptop").of(&later)), over);
+    assert_eq!((asks_key(&its, VERIFIER, "laptop").of(&ci).0, said(&asks_key(&its, VERIFIER, "laptop").of(&ci))), (200, over));
+    // Two with it at once: one gets a key.
+    for n in 0.. {
+        let ci = ci.again();
+        let (to, cookie) = on_its_way(&ci, "github");
+        let its = comes_back(&ci, &to, &cookie, "code=c0de")["code"].clone();
+        let (a, b) = ci.at_once(n, &asks_key(&its, VERIFIER, "one"), &asks_key(&its, VERIFIER, "two"));
+        let Some(b) = b else { assert!(n > 3); break };
+        assert_eq!(usize::from(a.0 == 200) + usize::from(b.0 == 200), 1, "step {n}: {a:?} {b:?}");
+    }
+
+    // What the other side says is told on the computer, in the words it has.
+    let told = |with: &str| { let (to, cookie) = on_its_way(&ci, "github"); comes_back(&ci, &to, &cookie, with)["error"].clone() };
+    assert_eq!(told("error=access_denied&error_description=The+user+has+denied+your+application+access."), "GitHub said: The user has denied your application access.");
+    assert_eq!(told("error=access_denied"), "GitHub said: access_denied.");
+    assert_eq!(told("nothing=1"), "GitHub came back with nothing.");
+    ci.web.say("/user", 503, "");
+    assert_eq!(told("code=c0de"), "GitHub did not say who you are: it did not say why.");
+    ci.web.say("/login/oauth/access_token", 200, json!({ "error": "bad_verification_code", "error_description": "The code passed is incorrect or expired." }));
+    assert!(told("code=c0de").contains("The code passed is incorrect or expired."));
+    ci.web.say("/oauth/token", 400, json!({ "error": "invalid_grant" }));
+    let (to, cookie) = on_its_way(&ci, "gitlab");
+    assert_eq!(comes_back(&ci, &to, &cookie, "code=c0de")["error"], "GitLab does not take what it came back with. Start again.");
+    // Taken out while somebody is on their way.
+    let (to, cookie) = on_its_way(&ci, "gitea");
+    assert_eq!(ci.post(DEVICE, "/config", json!({ "SIGN_IN_GITEA": null })).0, 200);
+    assert_eq!(comes_back(&ci, &to, &cookie, "code=c0de")["error"], "Nobody signs in with Gitea here any more.");
+
+    // A setting that says too little, or an address that is none, is no way in; and off a server there is none at all.
+    for (way, v) in [("GITHUB", json!({ "at": "github.com", "client_id": "", "client_secret": "s" })), ("GITHUB", json!({ "at": "github.com", "client_id": "i", "client_secret": "" })), ("GITHUB", json!({ "at": "git hub", "client_id": "i", "client_secret": "s" })), ("GITHUB", json!({ "at": "", "client_id": "i", "client_secret": "s" })), ("GITHUB", json!({ "at": "a".repeat(201), "client_id": "i", "client_secret": "s" })), ("GITEA", json!({ "at": "git.acme.dev", "client_id": "i", "client_secret": "s" })), ("GITLAB", json!("x"))] {
+        let ci = Ci::on_a_server(Some(DEVICE));
+        assert_eq!(ci.post(DEVICE, "/config", json!({ format!("SIGN_IN_{way}"): v.to_string() })).0, 200);
+        assert_eq!(ci.get("", "/signin").1, json!({ "ways": [] }), "{way} {v}");
+    }
+    let mut ci = ci;
+    (ci.config.sign_ins, ci.kept) = (ci.settings().sign_ins, None);
+    assert_eq!((ci.get("", "/signin").1, opens(&ci, &format!("/signin/github?port=51234&state={STATE}&challenge={proof}"), "").status, ci.get(DEVICE, "/status").1["sign_ins"].is_null()), (json!({ "ways": [] }), 404, true));
+}
+
+/// So many on their way from one network, and no more until those are over: nobody fills its records from outside.
+#[test]
+fn only_so_many_are_on_their_way_at_once() {
+    let ci = signs_in_at();
+    let goes = |network: &str| ci.handle(Request::new("GET", &format!("{PLANE}/signin/github?port=51234&state={STATE}&challenge={}", superci_core::signin::challenge(VERIFIER))).with_header("x-forwarded-for", network)).status;
+    let n = (0..1_000).take_while(|_| goes("203.0.113.7") == 303).count();
+    assert!(n > 2 && n < 1_000, "{n}");
+    assert_eq!((goes("203.0.113.7"), goes("198.51.100.9")), (429, 303));
+    ci.now.0.set(ci.now.0.get() + 600_001);
+    assert_eq!(goes("203.0.113.7"), 303);
+}
+
+/// Whatever fails on the way, nobody is let in twice, and who begins again comes in.
+#[test]
+fn signing_in_can_be_begun_again_after_any_step_fails() {
+    let fresh = || { let ci = signs_in_at(); assert_eq!(ci.seen("gh:1", "Ann", "github:acme", false).0, 200); ci };
+    let goes = |ci: &Ci| -> Option<u16> {
+        let r = opens(ci, &format!("/signin/github?port=51234&state={STATE}&challenge={}", superci_core::signin::challenge(VERIFIER)), "");
+        if r.status != 303 { return None }
+        let (to, cookie) = (header(&r, "location").to_string(), header(&r, "set-cookie").split(';').next().unwrap().to_string());
+        let r = opens(ci, &format!("/signin/done?code=c0de&state={}", query(&to)["state"]), &cookie);
+        if r.status != 303 { return None }
+        Some(asks_key(&query(header(&r, "location"))["code"], VERIFIER, "laptop").of(ci).0)
+    };
+    for n in 0.. {
+        let ci = fresh();
+        ci.store.ops.set(0);
+        ci.store.fail_at.set(Some(n));
+        let first = goes(&ci);
+        let steps = ci.store.ops.get();
+        ci.store.fail_at.set(None);
+        if n >= steps { assert!(first == Some(200) && n > 8, "{n}"); break }
+        assert_eq!(goes(&ci), Some(200), "step {n}");
+        assert!(ci.store.under("pkey:").len() <= 2, "step {n}");
+    }
 }
 
 /// A CI that comes to a server of somebody's own: no cloud's owner can write a token there, and a computer that looks after
