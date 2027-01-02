@@ -656,7 +656,7 @@ fn with_gitea_alone_nothing_says_that_github_is_missing() {
     let (_child, link) = common::dashboard(&home);
     for page in ["/?p=overview&fragment=1", "/?p=repos&fragment=1", "/?p=computers&fragment=1", "/?p=provider&id=computers&fragment=1", "/?p=workflows&fragment=1"] {
         let words = read(&link, page);
-        for asks in ["Connect GitHub or GitLab", "is not connected to GitHub yet", "Connect a code host, then", "Run from a computer: it has no page"] { assert!(!words.contains(asks), "{page} says \"{asks}\": {words}") }
+        for asks in ["Connect GitHub or GitLab", "Connect GitHub, GitLab or Gitea", "is not connected to GitHub yet", "Connect a code host, then", "Run from a computer: it has no page"] { assert!(!words.contains(asks), "{page} says \"{asks}\": {words}") }
     }
     // What is left is a first job, by the line a workflow of Gitea's needs.
     let words = read(&link, "/?p=overview&fragment=1");

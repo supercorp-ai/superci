@@ -6009,7 +6009,7 @@ fn a_first_control_plane_is_set_up_in_aws_from_the_browser_started_over_once_and
     let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
     loop {
         let page = common::words(&common::part(&link, "/?p=overview&fragment=1").1);
-        if page.contains("Connect GitHub or GitLab") && page.contains("of 4 done") { break }
+        if page.contains("Connect GitHub, GitLab or Gitea") && page.contains("of 4 done") { break }
         assert!(std::time::Instant::now() < end, "{page}");
         std::thread::sleep(std::time::Duration::from_millis(500));
     }

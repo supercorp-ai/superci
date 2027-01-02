@@ -6039,16 +6039,18 @@ mark();load()})();</script>"#;
         let from = v.has_code_host();
         let runners: Vec<(String, String)> = v.order().iter().filter(|p| !p.off).map(|p| { let (key, name, _) = pool_text(v, p); (key, name) }).collect();
         let now = if !from {
-            format!("<h3>Connect GitHub or GitLab</h3>{}", if self.github_on_its_way(now_ms()) {
+            let (either, gitea) = ("<h3>Connect GitHub or GitLab</h3>", r#"<a class="button secondary" href="/?p=repos&open=gt-add">Connect Gitea</a>"#);
+            if self.github_on_its_way(now_ms()) {
                 // Just back from GitHub: the control plane has not said it yet. The page looks again by itself.
-                format!("<p>Where your jobs come from.</p>{GITHUB_ON_ITS_WAY}")
+                format!("{either}<p>Where your jobs come from.</p>{GITHUB_ON_ITS_WAY}")
             } else if v.github {
                 // The App exists and is installed nowhere yet: that is done on GitHub, from Repositories.
-                r#"<p>Your GitHub App is made; it still has to be installed where your runners should take jobs.</p><div class="do"><a class="button primary" href="/?p=repos">Finish on Repositories</a></div>"#.to_string()
+                format!(r#"{either}<p>Your GitHub App is made; it still has to be installed where your runners should take jobs.</p><div class="do"><a class="button primary" href="/?p=repos">Finish on Repositories</a></div>"#)
             } else {
-                format!(r#"<p>Where your jobs come from; one is enough, and several work.</p><div class="do"><a class="button primary" href="/?p=repos&open=gh-add">Connect GitHub</a><a class="button secondary" href="/?p=repos&open=gl-add">Connect GitLab</a>{}</div>"#,
-                    if v.giteas().is_some() { r#"<a class="button secondary" href="/?p=repos&open=gt-add">Connect Gitea</a>"# } else { "" })
-            })
+                // (Gitea, where the control plane knows it.)
+                let (title, gitea) = if v.giteas().is_some() { ("<h3>Connect GitHub, GitLab or Gitea</h3>", gitea) } else { (either, "") };
+                format!(r#"{title}<p>Where your jobs come from; one is enough, and several work.</p><div class="do"><a class="button primary" href="/?p=repos&open=gh-add">Connect GitHub</a><a class="button secondary" href="/?p=repos&open=gl-add">Connect GitLab</a>{gitea}</div>"#)
+            }
         } else if !v.runners {
             format!(r#"<h3>Add runners</h3><p>Where jobs run. Add one or more providers; the control plane picks per job.</p>{}<div class="do"><a class="button primary" href="/?p=providers">Add runners</a></div>"#, runner_kinds())
         } else { format!("<h3>Run your first job</h3>{}", first_job(v, default_arm_only(v, &self.status_key))) };
