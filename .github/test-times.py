@@ -13,7 +13,7 @@ A test's name is the one `cargo test -- --list` says (`dashboard::tests::x`, or 
 several programs counts its longest time. A test not timed yet counts the average, so a new one is dealt somewhere
 and timed by the next run. The x64 parts split the fault sweeps, including the Docker machine sweep.
 """
-import json, sys, xml.etree.ElementTree as ET
+import json, pathlib, re, sys, xml.etree.ElementTree as ET
 
 def merge(old_path, reports):
     try: times = json.load(open(old_path))
@@ -90,6 +90,16 @@ def e2e(times_path, tests_path, browser_path):
     print(f"{len(browser)} browser names on {chrome} x64 shards, {len(portable)} other names on {slots - chrome} arm64 shards", file=sys.stderr)
     json.dump(shards, sys.stdout)
 
+def chrome_tests(root=pathlib.Path(__file__).resolve().parent.parent):
+    """Tests that open Chrome in a program that is not the browser suite: by their code, so that one written anywhere
+    is never dealt to ARM, whose runners have no Chrome."""
+    found = set()
+    for path in sorted(root.glob("crates/*/tests/*.rs")):
+        for body in path.read_text().split("#[test]")[1:]:
+            name = re.search(r"^(?:pub )?fn (\w+)", body, re.M)
+            if name and "Browser::open(" in body: found.add(name.group(1))
+    return found
+
 def deal(times_path, tests_path, n, arm=0, vm=0):
     try: times = json.load(open(times_path))
     except (OSError, ValueError): times = {}
@@ -117,6 +127,8 @@ def deal(times_path, tests_path, n, arm=0, vm=0):
     x64.add("tests::a_run_that_skips_nothing_has_chrome_and_the_cloudflare_control_plane")
     # (The test kit's own tests of its browser driver: Chrome's, so x64's. One was dealt to ARM as its program's quickest.)
     x64 |= {x for _, x in rows if x.startswith("browser::tests::")}
+    # (And those of the other programs that open it.)
+    x64 |= {x for _, x in rows} & chrome_tests()
     # (And the layers store's machine tests: Docker in a privileged container, whose own containers' network hook runs
     # /proc/PID/exe, Rosetta's file on a Mac's x64 VM, so a build step with a network failed there. x64 as it is.)
     vms = {x for prog, x in rows if binary(prog) in ("vm", "machine")} if vm else set()
