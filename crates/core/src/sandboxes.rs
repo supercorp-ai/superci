@@ -332,11 +332,7 @@ impl Sandboxes {
             Sandboxes::Blaxel => (self.at(key, None), json!({ "metadata": { "name": a.name[a.name.len().saturating_sub(49)..].trim_start_matches('-'), "labels": { "superci": a.name } }, "spec": {
                 "runtime": { "image": of, "memory": size.ram_gb * 1024, "ttl": format!("{}m", a.minutes.max(5)), "extraArgs": { "iptables": "enabled" } },
                 "volumes": [{ "name": "work", "mountPath": "/runner", "type": "ephemeral", "sizeMb": size.disk_gb * 1024 }] } })),
-            // (Deleted with its files at its time. Its names are 40 characters at most. Without Gaara's sign-in, which its
-            // machines have unless told otherwise, and without the secrets its workspace keeps: a job is given neither.
-            // It pauses when idle, which is no matter: a command it was given, here the runner, keeps it awake.)
-            Sandboxes::Gaara => (self.at(key, None), json!({ "name": a.name[a.name.len().saturating_sub(40)..].trim_start_matches('-'), "size": of, "labels": { "superci": a.name },
-                "timeout": seconds, "internet": true, "gaara_sign_in": false, "secrets": [] })),
+            Sandboxes::Gaara => (self.at(key, None), gaara_asked(&a.name, of, seconds)),
             // (Without a name it ends at its time; one with a name would be kept, asleep. The time counts from the
             // last call to it, which is the one that starts the runner.)
             Sandboxes::Tensorlake => (self.at(key, None), json!({ "image": "tensorlake/ubuntu-systemd:24.04", "resources": { "cpus": size.cpu, "memory_mb": size.ram_gb * 1024, "disk_mb": size.disk_gb * 1024 }, "timeout_secs": seconds })),
@@ -447,12 +443,12 @@ impl Sandboxes {
     }
 
     /// Waits until a machine runs, by its provider's answers about it: the last one left in `made`.
-    async fn up(self, http: &dyn Http, key: &str, made: &mut Value, id: &str, timer: &dyn Timer) -> Result<()> {
+    async fn up(self, http: &dyn Http, key: &str, made: &mut Value, id: &str, pause: impl AsyncFn(u64)) -> Result<()> {
         let mut asked = 0;
         while !self.runs(made)? {
             if asked == STARTS_WITHIN { return Err(format!("{}: the machine did not start in {STARTS_WITHIN} seconds", self.name())) }
             asked += 1;
-            timer.pause(1000).await;
+            pause(1000).await;
             *made = self.ask(http, "GET", &self.at(key, Some(id)), key, None).await?;
         }
         Ok(())
@@ -464,7 +460,7 @@ impl Sandboxes {
         let (mut made, keep_as) = self.asked_for(http, key, &url, body).await?;
         let id = self.id(&made)?;
         let started = async {
-            self.up(http, key, &mut made, &id, timer).await?;
+            self.up(http, key, &mut made, &id, async |ms| timer.pause(ms).await).await?;
             if let Some(slug) = &keep_as { self.keep(http, key, &id, slug).await }
             let command = if self == Sandboxes::Gaara { attached(&a.script) } else { detached(&a.script) };
             self.run(http, key, &made, &id, &command, a.minutes * 60).await
@@ -519,6 +515,14 @@ impl Sandboxes {
     }
 }
 
+/// What a machine of Gaara's is asked for with.
+// (Deleted with its files at its time. Its names are 40 characters at most. Without Gaara's sign-in, which its machines
+// have unless told otherwise, and without the secrets its workspace keeps: a job is given neither. It pauses when idle,
+// which is no matter: a command it was given, here the runner, keeps it awake.)
+fn gaara_asked(name: &str, size: &str, seconds: u32) -> Value {
+    json!({ "name": name[name.len().saturating_sub(40)..].trim_start_matches('-'), "size": size, "labels": { "superci": name }, "timeout": seconds, "internet": true, "gaara_sign_in": false, "secrets": [] })
+}
+
 /// How Gaara refuses what a key may not do.
 const NO_RIGHT: &str = " (key_no_right)";
 
@@ -529,16 +533,15 @@ pub struct GaaraKept { pub plan: Option<String>, pub kept: bool }
 
 /// Makes what Gaara's machines start from in the key's account (`GAARA_KEPT`), or makes it anew: a small machine with the
 /// runner and the tools put in it, its files kept, the machine deleted. Some fifteen seconds.
-pub async fn gaara_kept(http: &dyn Http, key: &str, timer: &dyn Timer) -> Result<GaaraKept> {
+pub async fn gaara_kept(http: &dyn Http, key: &str, pause: impl AsyncFn(u64)) -> Result<GaaraKept> {
     let g = Sandboxes::Gaara;
-    let (url, body) = g.made(key, &Ask { name: "superci-runner".into(), minutes: 10, cpu: 2, ram_gb: 4, disk_gb: 20, script: String::new() })?;
-    let mut made = g.ask(http, "POST", &url, key, Some(body)).await?;
+    let mut made = g.ask(http, "POST", &g.at(key, None), key, Some(gaara_asked("superci-runner", "small", 600))).await?;
     let id = g.id(&made)?;
     let plan = made["money"]["plan"]["id"].as_str().map(str::to_string);
     let kept = async {
         // (Whether the key may keep anything, before what is to be kept is made.)
         let had = match g.ask(http, "GET", GAARA_SNAPSHOTS, key, None).await { Err(e) if e.ends_with(NO_RIGHT) => return Ok(false), had => had? };
-        g.up(http, key, &mut made, &id, timer).await?;
+        g.up(http, key, &mut made, &id, &pause).await?;
         let at = format!("{}/commands", g.at(key, Some(&id)));
         g.ask(http, "POST", &at, key, Some(json!({ "command": ["bash", "-c", format!("exec >/tmp/superci.log 2>&1; {} && {RUNNER} && rm -rf /var/lib/apt/lists/* && sync", tools!())], "command_id": "superci-tools", "root": true, "timeout": 300 }))).await?;
         // (Each asking waits ten seconds there for it to end.)
@@ -546,7 +549,7 @@ pub async fn gaara_kept(http: &dyn Http, key: &str, timer: &dyn Timer) -> Result
         for _ in 0..30 {
             ended = g.ask(http, "GET", &format!("{at}/superci-tools?stdout=0&stderr=0&wait=10"), key, None).await?;
             if ended["state"] == "finished" { break }
-            timer.pause(1000).await;
+            pause(1000).await;
         }
         if ended["exit_code"] != 0 { return Err(format!("{}: the tools for the runner were not installed ({})", g.name(), ended["end_reason"].as_str().unwrap_or("out of time"))) }
         // (A name is one's alone: the one before it goes first. Jobs started in between start from Gaara's own.)
@@ -1027,7 +1030,7 @@ curl() {{ case "$1" in -fsSI) printf 'Location: https://github.com/actions/runne
         let had = |v: Value| ok(json!({ "snapshots": v }));
         let done = || ok(json!({ "state": "finished", "exit_code": 0, "end_reason": "exited" }));
         let (fine, no_right, busy) = (|| ok(json!({ "ok": true })), || refused(403, r#"{"code":"key_no_right","error":"no"}"#), || refused(503, r#"{"code":"server_busy","error":"busy"}"#));
-        let kept = |answers| { let p = provider(answers); (run(gaara_kept(&p, "k-secret", &AtOnce)), p) };
+        let kept = |answers| { let p = provider(answers); (run(gaara_kept(&p, "k-secret", async |_| ())), p) };
         let old = || had(json!([{ "id": "snap_1", "name": "before-edit" }, { "id": "snap_2", "name": "superci-runner" }]));
         let (got, p) = kept(vec![made(), old(), fine(), ok(json!({ "state": "running" })), done(), fine(), fine(), fine()]);
         assert_eq!(got, Ok(GaaraKept { plan: Some("pro".into()), kept: true }));

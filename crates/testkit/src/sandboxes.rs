@@ -23,6 +23,8 @@ struct Kept {
     broken: bool,
     /// What Gaara's machines are started from there, by name, each with its id.
     gaara: Vec<(String, String)>,
+    /// The plan Gaara says its account is on (none: Pro).
+    gaara_plan: Option<String>,
     /// The machines Freestyle keeps to start others from, by name.
     snapshots: Vec<String>,
     failing: Vec<(String, String, u16)>,
@@ -46,6 +48,9 @@ impl Sandboxes {
 
     /// A call (its method, and a part of its address) answered with this status from now on; `fail_none` clears them.
     pub fn fail(&self, method: &str, part: &str, status: u16) { self.kept.lock().unwrap().failing.push((method.into(), part.into(), status)) }
+
+    /// Gaara's account is on this plan from now on.
+    pub fn gaara_on(&self, plan: &str) { self.kept.lock().unwrap().gaara_plan = Some(plan.into()) }
 
     /// The names of the snapshots kept at Gaara.
     pub fn gaara_kept(&self) -> Vec<String> { self.kept.lock().unwrap().gaara.iter().map(|(n, _)| n.clone()).collect() }
@@ -154,7 +159,7 @@ impl Kept {
                 self.next += 1;
                 let id = format!("gaara{}", self.next);
                 self.machines.insert(id.clone(), ("gaara-sandboxes", asks["labels"]["superci"].as_str().unwrap_or_default().to_string()));
-                answer(201, json!({ "id": id, "state": "running", "labels": asks["labels"], "money": { "plan": { "id": "pro", "name": "Pro" } } }))
+                answer(201, json!({ "id": id, "state": "running", "labels": asks["labels"], "money": { "plan": { "id": self.gaara_plan.as_deref().unwrap_or("pro") } } }))
             }
             ("GET", ["sandboxes"]) => answer(200, json!({ "sandboxes": self.machines.iter().filter(|(_, (w, _))| *w == "gaara-sandboxes").map(|(id, (_, name))| json!({ "id": id, "state": "running", "labels": { "superci": name } })).collect::<Vec<_>>() })),
             ("DELETE", ["sandboxes", id]) => { self.machines.remove(*id); answer(200, json!({ "ok": true })) }

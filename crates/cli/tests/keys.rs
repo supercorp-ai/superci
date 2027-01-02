@@ -161,6 +161,28 @@ fn gaaras_sandboxes_start_from_a_snapshot_made_with_its_key_on_the_plan_it_says(
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// The plan Gaara says an account is on: one SuperCI does not know changes nothing, and one the control plane does not
+/// take is said beside the key, which is kept.
+#[test]
+fn gaaras_plan_not_kept_is_said_and_its_key_stays() {
+    let (served, home) = alone();
+    let file = home.join("workspaces/default/sign-ins.json");
+    let mut signed_in: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    signed_in["plane"]["Aws"]["url"] = superci_testkit::front(&served.url, |_, target, status, body| if target.starts_with("/settings") { (500, br#"{"error":"the store is down"}"#.to_vec()) } else { (status, body) }).into();
+    std::fs::write(&file, signed_in.to_string()).unwrap();
+    let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0"), ("SUPERCI_PAUSE_MS", "1")]);
+    let page = || words(&part(&link, "/?p=provider&id=gaara-sandboxes&fragment=1").1);
+    for (plan, said) in [("trial", false), ("starter", true)] {
+        served.github.sandboxes.gaara_on(plan);
+        let (status, to, body) = post(&link, "/runners/key", &[("provider", "gaara-sandboxes"), ("token", KEY)]);
+        assert!(status == 303 && to == "/?p=provider&id=gaara-sandboxes", "{plan}: {status} {}", words(&body));
+        assert_eq!(kept(&served, "SANDBOX_KEY_GAARA").as_deref(), Some(KEY), "{plan}");
+        let its = page();
+        assert_eq!(its.contains("Gaara Sandboxes is connected, but its plan could not be kept") && its.contains("the store is down"), said, "{plan}: {its}");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// Each provider runs a job by its key, in a machine deleted when the job is over (by the sweep, if not then); each is
 /// among what a job would take elsewhere, on the page a workflow is set up on, and a queue's runner; GitLab's jobs none
 /// of them runs yet.

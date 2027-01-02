@@ -74,14 +74,6 @@ fn e2b_templates_made(key: &str) -> Result<()> {
         .unwrap_or_else(|| Err("E2B: its templates were not ready in five minutes. Try again in a few.".into()))
 }
 
-/// Waits as this program does.
-struct Waits;
-#[async_trait::async_trait(?Send)]
-impl superci_core::io::Timer for Waits {
-    async fn wake_in(&self, _ms: u64) -> superci_core::io::Result<()> { Ok(()) }
-    async fn pause(&self, ms: u64) { aws::pause(ms) }
-}
-
 impl Dashboard {
     /// A provider's key, given or replaced: taken by the provider first, then kept in the control plane's secrets
     /// (and the provider put in the order: see `back_in_order`).
@@ -99,7 +91,7 @@ impl Dashboard {
         if let Err(e) = futures::executor::block_on(s.machines(&aws::Blocking::new(), key)) { return Ok(message(400, &format!("{} did not accept the key", s.name()), &esc(&e))) }
         if s == Sandboxes::E2b { if let Err(e) = e2b_templates_made(key) { return Ok(message(400, "E2B took the key, but did not make SuperCI's templates", &format!("{}. The key is not kept.", esc(e.trim_end_matches('.'))))) } }
         let gaara = if s == Sandboxes::Gaara {
-            match futures::executor::block_on(gaara_kept(&aws::Blocking::new(), key, &Waits)) {
+            match futures::executor::block_on(gaara_kept(&aws::Blocking::new(), key, async |ms| aws::pause(ms))) {
                 Ok(k) => Some(k),
                 Err(e) => return Ok(message(400, "Gaara took the key, but started no machine for SuperCI", &format!("{}. The key is not kept.", esc(e.trim_end_matches('.'))))),
             }
@@ -107,23 +99,25 @@ impl Dashboard {
         self.put_secret(&plane, &s.secret(), key)?;
         let w = word.to_string();
         self.shown(&plane, move |st| provider_connected(st, &w))?;
-        if let Some(k) = gaara { self.gaara_said(&plane, k)? }
+        if let Some(k) = gaara { self.gaara_said(&plane, k) }
         self.views = None;
         Ok(Response::redirect(&format!("/?p=provider&id={word}")))
     }
 
     /// What Gaara's answer said of the account: its plan, kept with the account (its machines' sizes and its month's bill
-    /// go by it), and that a job's start is slower where the key may keep nothing.
-    fn gaara_said(&mut self, plane: &Plane, k: GaaraKept) -> Result<()> {
+    /// go by it), and that a job's start is slower where the key may keep nothing. (The key is kept by now: what goes
+    /// wrong here is said beside that.)
+    fn gaara_said(&mut self, plane: &Plane, k: GaaraKept) {
         let word = Sandboxes::Gaara.word();
         if !k.kept { self.flash = Some("Gaara Sandboxes is connected. Its key cannot use snapshots, so each job starts some 5 seconds later: a key with Full access starts them at once.".into()) }
-        let Some(plan) = k.plan.filter(|p| superci_core::catalog::plan(word, p).is_some()) else { return Ok(()) };
-        let Some(status) = status_soon(plane.url(), &self.status_key) else { return Ok(()) };
+        let (Some(plan), Some(status)) = (k.plan.filter(|p| superci_core::catalog::plan(word, p).is_some()), status_soon(plane.url(), &self.status_key)) else { return };
         let was: Routing = serde_json::from_value(status["routing"].clone()).unwrap_or_default();
-        if was.account_plan.get(word) == Some(&plan) { return Ok(()) }
+        if was.account_plan.get(word) == Some(&plan) { return }
         let mut routing = was.clone();
         routing.account_plan.insert(word.into(), plan);
-        self.put_as_said(plane, &status, settings_doc(Some(&was), None), settings_doc(Some(&routing), None))
+        if let Err(e) = self.put_as_said(plane, &status, settings_doc(Some(&was), None), settings_doc(Some(&routing), None)) {
+            self.flash = Some(format!("Gaara Sandboxes is connected, but its plan could not be kept ({}). Until you choose it here, its jobs get 2 CPU, as on Gaara's Free plan.", e.trim_end_matches('.')));
+        }
     }
 
     /// A provider's key forgotten: out of the order first, so no job goes there, then this control plane's machines there
