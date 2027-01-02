@@ -93,6 +93,8 @@ struct Browser { jar: PathBuf }
 impl Browser {
     fn of(home: &Path, login: &str) -> Browser {
         let b = Browser { jar: home.join(format!("{login}.jar")) };
+        // (Signed in there before, they still are.)
+        if b.jar.exists() { return b }
         let page = b.goes(&format!("{AT}/users/sign_in"), None).1;
         let form = [("authenticity_token", token(&page)), ("user[login]", login.into()), ("user[password]", PASSWORD.into())];
         let (to, page) = b.goes(&format!("{AT}/users/sign_in"), Some(&form));
