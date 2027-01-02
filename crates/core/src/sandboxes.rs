@@ -743,6 +743,7 @@ mod tests {
         assert!(decoded(&asks, "tee /opt/superci-hook.sh").contains("https://plane.example/check?t=1"));
         assert_eq!(of(Work::GitHub { jit: "j".into(), check: Some("http://x".into()) }), Err("invalid check address".into()));
         assert_eq!(of(Work::GitLab { url: "u".into(), token: "t".into() }), Err("E2B runs no GitLab jobs yet".into()));
+        assert_eq!(of(Work::Gitea { runner: "{}".into(), check: None }), Err("E2B runs no Gitea jobs yet".into()));
         // (Work it cannot start a runner for: no machine is made.)
         let p = provider(vec![]);
         assert_eq!(run(Sandboxes::E2b.start_work(&p, "k", "n", 10, size, &Work::GitHub { jit: "j".into(), check: Some("http://x".into()) }, &AtOnce)), Err("invalid check address".into()));

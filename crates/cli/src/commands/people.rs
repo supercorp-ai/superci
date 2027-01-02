@@ -8,11 +8,16 @@ use superci_core::people::{Person, Role};
 
 // ---- Joining
 
+/// Where this computer keeps the CIs it joins, once it is said which.
+fn joins_from(args: &Args) -> Result<std::path::PathBuf> {
+    if args.word(1).is_empty() { return usage("Say where your team's dashboard is: `superci join https://ci.acme.dev`.") }
+    Ok(store::root().ok_or("SuperCI keeps nothing on this machine (it has no home folder), so no CI is joined from it.")?)
+}
+
 /// `superci join URL`: this computer works in a team's CI as whoever approves its code there, in a workspace of its own.
 pub(super) fn join(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
-    if args.word(1).is_empty() { return usage("Say where your team's dashboard is: `superci join https://ci.acme.dev`.") }
-    let root = store::root().ok_or("SuperCI keeps nothing on this machine (it has no home folder), so no CI is joined from it.")?;
-    if let Some(code) = args.get("code") { return at_its_server(args, &root, code) }
+    if let Some(code) = args.get("code") { return with_code(args, code) }
+    let root = joins_from(args)?;
     let at = joined::address(args.word(1))?;
     let into = goes_into(&root, &at, args)?;
     if let Some(done) = dry(args, &format!("ask to join the CI at {at}, in {}", into.as_deref().map_or("a new workspace".to_string(), |id| format!("the workspace {id}"))), "/join", &[]) { return Ok(done) }
@@ -43,7 +48,8 @@ pub(super) fn join(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
 
 /// `superci join URL --code=CODE`: this computer looks after the control plane on a server, let in by the code its program
 /// printed there. (Joined without one, it is a teammate's.)
-fn at_its_server(args: &Args, root: &std::path::Path, code: &str) -> Result<Done> {
+pub(super) fn with_code(args: &Args, code: &str) -> Result<Done> {
+    let root = &joins_from(args)?;
     let at = server_view::address(args.word(1))?;
     let id = its_workspace(root, &at, args)?;
     if let Some(done) = dry(args, &format!("let this computer in at the control plane at {at} with that code, in {}", id.as_deref().map_or("a new workspace".to_string(), |id| format!("the workspace {id}"))), "/join/code", &[]) { return Ok(done) }

@@ -304,6 +304,9 @@ mod tests {
         assert!(g.take(runner, 0).is_none() && g.take(1, 0).is_none() && ask(&g, "GET", &at, Value::Null).1["busy"] == false);
         let (id, _) = g.queue("tests", &["superci"], 0);
         assert!(g.take(runner, 0).unwrap().0 == id && g.take(runner, 0).is_none() && ask(&g, "GET", &at, Value::Null).1["busy"] == true);
+        // (Another of its runners has none.)
+        let free = ask(&g, "POST", "/api/actions/runner.v1.RunnerService/Register", json!({ "token": REGISTRATION, "labels": ["superci"] })).1["runner"]["id"].as_str().unwrap().to_string();
+        assert!(ask(&g, "GET", &format!("/api/v1/repos/acme/app/actions/runners/{free}"), Value::Null).1["busy"] == false);
         // Its run cancelled: its jobs that are not over, and no other run's.
         let run = g.job(id)["run_id"].as_u64().unwrap();
         for _ in 0..2 { assert_eq!(ask(&g, "POST", &format!("/api/v1/repos/acme/app/actions/runs/{run}/cancel"), Value::Null).0, 200) }

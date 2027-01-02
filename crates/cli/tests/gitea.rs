@@ -428,6 +428,7 @@ fn of_two_giteas_each_is_said_by_its_address_or_its_name() {
     assert_eq!(run(&["repositories", "update", "acme/app", "--enabled=true", &format!("--gitea={second}")]).0, 0);
     assert_eq!(served.gitea.hooks().len(), 1);
     assert!(run(&["repositories", "update", "acme/app", "--enabled=perhaps", "--gitea=gitea.com"]).0 != 0);
+    assert!(run(&["repositories", "update", "acme/app", "--gitea=gitea.com", "--enabled"]).1.contains("Say which way"));
     // Gitea not saying a repository's webhooks; not answering; a person who is an administrator of none.
     served.gitea.fail("GET", "/hooks", 500);
     assert!(run(&["repositories", "list", "--gitea=gitea.com"]).1.contains("?    acme/app"));
@@ -494,6 +495,17 @@ fn a_gitea_that_cannot_be_connected_or_taken_out_says_why() {
     let (status, said) = connect(gitea::TOKEN);
     assert!(status == 409 && said.contains("Update the control plane first"), "{status} {said}");
     assert!(read(&link, "/?p=gitea&fragment=1").contains("Gitea is not connected"));
+    let _ = std::fs::remove_dir_all(&home);
+    // One that does not answer: what it has is not known, and nothing is changed.
+    let home = common::signed_in(&served);
+    let file = home.join("workspaces/default/sign-ins.json");
+    std::fs::write(&file, std::fs::read_to_string(&file).unwrap().replace(&served.url, "http://127.0.0.1:1")).unwrap();
+    *served.aws.plane_url.lock().unwrap() = "http://127.0.0.1:1".into();
+    for args in [&["repositories", "update", "acme/app", "--enabled=true"][..], &["connections", "delete", "gitea", "--confirm"]] {
+        let o = common::superci(&home, args);
+        let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        assert!(!o.status.success() && said.contains("did not answer"), "{args:?}: {said}");
+    }
     let _ = std::fs::remove_dir_all(&home);
     // With no control plane at all.
     let account = superci_testkit::Aws::serve();
@@ -649,9 +661,9 @@ fn with_gitea_alone_nothing_says_that_github_is_missing() {
     let (served, key) = with_computer(|c| { (c.app, c.gitlab, c.label) = (None, None, "acmeci".into()); c.more_labels.clear(); });
     let status: Value = serde_json::from_str(&ask(&served, "GET", "/status", Some(&served.key), json!({})).1).unwrap();
     assert!(status["giteas"][0]["url"] == "https://gitea.com" && status["gitlabs"].as_array().is_none_or(|l| l.is_empty()), "{status}");
-    let (_, said) = ask(&served, "POST", "/hosts/hello", Some(&key), json!({ "room": { "jobs": 4, "cpus": 16, "memory_mb": 65536, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }, "running": [] }));
+    let (_, said) = ask(&served, "POST", "/hosts/hello", Some(&key), json!({ "room": { "jobs": 4, "cpus": 16, "memory_mb": 65536, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }, "running": [], "lacks": true }));
     let said: Value = serde_json::from_str(&said).unwrap();
-    assert!(!said["lacks"].as_array().into_iter().flatten().any(|l| l["what"] == "github"), "{}", said["lacks"]);
+    assert!(said["lacks"].as_array().unwrap().iter().all(|l| l["what"] != "github"), "{}", said["lacks"]);
     let home = common::signed_in(&served);
     let o = common::superci(&home, &["repositories", "update", "acme/app", "--enabled=true"]);
     assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("runs-on: acmeci"), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));

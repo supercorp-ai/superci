@@ -206,7 +206,7 @@ fn only_the_worker_says_what_its_settings_and_keys_are() {
 /// Object in pieces (a header holds only so much); one that is the first App again, or not one, or a connection with a
 /// name that is not one, left out. Read the same way by its upkeep.
 #[test]
-fn further_apps_and_gitlab_connections_are_read_from_their_secrets() {
+fn further_apps_gitlabs_and_giteas_are_read_from_their_secrets() {
     let mut settings = deployed();
     let first = GitHub::app();
     for id in 2..=6u64 {
@@ -223,11 +223,13 @@ fn further_apps_and_gitlab_connections_are_read_from_their_secrets() {
     settings.push(("GITLAB_SECOND".into(), second.to_string()));
     second["id"] = json!("Not A Name");
     settings.push(("GITLAB_BAD".into(), second.to_string()));
+    settings.push(("GITEA_gsecond".into(), json!({ "url": "https://git.acme.example", "token": "gitea-token-for-tests", "hook_secret": "gitea-hook-secret-for-tests", "id": "gsecond" }).to_string()));
     let Some(w) = start(&settings) else { return };
     let (status, said) = w.dashboard("GET", "/status", "");
     let status_of: Value = serde_json::from_str(&said).unwrap_or_default();
     assert!(status == 200 && status_of["apps"].as_array().is_some_and(|a| a.len() == 6), "{status} {said}");
     assert!(status_of["gitlabs"].as_array().is_some_and(|g| g.len() == 2), "{said}");
+    assert!(status_of["giteas"].as_array().is_some_and(|g| g.len() == 1 && g[0]["id"] == "gsecond"), "{said}");
     // Its upkeep reads its settings as it started with them.
     assert_eq!(w.alarm(None), (200, "ok".to_string()), "{}", w.log());
 }

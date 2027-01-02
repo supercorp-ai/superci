@@ -43,7 +43,7 @@
 "the_keys_and_secrets_kept_in_the_workers_secrets_are_listed": 26.1,
 "a_cloudflare_sign_in_at_its_end_is_renewed_or_said_over_as_cloudflare_answers": 23.7,
 "a_ci_whose_control_plane_is_in_a_cloud_not_signed_in_to_asks_for_that_sign_in_on_its_pages": 23.5,
-"further_apps_and_gitlab_connections_are_read_from_their_secrets": 23.2,
+"further_apps_gitlabs_and_giteas_are_read_from_their_secrets": 23.2,
 "another_control_plane_behind_is_offered_its_update_beside_moving_and_restarts_while_the_one_in_use_stays_behind": 23.2,
 "removing_a_runner_provider_is_refused_while_it_runs_jobs_or_its_cloud_is_not_signed_in_and_says_what_is_left": 21.9,
 "the_worker_answers_with_the_settings_it_was_deployed_with": 21.1,

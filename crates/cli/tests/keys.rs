@@ -143,6 +143,8 @@ fn gaaras_sandboxes_start_from_a_snapshot_made_with_its_key_on_the_plan_it_says(
         (made, boxes.machines("gaara-sandboxes").len())
     };
     assert_eq!(runs("superci"), (1, 0));
+    // (However long that takes there.)
+    boxes.gaara_works(2);
     // With a key for everything: what its machines start from is made, a job of its plan's largest size starts from it.
     assert_eq!(connect(KEY).0, 303);
     assert_eq!((boxes.gaara_kept(), boxes.machines("gaara-sandboxes")), (vec!["superci-runner".to_string()], vec![]));

@@ -147,8 +147,10 @@ impl Records {
     /// Everything written so far is put into the one file, so that the file alone is all of it once the server has stopped.
     /// (Somebody else at it just then keeps that from being done, and SQLite says so in its answer alone.)
     pub fn settles(&self) -> Result<()> {
-        let busy = self.write(|c| c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0)))?;
-        if busy == 0 { Ok(()) } else { Err(format!("what was written last stays beside {} for now: another program is at it", self.at.display())) }
+        match self.write(|c| c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0))) {
+            Ok(0) => Ok(()),
+            said => Err(format!("what was written last stays beside {} for now: {}", self.at.display(), said.err().unwrap_or_else(|| "another program is at it".into()))),
+        }
     }
 
     /// A whole copy of it as it is now, while it goes on being used. Only where there is nothing yet.

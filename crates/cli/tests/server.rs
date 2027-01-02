@@ -84,6 +84,7 @@ fn a_server_is_looked_after_from_the_terminal() {
     let code = server.code();
     // What does not let it in leaves nothing behind, and says what would.
     for (args, why) in [
+        (vec!["join", "--code=x", "--no-browser"], "Say where your team's dashboard is"),
         (vec!["join", "http://ci.acme.dev", "--code=x", "--no-browser"], "is not HTTPS, and keys are sent to it"),
         (vec!["join", "ci acme", "--code=x", "--no-browser"], "is not an address"),
         (vec!["join", "http://127.0.0.1:9", "--code=x", "--no-browser"], "No control plane answers at http://127.0.0.1:9"),

@@ -2279,8 +2279,8 @@ pub fn in_browser(args: &Args) -> Option<Result<()>> {
     if args.word(0) == "server" { return Some(for_a_team(args)) }
     // (Let in at a control plane on a server: its dashboard is what comes next. Else, and for a program, a command as any.)
     if args.word(0) == "join" {
-        if !args.has("code") || !open || args.has("json") || args.has("dry-run") { return None }
-        return Some(people::join(args, &mut |_| {}).and_then(|done| {
+        if !open || args.has("json") || args.has("dry-run") { return None }
+        return Some(people::with_code(args, args.get("code")?).and_then(|done| {
             done.said.iter().for_each(|line| println!("{line}"));
             Dashboard::signed_in(done.data["workspace"].as_str().and_then(store::Store::of)).serve(open, false).map_err(Fail::from)
         }))
@@ -2839,10 +2839,11 @@ pub fn free_minutes_words(st: &Value) -> Vec<String> {
 fn gitea_of(view: &crate::view::PlaneView, said: Option<&str>) -> Result<String> {
     let all = view.giteas().unwrap_or_default();
     let host = |u: &str| u.trim_start_matches("https://").trim_end_matches('/').to_string();
+    let named = said.and_then(|s| all.iter().find(|(id, u)| (!id.is_empty() && id == s) || host(u) == host(s)));
     match (said, all.as_slice()) {
         (_, []) => Err("Gitea is not connected: `superci connections create gitea --url=https://git.example.com` (its token in SUPERCI_GITEA_TOKEN).".into()),
         (None, [(id, _)]) => Ok(id.clone()),
-        (Some(s), _) if all.iter().any(|(id, u)| (!id.is_empty() && id == s) || host(u) == host(s)) => Ok(all.iter().find(|(id, u)| (!id.is_empty() && id == s) || host(u) == host(s)).map(|(id, _)| id.clone()).unwrap_or_default()),
+        _ if named.is_some() => Ok(named.map(|(id, _)| id.clone()).unwrap_or_default()),
         _ => usage(format!("Say which Gitea: {}.", all.iter().map(|(_, u)| host(u)).collect::<Vec<_>>().join(", "))),
     }
 }

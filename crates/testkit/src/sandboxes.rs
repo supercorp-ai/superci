@@ -25,6 +25,8 @@ struct Kept {
     gaara: Vec<(String, String)>,
     /// The plan Gaara says its account is on (none: Pro).
     gaara_plan: Option<String>,
+    /// How many times Gaara says that a command is still running.
+    gaara_works: u32,
     /// The machines Freestyle keeps to start others from, by name.
     snapshots: Vec<String>,
     failing: Vec<(String, String, u16)>,
@@ -51,6 +53,9 @@ impl Sandboxes {
 
     /// Gaara's account is on this plan from now on.
     pub fn gaara_on(&self, plan: &str) { self.kept.lock().unwrap().gaara_plan = Some(plan.into()) }
+
+    /// A command on a machine at Gaara is still running the next `times` it is asked for.
+    pub fn gaara_works(&self, times: u32) { self.kept.lock().unwrap().gaara_works = times }
 
     /// The names of the snapshots kept at Gaara.
     pub fn gaara_kept(&self) -> Vec<String> { self.kept.lock().unwrap().gaara.iter().map(|(n, _)| n.clone()).collect() }
@@ -153,6 +158,7 @@ impl Kept {
                 answer(201, json!({ "id": id, "name": name }))
             }
             ("POST", ["sandboxes", _, "commands"]) => answer(202, json!({ "command_id": asks["command_id"], "state": "running" })),
+            ("GET", ["sandboxes", _, "commands", id]) if self.gaara_works > 0 => { self.gaara_works -= 1; answer(200, json!({ "command_id": id, "state": "running" })) }
             ("GET", ["sandboxes", _, "commands", id]) => answer(200, json!({ "command_id": id, "state": "finished", "exit_code": 0, "end_reason": "exited" })),
             ("POST", ["sandboxes"]) if asks["from_snapshot"].as_str().is_some_and(|s| !self.gaara.iter().any(|(n, _)| n == s)) => no(404, "not_found", "Not found"),
             ("POST", ["sandboxes"]) => {

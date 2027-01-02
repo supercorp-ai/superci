@@ -46,7 +46,7 @@ impl Seal {
     pub fn make(at: &Path) -> Result<Seal> {
         let text = hex(&random_bytes(32));
         crate::files::write_new(at, format!("{text}\n").as_bytes())?;
-        Seal::of(&text).ok_or_else(|| "no key could be made".into())
+        Ok(Seal::of(&text).expect("64 characters are enough"))
     }
 
     pub fn seals(&self, table: &str, name: &str, value: &str) -> Vec<u8> {
