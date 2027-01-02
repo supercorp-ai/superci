@@ -302,6 +302,50 @@ fn whoever_comes_in_during_the_hourly_round_is_asked_about_before_one_alone_is_o
     assert_eq!(round(|who| if who == "2" { json!(["acme"]) } else { json!([]) }), (vec!["DELETE /people/gl:127.0.0.1:1".to_string()], false));
 }
 
+/// GitHub, of an organization whose lists end before Ben, who is asked about apart; `then`: what it answers of the
+/// organization's name after that.
+struct AsItIsRenamed { then: (u16, &'static str), asked: RefCell<Vec<String>> }
+#[async_trait::async_trait(?Send)]
+impl superci_core::io::Http for AsItIsRenamed {
+    async fn send(&self, r: superci_core::io::Request) -> Result<superci_core::io::Response> {
+        let path = r.url.trim_start_matches("https://api.github.com").split('?').next().unwrap().to_string();
+        let asked_before = self.asked.borrow().contains(&path);
+        self.asked.borrow_mut().push(path.clone());
+        let (status, v) = match path.as_str() {
+            "/app/installations" => { let (status, called) = if asked_before { self.then } else { (200, "acme") }; (status, json!([{ "id": 5, "account": { "login": called, "id": 9 } }])) }
+            "/app/installations/5/access_tokens" => (201, json!({ "token": "t" })),
+            "/orgs/acme/members" => (200, if r.url.contains("role=admin") { json!([{ "id": 11 }]) } else { json!([]) }),
+            "/user/12" => (200, json!({ "id": 12, "login": "ben" })),
+            _ => (404, json!({ "message": "Not Found" })),
+        };
+        let mut said = superci_core::io::Response::json(&v);
+        said.status = status;
+        Ok(said)
+    }
+}
+
+/// An organization's name is another's, or nobody's, from the moment it has a new one: whoever is asked about by it then is
+/// in nothing that is called so, and has not left.
+#[test]
+fn nobody_is_out_of_an_organization_that_was_renamed_as_they_were_asked_about() {
+    const FROM: Option<&str> = Some("github:acme");
+    let round = |then: (u16, &'static str)| {
+        let all = [person("gh:11", Some("admin"), FROM), person("gh:12", Some("viewer"), FROM)];
+        let mut g = github();
+        g["pem"] = superci_testkit::GitHub::app()["pem"].clone();
+        let s = server(json!({ "github": g }), Some(people(&all)), |_, _| None);
+        let http = AsItIsRenamed { then, asked: RefCell::default() };
+        let github = lock(&s.team.setup).github.clone().unwrap();
+        let said = s.team.who_left_github(&http, &github, &all.map(self::of));
+        assert!(http.asked.borrow().contains(&"/orgs/acme/memberships/ben".to_string()));
+        (said.err(), s.changes().into_iter().filter(|c| c.starts_with("DELETE ")).collect::<Vec<_>>())
+    };
+    assert_eq!(round((200, "acme")), (None, vec!["DELETE /people/gh:12".to_string()]));
+    assert_eq!(round((200, "acme-inc")), (None, vec![]));
+    let (said, out) = round((502, ""));
+    assert!(out.is_empty() && said.as_ref().is_some_and(|e| e.starts_with("GitHub does not say who is in acme: ")), "{said:?}");
+}
+
 /// Of the only one there is nothing can be asked: nothing is made of that. And where one of two is not in it and GitLab
 /// does not answer of the other, that is said, and nobody is out.
 #[test]

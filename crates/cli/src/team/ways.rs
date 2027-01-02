@@ -127,6 +127,8 @@ impl Organization<'_> {
         Ok((list("admin")?, list("member")?))
     }
     pub fn token(&self) -> &str { &self.token }
+    /// What it is called, as it was asked by: another's name, or nobody's, from the moment it has a new one.
+    pub fn called(&self) -> &str { &self.called }
 }
 
 /// Asked three times while it is busy: what somebody came back with is spent by now, so whoever fails here begins again.

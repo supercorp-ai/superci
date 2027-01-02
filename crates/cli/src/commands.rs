@@ -2335,10 +2335,11 @@ pub fn in_browser(args: &Args) -> Option<Result<()>> {
 /// `superci server --url=…`: one workspace's dashboard, served to a team until it is stopped (see `team`).
 #[cfg(feature = "computer")]
 fn for_a_team(args: &Args) -> Result<()> {
-    let Some(url) = args.get("url") else { return usage("Say where people open it: `superci server --url=https://ci.acme.dev`.") };
     match which_workspace(args, false)? { Which::One(name) => IN.with(|w| *w.borrow_mut() = name), Which::Several(all) => return Err(several_workspaces(&all, false)) }
     let d = signed_in();
+    // (Served from elsewhere: said before they are asked where people would open it.)
     if let Some(there) = people::elsewhere(&d, args) { return there }
+    let Some(url) = args.get("url") else { return usage("Say where people open it: `superci server --url=https://ci.acme.dev`.") };
     crate::team::serve(d, url, args.get("listen").unwrap_or(crate::team::LISTENS)).map_err(Fail::from)
 }
 #[cfg(not(feature = "computer"))]

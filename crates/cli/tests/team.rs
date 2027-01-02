@@ -537,6 +537,25 @@ fn a_renamed_gitlab_groups_people_stay_for_a_day_and_go_along_with_its_new_name(
     assert_eq!((who(&comes(&served, &t, "gitlab", "gus")), warned(&eve, "acme")), (is("Gus Lane", "Viewer"), false));
 }
 
+/// Given another name in the middle of the hourly round: whoever was asked about before that is in it, and whoever is asked
+/// about after that seems to have left it. Nobody is out: the round after finds nobody in it, and that is said.
+#[test]
+fn a_group_renamed_in_the_middle_of_a_round_puts_nobody_out() {
+    for with in ["gitlab", "gitea"] {
+        let (served, home) = ci();
+        let mut t = common::team(&home, AT, &[FRESH, HOUR]);
+        let (first_in, then, called) = if with == "gitlab" { ("eve", "finn", "GitLab") } else { ("ivy", "jon", "Gitea") };
+        let admin = begins(&mut t);
+        assert_eq!(if with == "gitlab" { admin.post("/setup/gitlab", &GROUP) } else { admin.post("/setup/gitea", &AT_GITEA) }.to(), "/setup");
+        assert_eq!(admin.signs_in(&served, with, first_in).to(), "/");
+        let other = comes(&served, &t, with, then);
+        let keys = [makes_key(&admin, "read", "deploy-bot"), makes_key(&other, "read", "other-bot")];
+        if with == "gitlab" { served.gitlab.group_is_called_after(1, "acme-inc") } else { served.gitea.organization_is_called_after(1, "acme-inc") }
+        assert!(comes_to(|| first(&admin).contains(&format!("{called} says that nobody who came in from acme is in it any more"))), "{with}: {:?}", t.heard());
+        assert!(who(&admin).1 == "Admin" && who(&other).1 == "Viewer" && keys.iter().all(|k| takes(&served, k)), "{with}: {:?}", t.heard());
+    }
+}
+
 /// Whoever takes a group's old name is in what GitLab calls so, and owns it: they do not come in by that, from the moment the
 /// group has another. (No hour goes by here.)
 #[test]
@@ -2297,7 +2316,7 @@ fn whatever_is_typed_into_any_form_breaks_nothing_and_is_only_ever_text() {
     let odd = ["", "a", "<script>odd(1)</script>", "'\"><img src=x onerror=odd(1)>", "x' onmouseover='odd(1)", "javascript:odd(1)", "../../etc", "\u{0}\r\nset-cookie: odd=1", "\u{202e}Ž\u{1f980}", "-1", "0", "18446744073709551616", "NaN", "null", "{}", "[]", "on", "aws", "modal", "cloudflare", "github", "standard", "acme/app", "gh:12", long.as_str()];
     // (Those that end what the others are asked of come last.)
     let mut routes: Vec<String> = its_routes().into_iter().filter(|(m, _)| *m == "POST").map(|(_, p)| p).chain(["/people/add", "/people/role", "/people/remove", "/people/access", "/people/key", "/people/key/end", "/people/computer", "/join", "/join/poll", "/signin/tailscale"].map(String::from)).collect();
-    let ends = |p: &str| ["/signout", "/plane/delete", "/plane/leave", "/plane/start-over", "/plane/move", "/setup/remove", "/setup/end", "/github/remove", "/gitlab/disconnect"].contains(&p);
+    let ends = |p: &str| ["/signout", "/plane/delete", "/plane/leave", "/plane/start-over", "/plane/move", "/setup/remove", "/setup/end", "/github/remove", "/gitlab/disconnect", "/gitea/disconnect"].contains(&p);
     routes.sort_by_key(|p| ends(p));
     let mut dice = 88_172_645_463_325_252u64;
     let mut below = |n: usize| { dice ^= dice << 13; dice ^= dice >> 7; dice ^= dice << 17; (dice >> 11) as usize % n };

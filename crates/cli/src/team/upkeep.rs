@@ -151,7 +151,7 @@ impl Team {
         let mut not = vec![];
         if let Some(g) = setup.github.as_ref().filter(|g| g.owner_is_org) {
             let theirs: Vec<Person> = known.people.iter().filter(|p| p.role.is_some() && p.from == Some(g.from())).cloned().collect();
-            if !theirs.is_empty() { if let Err(e) = self.who_left_github(g, &theirs) { not.push(e) } }
+            if !theirs.is_empty() { if let Err(e) = self.who_left_github(&Blocking::new(), g, &theirs) { not.push(e) } }
         }
         for g in Group::all(&setup) { if let Err(e) = self.who_left_the_group(&Blocking::new(), &g, from_there(&known.people, &g), now) { not.push(e) } }
         let since = {
@@ -173,17 +173,20 @@ impl Team {
 
     fn changes(&self, what: impl FnOnce(&mut super::State)) { let mut s = lock(&self.state); what(&mut s); self.keeps_state(&mut s) }
 
-    fn who_left_github(&self, g: &GitHub, theirs: &[Person]) -> Result<()> {
-        let http = Blocking::new();
-        let asks = g.asks(&http, now_ms())?;
+    pub(super) fn who_left_github(&self, http: &dyn Http, g: &GitHub, theirs: &[Person]) -> Result<()> {
+        let asks = g.asks(http, now_ms())?;
         let (owners, others) = asks.everyone()?;
+        let mut left = vec![];
         // (Everybody who came in from GitHub is a number there.)
-        theirs.iter().filter_map(|p| p.id.rsplit(':').next().and_then(|n| n.parse::<u64>().ok()).map(|n| (p, n))).try_for_each(|(p, n)| {
+        for (p, n) in theirs.iter().filter_map(|p| p.id.rsplit(':').next().and_then(|n| n.parse::<u64>().ok()).map(|n| (p, n))) {
             // (Not among those it listed, a list having its end: asked about by themselves.)
             let owns = if owners.contains(&n) { Some(true) } else if others.contains(&n) { Some(false) } else { match asks.login(n)? { Some(login) => asks.membership(&login)?, None => None } };
-            self.is_there(p, owns, &g.from());
-            Ok(())
-        })
+            if owns.is_some() { self.is_there(p, owns, &g.from()) } else { left.push(p) }
+        }
+        // (Given another name meanwhile, it knows nobody by the one before: nobody left it by that. The next round asks by
+        // the new one.)
+        if !left.is_empty() && g.asks(http, now_ms())?.called() == asks.called() { left.into_iter().for_each(|p| self.is_there(p, None, &g.from())) }
+        Ok(())
     }
 
     /// What GitLab or Gitea says of one of the CI's people, asked with what they left here as they signed in. GitLab takes that
@@ -231,6 +234,13 @@ impl Team {
                 theirs = lock(&self.state).people.as_ref().map(|k| from_there(&k.people, g)).unwrap_or_default();
                 theirs.retain(|p| !asked.contains(&p.id));
             }
+        }
+        // (Given another name meanwhile, whoever was asked about after that seems to have left, beside others who were in it
+        // just before. So one of those is asked about once more: in it no more, nobody is out by what was said of the
+        // others, and the next round finds nobody in it.)
+        if !there.is_empty() && !left.is_empty() {
+            let before: Vec<Person> = there.iter().map(|(p, _)| p.clone()).collect();
+            if self.any_in(http, g, &before)? != Some(true) { left.clear() }
         }
         if there.is_empty() && !left.is_empty() {
             // (Not of everybody, and of nobody that they are there: asked again before anything is made of it.)

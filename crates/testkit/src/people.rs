@@ -39,6 +39,8 @@ pub struct People {
     /// What the group is called (nothing: `acme`), and who owns another of a name, by theirs.
     group: String,
     owns: BTreeMap<String, String>,
+    /// After so many more people were asked about it is called this.
+    renamed: Option<(usize, String)>,
     /// Whom an administrator keeps from signing in (Gitea's).
     out: Vec<String>,
     next: u64,
@@ -47,6 +49,8 @@ pub struct People {
 impl People {
     fn of(&self, login: &str) -> Option<&Someone> { self.all.iter().find(|s| s.login.eq_ignore_ascii_case(login)) }
     fn new(&mut self, begins: &str) -> String { self.next += 1; format!("{begins}{:016}", self.next) }
+    /// Somebody is asked about: as the group is called by then.
+    fn asked(&mut self) { match &mut self.renamed { Some((0, name)) => { self.group = std::mem::take(name); self.renamed = None } Some((left, _)) => *left -= 1, None => {} } }
     fn is(&mut self, id: u64, login: &str, name: &str, role: Option<&str>) {
         self.all.retain(|s| s.id != id);
         self.all.push(Someone { id, login: login.into(), name: name.into(), role: role.map(str::to_string), invited: false });
@@ -192,6 +196,8 @@ impl GitLab {
 
     /// The group has another name from now on; and somebody makes one of their own under a name nobody has.
     pub fn group_is_called(&self, name: &str) { self.people.lock().unwrap().group = name.into() }
+    /// It gets that name once so many more people were asked about: in the middle of a round over them.
+    pub fn group_is_called_after(&self, asked: usize, name: &str) { self.people.lock().unwrap().renamed = Some((asked, name.into())) }
     pub fn makes_a_group(&self, login: &str, name: &str) { self.people.lock().unwrap().owns.insert(login.into(), name.into()); }
 
     /// Somebody takes the application's access away on GitLab: nothing it was given is good any more.
@@ -217,7 +223,7 @@ impl GitLab {
                 p.renewals.insert(renewal.clone(), login);
                 said(200, json!({ "access_token": token, "token_type": "Bearer", "expires_in": 7200, "refresh_token": renewal, "scope": "openid profile", "created_at": 1_797_000_000 }))
             }
-            ("GET", "/oauth/userinfo") => match p.tokens.get(bearer(r)).and_then(|l| p.of(l)) {
+            ("GET", "/oauth/userinfo") => match { p.asked(); p.tokens.get(bearer(r)).and_then(|l| p.of(l)) } {
                 Some(s) => {
                     let group = if p.group.is_empty() { "acme" } else { &p.group };
                     let mut groups: Vec<String> = if s.role.is_some() { vec![group.into(), format!("{group}/platform")] } else { vec![] };
@@ -255,6 +261,8 @@ impl Gitea {
 
     /// The organization has another name from now on.
     pub fn organization_is_called(&self, name: &str) { self.people.lock().unwrap().group = name.into() }
+    /// It gets that name once so many more people were asked about: in the middle of a round over them.
+    pub fn organization_is_called_after(&self, asked: usize, name: &str) { self.people.lock().unwrap().renamed = Some((asked, name.into())) }
 
     /// An administrator keeps somebody from signing in.
     pub fn keeps_out(&self, login: &str) { self.people.lock().unwrap().out.push(login.into()) }
@@ -284,7 +292,7 @@ impl Gitea {
                 p.renewals.insert(renewal.clone(), login);
                 said(200, json!({ "access_token": token, "token_type": "bearer", "expires_in": 3600, "refresh_token": renewal, "id_token": "e30.e30.x" }))
             }
-            ("GET", "/login/oauth/userinfo") => match p.tokens.get(bearer(r)).and_then(|l| p.of(l)) {
+            ("GET", "/login/oauth/userinfo") => match { p.asked(); p.tokens.get(bearer(r)).and_then(|l| p.of(l)) } {
                 Some(s) if p.out.contains(&s.login) => Some(Response::new(200, "text/html; charset=utf-8", "<!DOCTYPE html>\n<html lang=\"en-US\" data-theme=\"gitea-auto\"><head><title>Sign-In Prohibited - Gitea</title></head></html>")),
                 Some(s) => {
                     let group = if p.group.is_empty() { "acme" } else { &p.group };

@@ -594,7 +594,7 @@ fn people_sign_in_to_a_server_from_their_own_computers() {
     // Made an Admin, what an Admin does is done from there at once; but what is for a computer let in with a code.
     did(&home, &["people", "update", "gh:12", "--role=admin"]);
     did(&bens, &["people", "create", "github", "cyd", "--role=operator"]);
-    assert!(refused(&bens, &["server"]).contains("is served from a computer let in with a code, not as Ben Okafor"));
+    for args in [&["server"][..], &["server", "--url=https://ci.acme.dev"]] { let said = refused(&bens, args); assert!(said.contains("is served from a computer let in with a code, not as Ben Okafor"), "{said}") }
 
     // In again: its key until now is over, and there is one of this computer's still.
     let was = its["person"]["key"].as_str().unwrap().to_string();
