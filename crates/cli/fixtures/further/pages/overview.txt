@@ -2,5 +2,5 @@ Modal did not answer (acme-two: Modal AuthTokenGet: the test kit's Modal has no 
 What is there is not shown; it is asked again on the next page.
 Modal did not answer (acmeorg: Modal AuthTokenGet: the test kit's Modal has no answer for it).
 What is there is not shown; it is asked again on the next page.
-Overview Set up 2 of 4 done Repositories GitHub or GitLab Control plane AWS · 111111111111 · us-east-1 Runners AWS spot, aws-acme, modal-acme-two, cf-globex, Modal Connect GitHub, GitLab or Gitea Where your jobs come from; one is enough, and several work.
+Overview Set up 2 of 4 done Repositories GitHub, GitLab or Gitea Control plane AWS · 111111111111 · us-east-1 Runners AWS spot, aws-acme, modal-acme-two, cf-globex, Modal Connect GitHub, GitLab or Gitea Where your jobs come from; one is enough, and several work.
 Connect GitHub Connect GitLab Connect Gitea D default AWS · 111111111111 · us-east-1 New workspace…

@@ -763,32 +763,35 @@ fn ago(at_ms: u64) -> String {
     match s { 0..=59 => "just now".into(), 60..=3599 => format!("{}m ago", s / 60), 3600..=86399 => format!("{}h ago", s / 3600), _ => format!("{}d ago", s / 86400) }
 }
 
-fn region_options() -> String { region_select_options("us-east-1", &HashMap::new(), &closest(None), None) }
+fn region_options() -> String { region_select_options("us-east-1", &HashMap::new(), closest(None), None) }
 
 /// The same, of the regions an account can use: the first of them chosen (N. Virginia when it is one).
 fn region_options_among(usable: &[&str], without_image: &[&str]) -> String {
     let best = closest(None);
-    usable.iter().enumerate().map(|(i, r)| format!(r#"<option value="{r}"{}>{}{}{}</option>"#, if i == 0 { " selected" } else { "" }, region_said(r, " · "), if *r == "us-east-1" { format!(" · {best}") } else { String::new() },
+    usable.iter().enumerate().map(|(i, r)| format!(r#"<option value="{r}"{}>{}{}{}</option>"#, if i == 0 { " selected" } else { "" }, region_said(r, " · "), near(best, *r == "us-east-1"),
         if without_image.contains(r) { " · its runner image is copied in" } else { "" })).collect()
 }
 
 /// Why one place is best for runners: where the code hosts connected are (GitHub's Actions and gitlab.com both run
-/// in the eastern US). A GitLab of your own is wherever it is: not counted.
-fn closest(v: Option<&PlaneView>) -> String {
-    let gh = v.is_none_or(|v| v.github);
+/// in the eastern US). A Gitea, or a GitLab of your own, is wherever it is: with no other, no place is said to be.
+fn closest(v: Option<&PlaneView>) -> Option<&'static str> {
+    let gh = v.is_none_or(|v| v.github || !v.has_code_host());
     let gl = v.and_then(|v| v.gitlab_url()).is_some_and(|u| u.contains("://gitlab.com"));
-    match (gh, gl) { (true, true) => "closest to GitHub and GitLab", (false, true) => "closest to GitLab", _ => "closest to GitHub" }.into()
+    match (gh, gl) { (true, true) => Some("closest to GitHub and GitLab"), (false, true) => Some("closest to GitLab"), (true, false) => Some("closest to GitHub"), (false, false) => None }
 }
 
+/// The same beside the one place it is said of, in a list of them.
+fn near(best: Option<&str>, it: bool) -> String { best.filter(|_| it).map(|b| format!(" · {b}")).unwrap_or_default() }
+
 /// Regions by their full names, with what this account may run there when known.
-fn region_select_options(selected: &str, quotas: &HashMap<String, Result<u32>>, best: &str, look: Option<&aws::Look>) -> String {
+fn region_select_options(selected: &str, quotas: &HashMap<String, Result<u32>>, best: Option<&str>, look: Option<&aws::Look>) -> String {
     let offered = offered_regions(look);
     // The one chosen to begin with: the one asked for, or the first the account can use when it cannot use that.
     let selected = if region_unusable(look, selected).is_some() { offered.iter().find(|r| region_unusable(look, r).is_none()).map_or(selected, String::as_str) } else { selected };
     offered.iter().map(|r| {
         if let Some(why) = region_unusable(look, r) { return format!(r#"<option value="{r}" disabled>{} · {why}</option>"#, region_said(r, " · ")) }
         let quota = match quotas.get(r) { Some(Ok(n)) => format!(" · up to {n} CPUs"), _ => String::new() };
-        let best = if r == "us-east-1" { format!(" · {best}") } else { String::new() };
+        let best = near(best, r == "us-east-1");
         let copied = if look.is_some_and(|l| l.regions_without_image().contains(&r.as_str())) { " · its runner image is copied in" } else { "" };
         format!(r#"<option value="{r}"{}>{}{best}{quota}{copied}</option>"#, if r == selected { " selected" } else { "" }, region_said(r, " · "))
     }).collect()
@@ -6020,7 +6023,7 @@ mark();load()})();</script>"#;
             format!(r#"<div class="deploy-do"><form method="post" action="/plane/{}">{}<button class="button primary">Try again</button></form><form method="post" action="/plane/start-over"><button class="button secondary">Choose another place</button></form><span class="note">Anything already created is reused.</span></div>"#,
                 d.cloud, d.form.iter().map(|(k, v)| format!(r#"<input type="hidden" name="{k}" value="{}">"#, esc(v))).collect::<String>())
         };
-        let after = if running { format!(r#"<p class="gate-foot">This is the always-on part your code hosts send jobs to, made in your own account. Next: {}. It goes on by itself if you close the page.</p>"#, if place::here().sets_up() { "how your team signs in" } else { "GitHub or GitLab" }) } else { retry };
+        let after = if running { format!(r#"<p class="gate-foot">This is the always-on part your code hosts send jobs to, made in your own account. Next: {}. It goes on by itself if you close the page.</p>"#, if place::here().sets_up() { "how your team signs in" } else { "GitHub, GitLab or Gitea" }) } else { retry };
         Some(format!(r#"{}<section class="card deploy{}"><div class="deploy-head">{}<div><h1>{}</h1><p class="note">{sub}</p></div></div><div class="deploy-bar"><i style="width:{}%"></i></div><ol class="progress">{steps}</ol>{after}</section>"#,
             if running { r#"<div data-refresh="1"></div>"# } else { "" }, if running { "" } else { " stopped" }, logo(d.cloud, 40), esc(&title), (d.at * 100 + 50) / d.steps.len()))
     }
@@ -6049,7 +6052,7 @@ mark();load()})();</script>"#;
                 format!(r#"<h3>Set up a control plane</h3><p>No SuperCI in your {names} account yet, and nothing was created. Its control plane is the always-on part your code hosts send jobs to; runners can come from other providers too.</p><div class="do"><a class="button primary" href="/?p=plane">Set up control plane</a></div>"#)
             }
         };
-        SetUp { done: 0, repos: None, plane: None, runners: None, now: first }.card()
+        SetUp { done: 0, hosts: CODE_HOSTS, repos: None, plane: None, runners: None, now: first }.card()
     }
 
     fn overview_page(&self, v: Option<&PlaneView>) -> (String, bool) {
@@ -6107,7 +6110,7 @@ mark();load()})();</script>"#;
             format!(r#"<h3>Add runners</h3><p>Where jobs run. Add one or more providers; the control plane picks per job.</p>{}<div class="do"><a class="button primary" href="/?p=providers">Add runners</a></div>"#, runner_kinds())
         } else { format!("<h3>Run your first job</h3>{}", first_job(v, default_arm_only(v, &self.status_key))) };
         let now = format!("{now}{}", if gh_done { place::here().after_github() } else { String::new() });
-        let card = SetUp { done: 1 + usize::from(from) + usize::from(v.runners), repos: from.then(|| (if gh_done { "github" } else if v.gitlab { "gitlab" } else { "gitea" }.to_string(), connected.join(", "))), plane: Some(v.plane.place()),
+        let card = SetUp { done: 1 + usize::from(from) + usize::from(v.runners), hosts: if v.giteas().is_some() { CODE_HOSTS } else { "GitHub or GitLab" }, repos: from.then(|| (if gh_done { "github" } else if v.gitlab { "gitlab" } else { "gitea" }.to_string(), connected.join(", "))), plane: Some(v.plane.place()),
             runners: v.runners.then(|| (runners.first().map(|r| r.0.clone()).unwrap_or_default(), runners.into_iter().map(|r| r.1).collect::<Vec<_>>().join(", "))), now }.card();
         (card, v.github && !v.installed)
     }
@@ -6597,7 +6600,7 @@ impl Dashboard {
             format!(r#"<form method="post" action="/aws/connect" class="aws-add">{}<details class="change"><summary class="button secondary sm">Change region</summary><select name="region" aria-label="Region">{}</select></details><button class="button primary sm">Add</button></form>"#,
                 // (Several signed in to: the account this row names, as it says.)
                 if self.aws_accounts().len() > 1 { self.aws.as_ref().map(|a| format!(r#"<input type="hidden" name="account" value="{}">"#, esc(&a.account_id))).unwrap_or_default() } else { String::new() },
-                region_select_options("us-east-1", &self.quotas, &closest(Some(v)), self.aws_look()))
+                region_select_options("us-east-1", &self.quotas, closest(Some(v)), self.aws_look()))
         } else { connect_action("aws") };
         // A Modal control plane starts sandboxes itself; one elsewhere gets a small launcher in your Modal workspace
         // (with several signed in to, the one this row names, as it says).
@@ -6619,7 +6622,7 @@ impl Dashboard {
         // And each further AWS account signed in to, with the first added.
         let first_aws = aws_account(v);
         let further_aws = self.aws_accounts().into_iter().filter(|a| v.aws && Some(&a.account_id) != first_aws.as_ref() && !records.accounts.iter().any(|r| r.cloud_id.as_deref() == Some(a.account_id.as_str()) && records.runners.iter().any(|x| x.account == r.name && !x.gone))).map(|a| {
-            row("aws", &format!("Spot and on-demand machines, one per job, in account {}: its own limits and spend.", a.account_id), &format!(r#"<form method="post" action="/runners/aws" class="row-form"><input type="hidden" name="account" value="{}"><select name="region" aria-label="Region">{}</select><button class="button primary sm">Add</button></form>"#, esc(&a.account_id), region_select_options("us-east-1", &self.quotas, &closest(Some(v)), self.aws_look())))
+            row("aws", &format!("Spot and on-demand machines, one per job, in account {}: its own limits and spend.", a.account_id), &format!(r#"<form method="post" action="/runners/aws" class="row-form"><input type="hidden" name="account" value="{}"><select name="region" aria-label="Region">{}</select><button class="button primary sm">Add</button></form>"#, esc(&a.account_id), region_select_options("us-east-1", &self.quotas, closest(Some(v)), self.aws_look())))
         }).collect::<Vec<_>>();
         // And each further Cloudflare account this sign-in reaches, with the first added.
         let first_cf = launchers.iter().any(|a| a.cloud == "cloudflare") || matches!(v.plane, Plane::Cloudflare { .. });
@@ -6630,8 +6633,8 @@ impl Dashboard {
         let aws_what = match &self.aws {
             Some(a) if !v.aws => {
                 let quota = match self.quotas.get("us-east-1") { Some(Ok(n)) => format!("<br>{}", quota_text("us-east-1", *n)), _ => String::new() };
-                format!("Spot machines, one per job, in account {}: in {}, {}, with the most spot capacity; {} and {} when it runs out.{quota}",
-                    esc(&a.account_id), region_name("us-east-1"), closest(Some(v)), region_short("us-east-2"), region_short("us-west-2"))
+                format!("Spot machines, one per job, in account {}: in {},{} with the most spot capacity; {} and {} when it runs out.{quota}",
+                    esc(&a.account_id), region_name("us-east-1"), closest(Some(v)).map(|b| format!(" {b},")).unwrap_or_default(), region_short("us-east-2"), region_short("us-west-2"))
             }
             _ => "Spot machines, one per job, in your AWS account.".to_string(),
         };
@@ -8591,11 +8594,14 @@ fn soon_row(provider: &str, what: &str) -> String {
 }
 
 fn more_rows(title: &str, list: &[(&str, &str)]) -> String {
-    let first: Vec<&str> = list.iter().take(3).map(|(p, _)| provider_name(p)).collect();
+    let names: Vec<&str> = list.iter().map(|(p, _)| provider_name(p)).collect();
+    // (Three are named: all there are, or the first and how many more.)
+    let (first, last) = match &names[..] { [] => return String::new(), [a, b, c, more @ ..] if !more.is_empty() => (vec![*a, *b, *c], format!("{} more", more.len())), [first @ .., last] => (first.to_vec(), last.to_string()) };
+    let named = if first.is_empty() { last } else { format!("{} and {last}", first.join(", ")) };
     let stack = list.iter().take(4).map(|(p, _)| logo(p, 16)).collect::<String>();
     let rows = list.iter().map(|(p, what)| soon_row(p, what)).collect::<String>();
-    format!(r#"<details class="more"><summary class="pick"><span class="stack">{stack}</span><span><strong>{}</strong><small>{} and {} more, coming soon</small></span><span class="pick-end"><svg class="ic chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span></summary><div class="picks">{rows}</div></details>"#,
-        esc(title), esc(&first.join(", ")), list.len().saturating_sub(3))
+    format!(r#"<details class="more"><summary class="pick"><span class="stack">{stack}</span><span><strong>{}</strong><small>{}, coming soon</small></span><span class="pick-end"><svg class="ic chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span></summary><div class="picks">{rows}</div></details>"#,
+        esc(title), esc(&named))
 }
 
 /// On the way to a cloud's own sign-in. The page replaces itself, so Back from the sign-in returns to the dashboard.
@@ -8928,9 +8934,14 @@ fn runner_word(provider: &str, kind: &str, address: &str, launchers: &[Launcher]
     Ok(if taken(&word) { format!("{}-{}", &word[..word.len().min(17)], &superci_core::crypto::sha256_hex(cloud_id.as_bytes())[..4]) } else { word })
 }
 
+/// Where jobs can come from.
+const CODE_HOSTS: &str = "GitHub, GitLab or Gitea";
+
 /// One numbered step of Set up: its number (a check once done), its title and what it says or offers.
 struct SetUp {
     done: usize,
+    /// What they can come from (a control plane from before there could be a Gitea: one of two).
+    hosts: &'static str,
     /// Where jobs come from, the control plane, and where they run: each once it is there (its logo's key, and what is said).
     repos: Option<(String, String)>,
     plane: Option<String>,
@@ -8949,7 +8960,7 @@ impl SetUp {
         let lit = [&self.repos, &self.runners].map(|x| if x.is_some() { '1' } else { '0' }).iter().collect::<String>();
         format!(r#"<section class="card" id="setup"><div class="set-stage"><div class="card-head"><h2>Set up</h2><span class="note">{} of 4 done</span></div><div class="flow"><canvas data-field="{lit}"{} aria-hidden="true"></canvas>{}{}{}</div></div><div class="set-now">{}</div></section>"#,
             self.done, if next == 3 { " data-wait" } else { "" },
-            node(0, "BookBookmark", "Repositories", self.repos.as_ref().map(|(key, says)| (logo(key, 58), says.as_str())), "GitHub or GitLab"),
+            node(0, "BookBookmark", "Repositories", self.repos.as_ref().map(|(key, says)| (logo(key, 58), says.as_str())), self.hosts),
             node(1, "HardDrives", "Control plane", self.plane.as_ref().map(|says| (format!(r#"<span class="flow-core">{MARK}</span>"#), says.as_str())), "In your own cloud"),
             node(2, "Cloud", "Runners", self.runners.as_ref().map(|(key, says)| (logo(key, 58), says.as_str())), "Where jobs run"), self.now)
     }
@@ -9062,7 +9073,7 @@ fn regions_field(v: &PlaneView, p: &Pool, quotas: &HashMap<String, Result<u32>>,
     let best = closest(Some(v));
     let row = |r: &str| {
         let quota = match quotas.get(r) { Some(Ok(n)) if spot => format!(" · up to {n} spot CPUs"), _ => String::new() };
-        let quota = if r == "us-east-1" { format!("{quota} · {best}") } else { quota };
+        let quota = quota + &near(best, r == "us-east-1");
         format!(r#"<li class="rg" draggable="true" data-region="{r}" data-name="{}"><span class="grip" title="Drag to reorder">{ICON_GRIP}</span><span class="rg-main"><strong>{}</strong><small>{r}{quota}</small></span><button type="button" class="icon-btn" aria-label="Remove {}" onclick="superciRegionRemove(this)"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></li>"#,
             esc(region_name(r)), esc(region_name(r)), esc(region_name(r)))
     };
@@ -9070,7 +9081,7 @@ fn regions_field(v: &PlaneView, p: &Pool, quotas: &HashMap<String, Result<u32>>,
     // (A region the account cannot use is shown, and cannot be chosen: why is said beside it.)
     let more = offered_regions(look).into_iter().filter(|r| !list.contains(r)).map(|r| match region_unusable(look, &r) {
         Some(why) => format!(r#"<option value="{r}" disabled>{} · {why}</option>"#, region_said(&r, " · ")),
-        None => format!(r#"<option value="{r}">{}{}{}</option>"#, region_said(&r, " · "), if r == "us-east-1" { format!(" · {best}") } else { String::new() },
+        None => format!(r#"<option value="{r}">{}{}{}</option>"#, region_said(&r, " · "), near(best, r == "us-east-1"),
             if look.is_some_and(|l| l.regions_without_image().contains(&r.as_str())) { " · its runner image is copied in" } else { "" }),
     }).collect::<String>();
     // A region the account may use and the runner image is not published in: copied in when it is added.
@@ -9768,7 +9779,7 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, look: Option
                 // Cloudflare: where its containers start.
                 let current = v.status.as_ref().and_then(|s| s["cloudflare_location"].as_str().map(str::to_string)).unwrap_or_else(|| "enam".into());
                 let best = closest(Some(v));
-                let opts = CF_LOCATIONS.iter().map(|(k, name)| format!(r#"<option value="{k}"{}>{name}{}</option>"#, if *k == current { " selected" } else { "" }, if *k == "enam" { format!(" · {best}") } else { String::new() })).collect::<String>();
+                let opts = CF_LOCATIONS.iter().map(|(k, name)| format!(r#"<option value="{k}"{}>{name}{}</option>"#, if *k == current { " selected" } else { "" }, near(best, *k == "enam"))).collect::<String>();
                 format!(r#"<label class="field"><span>Location</span><select name="location">{opts}</select><small>Where its containers start. Cloudflare places each one; this is the area it starts in.</small></label>"#)
             } else { String::new() };
         dialogs.push_str(&format!(r#"<dialog class="dlg" id="pool-{i}" onclick="if(event.target===this)this.close()"><form method="post" action="/routing" class="dlg-body" onsubmit="superciRegions(this)"><input type="hidden" name="action" value="pool"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><div class="dlg-head">{}<span><strong>{}</strong><small>{}</small></span>{close}</div><label class="field"><span>Jobs at once</span><input type="number" name="max" min="1" max="999" placeholder="{}"{}><small>When this many run, the next job goes to the next provider (or waits). Left empty: {}.</small></label>{budget}{place}<div class="dlg-foot">{take_out}<button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Save</button></div></form></dialog>"#,
@@ -12795,9 +12806,9 @@ mod tests {
         // be chosen, with why; the one chosen to begin with is one it can use.
         let (project, classic) = (looked(include_str!("../fixtures/aws/project-paid/look.jsonl")), looked(include_str!("../fixtures/aws/classic/look.jsonl")));
         assert_eq!((region_unusable(Some(&project), "us-east-1"), region_unusable(Some(&project), "eu-north-1"), region_unusable(None, "us-east-1")), (Some("not allowed by your AWS organization"), None, None));
-        let options = region_select_options("us-east-1", &HashMap::new(), "closest to GitHub", Some(&classic));
+        let options = region_select_options("us-east-1", &HashMap::new(), Some("closest to GitHub"), Some(&classic));
         assert!(options.contains(r#"<option value="us-east-1" selected>US East (N. Virginia) · us-east-1 · closest to GitHub</option>"#) && options.contains(r#"<option value="eu-north-1">Europe (Stockholm) · eu-north-1 · its runner image is copied in</option>"#) && options.contains(r#"<option value="eu-west-1">"#), "{options}");
-        let options = region_select_options("us-east-1", &HashMap::new(), "closest to GitHub", Some(&project));
+        let options = region_select_options("us-east-1", &HashMap::new(), Some("closest to GitHub"), Some(&project));
         assert!(options.contains(r#"<option value="us-east-1" disabled>US East (N. Virginia) · us-east-1 · not allowed by your AWS organization</option>"#) && options.contains(r#"<option value="eu-north-1" selected>Europe (Stockholm) · eu-north-1 · its runner image is copied in</option>"#), "{options}");
         // A refusal in plain words, by whose rule it is (the first as the project answered a deploy to N. Virginia).
         let refused = "us-east-1: UnauthorizedOperation: You are not authorized to perform this operation. User: arn:aws:sts::111111111111:assumed-role/AccountFullAccessRole/someone is not authorized to perform: ec2:DescribeVpcs with an explicit deny in a service control policy: arn:aws:organizations::222222222222:policy/o-example001/service_control_policy/p-example1";
@@ -12912,7 +12923,7 @@ mod tests {
         look.images.push(("eu-south-2".into(), Some(true)));
         look.not_enabled = vec!["eu-south-1".into()];
         d.aws_looks.insert("111111111111".into(), (now_ms(), look.clone()));
-        let options = region_select_options("us-east-1", &HashMap::new(), "closest to GitHub", Some(&look));
+        let options = region_select_options("us-east-1", &HashMap::new(), Some("closest to GitHub"), Some(&look));
         assert!(options.contains(r#"<option value="eu-south-2">Europe (Spain) · eu-south-2</option>"#) && options.contains(r#"<option value="eu-south-1" disabled>Europe (Milan) · eu-south-1 · not turned on in this AWS account</option>"#), "{options}");
         let at = |r: &str| options.find(&format!(r#"value="{r}""#)).unwrap();
         assert!(at("eu-north-1") < at("eu-south-1") && at("eu-south-1") < at("eu-south-2") && at("eu-south-2") < at("ap-south-1"), "{options}");
@@ -14576,7 +14587,7 @@ mod tests {
             "jobs": [{ "job_id": 1977, "run_id": 2366, "repo": "acme/app", "state": "done", "at_ms": now_ms() - 60_000, "provider": "gitlab", "cloud": "cloudflare", "machine_id": "m",
                 "installation_id": 0, "runner": null, "runner_id": null, "machine_type": "2cpu-8gb", "error": null, "seen_in_progress": true }] }));
         assert!(view.ready());
-        assert_eq!(closest(Some(&view)), "closest to GitHub and GitLab");
+        assert_eq!(closest(Some(&view)), Some("closest to GitHub and GitLab"));
         assert!(d.render("jobs", &[view.clone()], None).contains(r#"href="/?p=job&amp;id=1977""#));
         assert_eq!(job_link(&with_hosts(&view, &view.jobs()[0])), "https://gitlab.com/acme/app/-/jobs/1977");
         // Both connected: a switch between them.
@@ -15149,7 +15160,7 @@ mod tests {
         // A deploy has its own page; Overview says it in a line, with a link there.
         let html = d.render("plane", &[], None);
         preview("deploying", &html);
-        assert!(html.contains("Setting up your control plane") && html.contains("Cloudflare · Acme Inc. · about 20 seconds") && html.contains(r#"data-refresh="1""#) && html.contains("Next: GitHub or GitLab."));
+        assert!(html.contains("Setting up your control plane") && html.contains("Cloudflare · Acme Inc. · about 20 seconds") && html.contains(r#"data-refresh="1""#) && html.contains("Next: GitHub, GitLab or Gitea."));
         assert!(html.contains(r#"<li class="done">"#) && html.contains(r#"<li class="now">"#) && !html.contains("More providers"));
         let overview = d.render("overview", &[], None);
         preview("deploying-overview", &overview);
@@ -15733,7 +15744,13 @@ mod rest_tests {
         // GitLab's own, alone, is what runners are best near.
         let gitlab_only = PlaneView { plane: aws_plane("p1", NOWHERE), online: true, github: false, installed: false, aws: false, runners: false, gitlab: true, gitea: false, moved_to: None, standby: false, version: None,
             status: Some(serde_json::json!({ "gitlab": { "url": "https://gitlab.com" } })) };
-        assert_eq!(closest(Some(&gitlab_only)), "closest to GitLab");
+        assert_eq!(closest(Some(&gitlab_only)), Some("closest to GitLab"));
+        // (One of their own is wherever they have it, as a Gitea is.)
+        let own = PlaneView { status: Some(serde_json::json!({ "gitlab": { "url": "https://git.acme.dev" } })), ..gitlab_only };
+        assert_eq!((closest(Some(&own)), near(closest(Some(&own)), true), near(closest(None), true), near(closest(None), false)), (None, String::new(), " · closest to GitHub".to_string(), String::new()));
+        // Those coming soon, by name: all there are where they are few.
+        let said = |n: usize| { let html = more_rows("More", &[("bitbucket", "Its jobs"), ("forgejo", "Its jobs"), ("azuredevops", "Its jobs"), ("gitea", "Its jobs"), ("gitlab", "Its jobs")][..n]); html.split("<small>").nth(1).map(|s| s.split("</small>").next().unwrap().to_string()).unwrap_or(html) };
+        assert_eq!([0, 1, 2, 3, 5].map(said), ["", "Bitbucket, coming soon", "Bitbucket and Forgejo, coming soon", "Bitbucket, Forgejo and Azure DevOps, coming soon", "Bitbucket, Forgejo, Azure DevOps and 2 more, coming soon"]);
         // Refusals by the organization's resource policies, a permissions boundary and the session's policy.
         for (by, said) in [("resource control policy", "a resource policy of the AWS organization"), ("permissions boundary", "has a permissions boundary that does not allow"), ("session policy", "This AWS sign-in's session does not allow")] {
             let e = format!("AccessDenied: User: arn:aws:iam::111111111111:user/ci is not authorized to perform: iam:CreateRole with an explicit deny in a {by}");

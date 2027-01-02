@@ -37,7 +37,7 @@ npx @superci/cli dashboard
 This opens your dashboard, on your own computer. There you:
 
 1. Sign in to AWS, Cloudflare or Modal, and deploy your control plane to it.
-2. Connect GitHub or GitLab.
+2. Connect GitHub, GitLab or Gitea.
 3. Add the places your jobs may run, and put them in order.
 4. Change `runs-on` in a workflow, or add a [route job](#route-jobs). (In GitLab it's `tags: [superci]`.)
 
@@ -206,7 +206,7 @@ Its log gives the command that connects your computer. Everything is kept in one
 
 ## How it works
 
-1. GitHub or GitLab tells your control plane that a job is waiting.
+1. GitHub, GitLab or Gitea tells your control plane that a job is waiting.
 2. The control plane starts a machine at the first place in your order that has room.
 3. The machine joins as a self-hosted runner, runs that one job, and is deleted.
 
