@@ -120,7 +120,10 @@ fn a_gitea_job_gets_a_computer_and_a_runner_of_its_own_and_ends_as_gitea_says() 
     assert_eq!(served.webhook(served.github.finish(beside, "success", "ok", served.now_ms())), 202);
     let u = said();
     assert!(u["ran"] == 2 && u["billed_minutes"].as_u64().is_some_and(|m| m > 0), "{u}");
-    let [overview, usage] = pages();
+    // (What the dashboard read last is shown until it has read again.)
+    let mut now = pages();
+    for _ in 0..200 { if now[0].contains("GitHub") && now[1].contains("GitHub") { break } std::thread::sleep(std::time::Duration::from_millis(100)); now = pages() }
+    let [overview, usage] = now;
     assert!(overview.contains("billable min on GitHub") && usage.contains("GitHub billable min") && !format!("{overview}{usage}").contains("Gitea bills"), "{overview}\n{usage}");
     assert!(lines().contains("minutes as GitHub bills them"), "{}", lines());
     let _ = std::fs::remove_dir_all(&home);
