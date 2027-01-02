@@ -193,6 +193,8 @@ impl Ci {
 /// A request: with which key (see `Ci::ask`), how, where and what.
 #[derive(Clone)]
 struct Asks(String, &'static str, String, Value);
+/// (A browser has a cookie in place of a key.)
+const COOKIE: &str = "cookie ";
 impl Asks {
     fn new(key: &str, method: &'static str, path: &str, body: Value) -> Asks { Asks(key.into(), method, path.into(), body) }
     fn request(&self) -> Request { asks(&self.0, self.1, &self.2, self.3.clone()) }
@@ -201,7 +203,7 @@ impl Asks {
 fn asks(key: &str, method: &str, path: &str, body: Value) -> Request {
     let (key, person) = key.split_once('|').map_or((key, None), |(k, p)| (k, Some(p)));
     let mut r = Request::new(method, &format!("{PLANE}{path}")).with_header("content-type", "application/json");
-    if !key.is_empty() { r = r.with_header("authorization", &format!("Bearer {key}")) }
+    if let Some(cookie) = key.strip_prefix(COOKIE) { r = r.with_header("cookie", cookie) } else if !key.is_empty() { r = r.with_header("authorization", &format!("Bearer {key}")) }
     if let Some(p) = person { r = r.with_header(people::AS, p) }
     if method != "GET" { r = r.with_body(body.to_string()) }
     r
@@ -1029,6 +1031,12 @@ fn a_key_made_at_the_moment_its_person_goes_is_none() {
         let j = waits.post("", "/join", json!({ "name": "cy-laptop" })).1;
         assert_eq!(waits.post(&cy, "/join/approve", json!({ "code": j["code"] })).0, 200);
         whichever_is_first(|| waits.again(), &goes, &Asks::new("", "POST", "/join/poll", json!({ "code": j["code"], "secret": j["secret"] })), nothing_left);
+        // (Signed in at the control plane itself, and the computer not yet back with it.)
+        let waits = with_team(signs_in_at());
+        waits.web.say("/user", 200, json!({ "id": 3, "login": "cy", "name": "Cy" }));
+        let (to, cookie) = on_its_way(&waits, "github");
+        let code = comes_back(&waits, &to, &cookie, "code=c0de")["code"].clone();
+        whichever_is_first(|| waits.again(), &goes, &asks_key(&code, VERIFIER, "cy-laptop"), nothing_left);
     }
 }
 
@@ -1571,7 +1579,30 @@ fn signing_in_at_a_server_lets_in_nobody_else() {
         let Some(b) = b else { assert!(n > 3); break };
         assert_eq!(usize::from(a.0 == 200) + usize::from(b.0 == 200), 1, "step {n}: {a:?} {b:?}");
     }
+    // And one browser back twice with it goes on once.
+    let waits = ci.again();
+    let (to, cookie) = on_its_way(&waits, "github");
+    let back = Asks::new(&format!("{COOKIE}{cookie}"), "GET", &format!("/signin/done?code=c0de&state={}", query(&to)["state"]), Value::Null);
+    whichever_is_first(|| waits.again(), &back, &back, |_, step, one, other| {
+        let mut both = [said(one), said(other)];
+        both.sort();
+        assert_eq!(both, [(303, ""), (400, "This sign-in is over. Start it again on your computer.")], "{step}");
+    });
+    // Nobody has more keys by this way in than by any other.
+    let full = ci.again();
+    let more = || full.post(&as_person("gh:1"), "/keys", json!({ "kind": "read", "name": "one more" })).0;
+    while more() == 200 {}
+    let (to, cookie) = on_its_way(&full, "github");
+    let its = comes_back(&full, &to, &cookie, "code=c0de")["code"].clone();
+    assert_eq!(said(&asks_key(&its, VERIFIER, "laptop").of(&full)), (409, "That would be more than 50 keys. End one no longer used first."));
 
+    // Gitea answers with a page, where somebody is kept from signing in there; and with words, where it takes the token no more.
+    for (status, says, told) in [(200, "<!DOCTYPE html>", "Gitea does not take what it came back with. Start again."), (401, "Failed to authenticate user", "Gitea did not say who you are: it did not say why.")] {
+        let ci = ci.again();
+        ci.web.say("/login/oauth/userinfo", status, says);
+        let (to, cookie) = on_its_way(&ci, "gitea");
+        assert_eq!(comes_back(&ci, &to, &cookie, "code=c0de")["error"], told);
+    }
     // What the other side says is told on the computer, in the words it has.
     let told = |with: &str| { let (to, cookie) = on_its_way(&ci, "github"); comes_back(&ci, &to, &cookie, with)["error"].clone() };
     assert_eq!(told("error=access_denied&error_description=The+user+has+denied+your+application+access."), "GitHub said: The user has denied your application access.");

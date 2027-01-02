@@ -58,10 +58,10 @@ pub fn find(with: &str, api: &str, host: &str, login: &str, token: Option<&str>)
         return Ok(Found { id: github_id(host, id), name: named(&v, &login), login, picture: text(&v, "avatar_url") })
     }
     if with == "gitea" {
-        let v = read(format!("{api}/users/{login}"))?.ok_or_else(nobody)?;
+        let (v, id) = read(format!("{api}/users/{login}"))?.and_then(|v| v["id"].as_u64().map(|id| (v, id))).ok_or_else(nobody)?;
         let login = text(&v, "login");
-        let name = Some(text(&v, "full_name")).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| login.clone());
-        return Ok(Found { id: gitea_id(host, v["id"].as_u64().ok_or_else(nobody)?), name, login, picture: text(&v, "avatar_url") })
+        let name = Some(text(&v, "full_name")).filter(|n| !n.trim().is_empty()).unwrap_or(login.clone());
+        return Ok(Found { id: gitea_id(host, id), name, login, picture: text(&v, "avatar_url") })
     }
     let v = read(format!("{api}/users?username={login}"))?.unwrap_or_default();
     let v = v.as_array().and_then(|a| a.iter().find(|u| u["username"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(login)))).cloned().ok_or_else(nobody)?;
@@ -97,7 +97,14 @@ mod tests {
         let at = |with: &str, login: &str, status: u16, body: &'static str| find(with, &superci_testkit::front("http://127.0.0.1:1", move |_, _, _, _| (status, body.as_bytes().to_vec())), "gitlab.acme.dev", login, Some("t"));
         let ann = at("gitlab", "@Ann.Smith", 200, r#"[{ "id": 2, "username": "ann.smithson" }, { "id": 3, "username": "ann.smith", "name": " ", "avatar_url": null }]"#);
         assert_eq!(ann, Ok(Found { id: "gl:gitlab.acme.dev:3".into(), name: "ann.smith".into(), login: "ann.smith".into(), picture: String::new() }));
+        // (A Gitea has no name for somebody who gave none; and one that shows its people to nobody says so.)
+        for (body, name) in [(r#"{ "id": 4, "login": "ann", "full_name": "Ann Smith", "avatar_url": "https://git.acme.dev/avatars/1" }"#, "Ann Smith"), (r#"{ "id": 4, "login": "ann", "full_name": " ", "avatar_url": "https://git.acme.dev/avatars/1" }"#, "ann")] {
+            assert_eq!(at("gitea", "ann", 200, body), Ok(Found { id: "gt:gitlab.acme.dev:4".into(), name: name.into(), login: "ann".into(), picture: "https://git.acme.dev/avatars/1".into() }));
+        }
+        for status in [401, 403] { assert!(at("gitea", "ann", status, "{}").is_err_and(|e| e.starts_with("This Gitea shows its people to nobody who is not signed in there.")), "{status}") }
+        assert!(anyone("gitea", "ann").is_err_and(|e| e.starts_with("Say on which Gitea")));
         for (with, status, body, says) in [
+            ("gitea", 404, "{}", "Gitea has nobody called ann."), ("gitea", 200, r#"{ "login": "ann" }"#, "Gitea has nobody called ann."), ("gitea", 502, "", "Gitea answered 502."),
             ("gitlab", 200, "[]", "GitLab has nobody called ann."), ("gitlab", 200, r#"[{ "username": "ann" }]"#, "GitLab has nobody called ann."), ("gitlab", 404, "{}", "GitLab has nobody called ann."),
             ("github", 404, "{}", "GitHub has nobody called ann."), ("github", 200, r#"{ "id": 9, "login": "ann", "type": "Organization" }"#, "GitHub has nobody called ann."), ("github", 200, r#"{ "login": "ann", "type": "User" }"#, "GitHub has nobody called ann."),
             ("github", 403, "{}", "GitHub answers no more questions for now: try again in a while."), ("gitlab", 429, "{}", "GitLab answers no more questions for now: try again in a while."), ("gitlab", 502, "", "GitLab answered 502."), ("github", 502, "", "GitHub answered 502.")] {

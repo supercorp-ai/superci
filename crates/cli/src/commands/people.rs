@@ -61,8 +61,7 @@ fn signed_in_there(args: &Args, root: &std::path::Path, at: &str, steps: &mut dy
         _ => return usage(format!("Say what you sign in with: `superci join {at} --with={words}`.")),
     };
     // (A key comes from there.)
-    let at = server_view::address(at)?;
-    let into = its_workspace(root, &at, args)?;
+    let (at, into) = server_view::address(at).map_err(Fail::from).and_then(|at| its_workspace(root, &at, args).map(|into| (at, into)))?;
     if let Some(done) = dry(args, &format!("sign in to the control plane at {at} with {}, in {}", way.called(), into.as_deref().map_or("a new workspace".to_string(), |id| format!("the workspace {id}"))), "/plane/signin", &[field("at", at.as_str()), field("with", way.with.word())]) { return Ok(Some(done)) }
     let of = |id: Option<&str>| Dashboard::signed_in(id.map(|id| store::Store::under(root, id)));
     // (Before the browser is opened for nothing.)
@@ -73,7 +72,7 @@ fn signed_in_there(args: &Args, root: &std::path::Path, at: &str, steps: &mut dy
         steps(&format!("{JOB_LINE}{how}"));
         open_link(link);
     })?;
-    let called = crate::cloudflare::status(&at, &person.key).and_then(|s| s["name"].as_str().map(str::to_string)).unwrap_or_else(|| "SuperCI".into());
+    let called = crate::cloudflare::status(&at, &person.key).and_then(|s| s["name"].as_str().map(str::to_string)).unwrap_or("SuperCI".into());
     let id = into.unwrap_or_else(|| new_workspace(root, &called, &at));
     let (who, role, until) = (person.name.clone(), person.role, person.until_ms);
     let mut d = of(Some(&id));
@@ -164,6 +163,9 @@ pub(super) fn elsewhere(d: &Dashboard, args: &Args) -> Option<Result<()>> {
 
 // ---- What they sign in with
 
+/// A dashboard ready for a change to the control plane in use.
+fn ready_with_one() -> Result<Dashboard> { ready().and_then(|d| in_use(&d).map(|_| d)) }
+
 /// `superci sign_ins`: what people sign in to a control plane on a server of one's own with.
 pub(super) fn sign_ins(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
     let w = |i: usize| args.word(i);
@@ -178,8 +180,7 @@ pub(super) fn sign_ins(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done>
         }
         ("create", "github") => {
             if w(3).is_empty() { return usage("Say whose: `superci sign_ins create github OWNER` (an organization, or your own name).") }
-            let mut d = ready()?;
-            in_use(&d)?;
+            let mut d = ready_with_one()?;
             if let Some(done) = dry(args, &format!("have GitHub make an App for {} that people sign in with", w(3)), "/signins/github", &[field("login", w(3)), field("host", args.get("host").unwrap_or_default())]) { return Ok(done) }
             signs_in::makes_app(&mut d, w(3), args.get("host").unwrap_or_default(), |link| {
                 let how = format!("Create the App on GitHub, in your browser. {link}");
@@ -196,16 +197,14 @@ pub(super) fn sign_ins(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done>
                 return usage(format!("Say the application you added on {called}: `superci sign_ins create {with} --url=https://{with}.example.com --client-id=ID`, with its secret in {name}. Its redirect URI is the control plane's address and {}.", superci_core::signin::DONE))
             };
             let Some(secret) = std::env::var(name).ok().filter(|t| !t.trim().is_empty()) else { return usage(format!("Give the application's secret by name: {name}. It goes to your control plane, and is not kept on this machine.")) };
-            let mut d = ready()?;
-            in_use(&d)?;
+            let mut d = ready_with_one()?;
             apply!(d, args, format!("have people sign in with {called} at {url}"), "/signins/put", &[field("with", with), field("at", url), field("client_id", id), field("client_secret", secret)]);
             Ok(Done { said: [format!("People sign in with {called} now, once they are added: `superci people create {with} LOGIN --role=admin`.")].into_iter().chain(join(&d)).collect(), data: json!({ "ok": true, "with": with }) })
         }
         ("delete", with @ ("github" | "gitlab" | "gitea")) => {
             let would = format!("have nobody sign in with {} any more (who did stays in)", crate::people::with_name(with));
             confirmed(args, &would)?;
-            let mut d = ready()?;
-            in_use(&d)?;
+            let mut d = ready_with_one()?;
             apply!(d, args, would, "/signins/remove", &[field("with", with)]);
             Ok(Done { said: vec![format!("Nobody signs in with {} any more.", crate::people::with_name(with))], data: json!({ "ok": true, "with": with }) })
         }

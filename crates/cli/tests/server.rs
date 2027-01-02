@@ -36,12 +36,17 @@ impl Server {
         std::thread::spawn(move || lines.for_each(drop));
         self.runs = Some(child);
     }
-    /// One with something in front of it that lets no setting through while `refuses` says so.
-    fn behind(served: &Served, refuses: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> Server {
-        let (mut s, refuses) = (Server::new(served), refuses.clone());
-        s.at = front_refusing(&s.at, move |method, path| (method == "POST" && path == "/config" && refuses.load(std::sync::atomic::Ordering::SeqCst)).then(|| (503, b"{}".to_vec())));
+    /// One with something in front of it that answers by itself what `refuses` says it does.
+    fn fronted(served: &Served, refuses: impl Fn(&str, &str) -> Option<(u16, Vec<u8>)> + Send + Sync + 'static) -> Server {
+        let mut s = Server::new(served);
+        s.at = front_refusing(&s.at, refuses);
         s.starts();
         s
+    }
+    /// One that lets no setting through while `refuses` says so.
+    fn behind(served: &Served, refuses: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> Server {
+        let refuses = refuses.clone();
+        Server::fronted(served, move |method, path| (method == "POST" && path == "/config" && refuses.load(std::sync::atomic::Ordering::SeqCst)).then(|| (503, b"{}".to_vec())))
     }
     fn stops(&mut self) { if let Some(mut c) = self.runs.take() { let _ = c.kill(); let _ = c.wait(); } }
     fn says(&self, said: &str) -> String { let o = self.program(&[said]).output().unwrap(); assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr)); String::from_utf8(o.stdout).unwrap() }
@@ -416,11 +421,20 @@ fn an_older_server_is_updated_from_here() {
     let it = page();
     assert!(it.contains(r#"action="/plane/update""#) && words(&it).contains(&format!("{now} did not work")) && words(&it).contains("Try again") && words(&it).contains("docker compose pull"), "{}", words(&it));
     assert!(get(&link, "/?p=planes&fragment=1").2.contains(r#"action="/plane/update""#));
-    // One that does not start: said where it was asked for.
+    // One that does not start. Waited for no longer than ten minutes (here: as many looks at it), its server goes on with
+    // that by itself, and says what became of it.
+    let comes = |what: &str| { for _ in 0..600 { let it = page(); if words(&it).contains(what) { return it } std::thread::sleep(std::time::Duration::from_millis(100)) } panic!("{what}: {}", words(&page())) };
     out.has(now, &superci_testkit::Releases::that_does(now, "echo 'It cannot read what is kept.' >&2; exit 3"));
+    {
+        let _held = out.held();
+        let o = command(&home).args(["planes", "update", "--confirm"]).env("SUPERCI_PAUSE_MS", "1").output().unwrap();
+        let said = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(!o.status.success() && said.contains(&format!("The control plane at {} did not come back as {now} in ten minutes. Its log says why: docker compose logs control-plane", server.at)), "{said}");
+    }
+    assert!(words(&comes("It cannot read what is kept")).contains(&format!("{now} did not work")));
+    // Said too where it was asked for here.
     let id = server.id();
     assert_eq!(post(&link, "/plane/update", &[("plane", &id), ("next", "?p=update")]).0, 303);
-    let comes = |what: &str| { for _ in 0..600 { let it = page(); if words(&it).contains(what) { return it } std::thread::sleep(std::time::Duration::from_millis(100)) } panic!("{what}: {}", words(&page())) };
     let it = words(&comes("The update stopped"));
     assert!(it.contains("It cannot read what is kept") && it.contains("It runs 0.35.9") && version(&server) == "0.35.9", "{it}");
     // And one that does.
@@ -441,6 +455,8 @@ fn an_older_server_is_updated_from_here() {
     let of_it = format!(r#"<input type="hidden" name="plane" value="{}"><input type="hidden" name="next"><button class="button secondary sm">Update to"#, beside.id());
     while !get(&link, "/?p=planes&inspect=deployments&fragment=1").2.contains(&of_it) { assert!(std::time::Instant::now() < until, "no button to update the one beside it"); std::thread::sleep(std::time::Duration::from_millis(200)) }
     assert_eq!((version(&beside).as_str(), post(&link, "/plane/update", &[("plane", &beside.id())]).0), ("0.35.9", 303));
+    // (Meanwhile the page of the one in use is about that one.)
+    assert!(words(&page()).contains("Up to date"), "{}", words(&page()));
     let until = std::time::Instant::now() + std::time::Duration::from_secs(40);
     // (Away for a moment as it starts again: asked only whether it is there.)
     let is = || std::process::Command::new("curl").args(["-q", "-s", "-m", "5", &format!("{}/health", beside.at)]).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&format!(r#""version":"{now}""#)));
@@ -515,224 +531,6 @@ fn joining_a_server_goes_into_a_workspace_of_its_own_and_opens_its_dashboard() {
     assert!(refused(&computer(&served), &["join", &one.at, "--code=another"]).contains("is over, or was used already"));
 }
 fn words_of(link: &str, path: &str) -> String { words(&get(link, path).2) }
-
-// ---- Signing in at a server
-
-/// A command that opens a browser, and the person at it: `plays` is told the link, and returns once the browser is where it
-/// ends. What the command said in the end, and what the last page did.
-fn with_a_browser(home: &Path, args: &[&str], envs: &[(&str, &str)], plays: impl FnOnce(&str) -> String) -> (bool, String, String) {
-    use std::os::unix::fs::PermissionsExt;
-    let (browser, opened) = (home.join("browser.sh"), home.join("opened"));
-    let _ = std::fs::remove_file(&opened);
-    std::fs::write(&browser, format!("#!/bin/sh\nprintf %s \"$1\" > '{0}.new' && mv '{0}.new' '{0}'\n", opened.display())).unwrap();
-    std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let child = command(home).args(args).envs(envs.iter().copied()).env("SUPERCI_BROWSER", &browser).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    let ends = std::thread::spawn(move || child.wait_with_output().unwrap());
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    let link = loop {
-        if let Ok(l) = std::fs::read_to_string(&opened) { break Some(l) }
-        if ends.is_finished() || std::time::Instant::now() > until { break None }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    };
-    let page = link.map(|l| plays(&l)).unwrap_or_default();
-    let o = ends.join().unwrap();
-    (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)), page)
-}
-fn port_of(url: &str) -> u16 { url::Url::parse(url).unwrap().port().unwrap() }
-/// What a browser with nothing of that place's gets there.
-fn opens(url: &str) -> common::Answered { common::Visitor::to(port_of(url), &format!("http://127.0.0.1:{}", port_of(url))).get(&url[url.find("://").unwrap() + 3..].split_once('/').map(|(_, p)| format!("/{p}")).unwrap()) }
-/// Whoever is `login` at what the link goes to says yes there: the address their browser comes back to this computer at.
-fn says_yes(served: &Served, server: &Server, link: &str, login: &str) -> String {
-    let browser = common::Visitor::to(server.listens, &server.at);
-    let to = browser.get(link).to().to_string();
-    let back = if to.starts_with("https://github.com/") { served.github.signs_in(&to, login) } else if to.starts_with("https://gitlab.com/") { served.gitlab.signs_in(&to, login) } else { served.gitea.signs_in(&to, login) };
-    browser.get(&back).to().to_string()
-}
-/// `superci join URL`, by whoever is `login` there.
-fn joins(served: &Served, server: &Server, home: &Path, login: &str, more: &[&str]) -> (bool, String, String) {
-    with_a_browser(home, &[&["join", server.at.as_str()], more].concat(), &[], |link| opens(&says_yes(served, server, link, login)).words())
-}
-/// A server whose people sign in with GitHub, and the computer let in with its code: Ann is its Admin, Ben a Viewer.
-fn with_people(served: &Served) -> (Server, PathBuf) {
-    for (id, login, name, role) in [(11, "ann", "Ann Smith", "admin"), (12, "ben", "Ben Okafor", "member"), (13, "cyd", "Cyd Reyes", "member")] { served.github.somebody(id, login, name, Some(role)) }
-    let (server, home) = (Server::started(served), computer(served));
-    did(&home, &["join", &server.at, &format!("--code={}", server.code()), "--no-browser"]);
-    let (ok, said, page) = with_a_browser(&home, &["sign_ins", "create", "github", "acme"], &[], |link| opens(&served.github.makes(&opens(link).body)).words());
-    assert!(ok && said.contains("People sign in with GitHub now") && said.contains(&format!("superci join {}", server.at)) && page.contains("The App is made"), "{said} {page}");
-    did(&home, &["people", "create", "github", "ann", "--role=admin"]);
-    did(&home, &["people", "create", "github", "ben", "--role=viewer"]);
-    (server, home)
-}
-fn only_workspace(home: &Path) -> String { let all: Vec<_> = std::fs::read_dir(home.join("workspaces")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect(); assert_eq!(all.len(), 1, "{all:?}"); all[0].clone() }
-
-/// From a terminal: what people sign in with is set up once, and from then on each comes in from their own computer with
-/// their browser, and works with what their role lets them do.
-#[test]
-fn people_sign_in_to_a_server_from_their_own_computers() {
-    let served = serve(|_| {});
-    let (server, home) = with_people(&served);
-    let (_, v) = common::json(&home, &["sign_ins", "list"]);
-    assert!(v["sign_ins"][0]["with"] == "github" && v["sign_ins"][0]["at"] == "github.com" && v["sign_ins"][0]["app"].as_str().is_some_and(|a| a.contains("sign-in")), "{v}");
-    // (Its secret is in the control plane alone.)
-    assert!(server.names(&home, &only_workspace(&home)).contains(&"SIGN_IN_GITHUB".to_string()) && !kept(&home, &only_workspace(&home)).to_string().contains("secret-of-"));
-
-    // Ben, who looks: and Cyd, whom nobody added.
-    let (bens, cyds) = (computer(&served), computer(&served));
-    assert!(did(&bens, &["join", &server.at, "--dry-run"]).contains("with GitHub, in a new workspace. Nothing was changed"));
-    let (ok, said, page) = joins(&served, &server, &cyds, "cyd", &[]);
-    assert!(!ok && said.contains("Cyd Reyes (cyd on GitHub) is not one of this CI's people. An Admin adds them first") && page.contains("You are not signed in"), "{said} {page}");
-    assert!(!cyds.join("workspaces").exists(), "a refusal left a workspace");
-    let (ok, said, page) = joins(&served, &server, &bens, "ben", &[]);
-    assert!(ok && said.contains("as Ben Okafor (Viewer), until ") && said.contains("`superci dashboard` opens its dashboard") && page.contains("Signed in as Ben Okafor"), "{said} {page}");
-    let ws = only_workspace(&bens);
-    let its = kept(&bens, &ws);
-    assert_eq!((&its["person"]["id"], &its["person"]["role"], &its["plane"]["Server"]["url"]), (&json!("gh:12"), &json!("viewer"), &json!(server.at)));
-    assert!(did(&bens, &["status"]).contains("Your server · 127.0.0.1:"));
-    did(&bens, &["jobs", "list"]);
-    for args in [&["secrets", "create", "NPM_TOKEN", "--value-env=SUPERCI_HOME"][..], &["sign_ins", "delete", "github", "--confirm"], &["people", "create", "github", "cyd", "--role=viewer"]] { let said = refused(&bens, args); assert!(said.contains("Only an Admin"), "{args:?}: {said}") }
-
-    // Made an Admin, what an Admin does is done from there at once; but what is for a computer let in with a code.
-    did(&home, &["people", "update", "gh:12", "--role=admin"]);
-    did(&bens, &["people", "create", "github", "cyd", "--role=operator"]);
-    for args in [&["server"][..], &["server", "--url=https://ci.acme.dev"]] { let said = refused(&bens, args); assert!(said.contains("is served from a computer let in with a code, not as Ben Okafor"), "{said}") }
-
-    // In again: its key until now is over, and there is one of this computer's still.
-    let was = its["person"]["key"].as_str().unwrap().to_string();
-    let (ok, said, _) = joins(&served, &server, &bens, "ben", &["--json"]);
-    assert!(ok && said.contains(r#""role": "admin""#) || said.contains(r#""role":"admin""#), "{said}");
-    let takes = |key: &str| superci::cloudflare::plane_send("GET", &server.at, key, "/status", &Value::Null).0;
-    assert!(takes(&was) != 200 && takes(kept(&bens, &ws)["person"]["key"].as_str().unwrap()) == 200);
-
-    // Another server has a workspace of its own: in this one, somebody is signed in already.
-    let other = Server::started(&served);
-    let words = refused(&bens, &["join", &other.at, "--code=x", &format!("--workspace={ws}"), "--no-browser"]);
-    assert!(words.contains("is over, or was used already") || words.contains("workspace of its own"), "{words}");
-
-    // Signed out, it is taken there no more. Taken out of the CI's people, Cyd's computer has nothing either.
-    let key = kept(&bens, &ws)["person"]["key"].as_str().unwrap().to_string();
-    assert!(did(&bens, &["logout"]).contains("no longer takes this computer's key"));
-    assert!(takes(&key) != 200 && kept(&bens, &ws)["person"].is_null());
-    assert!(joins(&served, &server, &cyds, "cyd", &[]).0);
-    did(&home, &["people", "delete", "gh:13", "--confirm"]);
-    assert!(!said_of(&cyds, &["status"]).0);
-
-    // With nothing to sign in with any more, a computer comes in with a code again.
-    did(&home, &["sign_ins", "delete", "github", "--confirm"]);
-    assert!(did(&home, &["sign_ins", "list"]).contains("Nobody signs in to this control plane"));
-    assert!(did(&home, &["status"]).contains("Your server"));
-    let words = refused(&computer(&served), &["join", &server.at]);
-    assert!(!words.contains("browser to sign in"), "{words}");
-}
-fn said_of(home: &Path, args: &[&str]) -> (bool, String) { said(home, args) }
-
-/// GitLab and Gitea, with an application made there by hand: known there before it is kept. With several to sign in with, a
-/// person says which.
-#[test]
-fn people_sign_in_to_a_server_with_gitlab_or_gitea() {
-    let served = serve(|_| {});
-    let (server, home) = with_people(&served);
-    served.gitlab.somebody(21, "gil", "Gil Costa", None);
-    served.gitea.somebody(31, "ivy", "Ivy Cole", None);
-    let create = |args: &[&str], secret: &str| { let o = command(&home).args([&["sign_ins", "create"], args].concat()).env("SUPERCI_CLIENT_SECRET", secret).output().unwrap(); (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))) };
-    let (gitlab, gitea) = (format!("--client-id={}", APPLICATION.0), format!("--client-id={}", AT_GITEA.0));
-    for (args, secret, why) in [
-        (vec!["gitlab"], "s", "Say the application you added on GitLab"), (vec!["gitea", &gitea], "s", "Say the application you added on Gitea"), (vec!["gitlab", &gitlab], " ", "SUPERCI_CLIENT_SECRET"),
-        (vec!["gitlab", &gitlab], "another", "does not know this application with this secret"), (vec!["gitea", "--url=https://gitea.com", &gitea], "another", "does not know this application with this secret"),
-        (vec!["gitlab", "--url=not a host", &gitlab], "s", "Say where your GitLab is"), (vec!["gitea", "--url=nowhere", &gitea], "s", "Say where your Gitea is"),
-        (vec!["github"], "s", "Say whose"), (vec!["github", "not one"], "s", "as GitHub's addresses have it"), (vec!["bitbucket"], "s", "Say which"),
-    ] { let (ok, said) = create(&args, secret); assert!(!ok && said.contains(why), "{args:?}: {said}") }
-    assert!(!server.names(&home, &only_workspace(&home)).iter().any(|n| n == "SIGN_IN_GITLAB" || n == "SIGN_IN_GITEA"));
-    let (ok, said) = create(&["gitlab", &gitlab, "--dry-run"], APPLICATION.1);
-    assert!(ok && said.contains("Nothing was changed") && !said.contains(APPLICATION.1), "{said}");
-    assert!(create(&["gitlab", &gitlab], APPLICATION.1).0 && create(&["gitea", "--url=https://gitea.com/", &gitea], AT_GITEA.1).0);
-    did(&home, &["people", "create", "gitlab", "gil", "--role=operator"]);
-    did(&home, &["people", "create", "gitea", "ivy", "--role=admin"]);
-
-    let one = computer(&served);
-    assert!(refused(&one, &["join", &server.at]).contains("--with=github|gitlab|gitea"));
-    assert!(refused(&one, &["join", &server.at, "--with=bitbucket"]).contains("--with=github|gitlab|gitea"));
-    assert!(refused(&one, &["join", &server.at, "--with=github", "--no-browser"]).contains("say one of them"));
-    for (with, login, name, id) in [("gitlab", "gil", "Gil Costa (Operator)", "gl:gitlab.com:21"), ("gitea", "ivy", "Ivy Cole (Admin)", "gt:gitea.com:31")] {
-        let theirs = computer(&served);
-        let (ok, said, page) = joins(&served, &server, &theirs, login, &[&format!("--with={with}")]);
-        assert!(ok && said.contains(name), "{said} {page}");
-        assert_eq!(kept(&theirs, &only_workspace(&theirs))["person"]["id"], id);
-    }
-    // (Where nobody signs in, there is nothing to sign in with.)
-    assert!(refused(&one, &["join", &Server::started(&served).at, "--with=github"]).contains("Nobody signs in to"));
-}
-
-/// The same from the dashboard: set up on a page of its own, and on another computer a button that goes there and comes
-/// back; what a person's role does not let them do is not there to press, and is refused.
-#[test]
-fn people_sign_in_to_a_server_on_their_dashboard() {
-    let served = serve(|_| {});
-    for (id, login, name, role) in [(11, "ann", "Ann Smith", "admin"), (12, "ben", "Ben Okafor", "member")] { served.github.somebody(id, login, name, Some(role)) }
-    served.gitea.somebody(31, "ivy", "Ivy Cole", None);
-    let (server, home) = (Server::started(&served), computer(&served));
-    let (_first, link) = dashboard(&home);
-    // (Nobody signs in yet: an address alone says how the first computer comes in.)
-    let (status, _, body) = post(&link, "/plane/server", &[("at", &server.at), ("code", "")]);
-    assert!(status == 400 && words(&body).contains("Nobody signs in there yet"), "{}", words(&body));
-    assert_eq!(post(&link, "/plane/server", &[("at", &server.at), ("code", &server.code())]).0, 303);
-    let access = || get(&link, "/?p=settings&tab=access&fragment=1").2;
-    assert!(words(&access()).contains("Signing in from other computers") && access().contains(r#"href="/?p=signin""#), "{}", words(&access()));
-    let page = || words_of(&link, "/?p=signin&fragment=1");
-    assert!(page().contains("An App of its own, which only reads who signs in") && page().contains(&format!("{}/signin/done", server.at)), "{}", page());
-    let (status, _, form) = post(&link, "/signins/github", &[("login", "acme"), ("host", "")]);
-    assert_eq!(status, 200, "{}", words(&form));
-    let back = served.github.makes(&form);
-    let (status, _, body) = get(&link, &back[back.find("/github/callback").unwrap()..]);
-    assert!(status == 200 && words(&body).contains("The App is made") && body.contains("?p=signin"), "{}", words(&body));
-    assert!(page().contains("through the App") && page().contains("Nobody can sign in yet: add yourself as an Admin"), "{}", page());
-    for (with, at, id, secret, why) in [("github", "github.com", "i", "s", "gitlab or gitea"), ("gitea", "https://gitea.com", "", "s", "are both on its page"), ("gitea", "https://gitea.com", AT_GITEA.0, "another", "does not know this application")] {
-        let (status, _, body) = post(&link, "/signins/put", &[("with", with), ("at", at), ("client_id", id), ("client_secret", secret)]);
-        assert!(status == 400 && words(&body).contains(why), "{with}: {}", words(&body));
-    }
-    assert_eq!(post(&link, "/signins/put", &[("with", "gitea"), ("at", "https://gitea.com"), ("client_id", AT_GITEA.0), ("client_secret", AT_GITEA.1)]).0, 303);
-    for (with, login, role) in [("github", "ann", "admin"), ("github", "ben", "viewer"), ("gitea", "ivy", "operator")] { let (status, _, body) = post(&link, "/people/add", &[("with", with), ("login", login), ("role", role)]); assert_eq!(status, 303, "{}", words(&body)) }
-    assert!(!page().contains("Nobody can sign in yet"));
-
-    // Ben's computer: two ways in, one of them pressed.
-    let bens = computer(&served);
-    let (_theirs, its) = dashboard(&bens);
-    let (status, _, body) = post(&its, "/plane/server", &[("at", &server.at), ("code", "")]);
-    assert!(status == 200 && words(&body).contains("GitHub") && words(&body).contains("Gitea (gitea.com)"), "{status} {}", words(&body));
-    let signs_in = |login: &str| {
-        let (status, to, body) = post(&its, "/plane/signin", &[("at", &server.at), ("with", "github")]);
-        assert_eq!(status, 303, "{}", words(&body));
-        let back = says_yes(&served, &server, &to, login);
-        // (A browser comes back to 127.0.0.1, where it holds nothing of the dashboard's.)
-        assert_eq!(port_of(&back), port_of(its.split("/?k=").next().unwrap()));
-        (back.clone(), opens(&back))
-    };
-    let (back, came) = signs_in("ben");
-    assert!([200, 303].contains(&came.status), "{} {}", came.status, came.words());
-    assert!(opens(&back).status != 303, "an address is good twice");
-    let it = words_of(&its, "/?p=settings&tab=access&fragment=1");
-    assert!(it.contains("Ben Okafor") && !it.contains("Signing in from other computers"), "{it}");
-    assert!(words_of(&its, "/?p=planes&fragment=1").contains("Your server · 127.0.0.1:"));
-    for path in ["/secrets/add", "/signins/remove", "/people/add", "/plane/update"] { let (status, _, body) = post(&its, path, &[("name", "X"), ("value", "y"), ("with", "github"), ("login", "ben")]); assert!(status == 403 && words(&body).contains("Only an Admin"), "{path}: {status} {}", words(&body)) }
-    // Made an Admin, the next press does it.
-    did(&home, &["people", "update", "gh:12", "--role=admin"]);
-    let (status, _, body) = post(&its, "/secrets/add", &[("name", "NPM_TOKEN"), ("value", "theirs")]);
-    assert_eq!(status, 303, "{}", words(&body));
-    assert!(server.names(&home, "default").iter().any(|n| n.starts_with("SECRET_NPM_TOKEN")));
-    // A CI is not moved by a person's key, nor is another server signed in to beside it.
-    let other = Server::started(&served);
-    let (status, _, body) = post(&its, "/plane/signin", &[("at", &other.at), ("with", "github")]);
-    assert!(status == 400 && words(&body).contains("goes in a workspace of its own"), "{}", words(&body));
-
-    // Let in with a code after all, it looks after it from then on, and nobody is signed in there.
-    let key = kept(&bens, "default")["person"]["key"].as_str().unwrap().to_string();
-    assert_eq!(post(&its, "/plane/server", &[("at", &server.at), ("code", &server.code())]).0, 303);
-    assert!(kept(&bens, "default")["person"].is_null() && superci::cloudflare::plane_send("GET", &server.at, &key, "/status", &Value::Null).0 != 200);
-    assert!(words_of(&its, "/?p=settings&tab=access&fragment=1").contains("Signing in from other computers"));
-    // And then there is nothing to sign in for.
-    assert!(words(&post(&its, "/plane/signin", &[("at", &server.at), ("with", "github")]).2).contains("looks after the control plane at"));
-    for with in ["github", "gitea"] { assert_eq!(post(&link, "/signins/remove", &[("with", with)]).0, 303) }
-    assert!(page().contains("What its people sign in with. It says who they are"), "{}", page());
-}
 
 /// Beside a control plane in AWS, to move to: both are asked with one key, which each takes as its own, and it is renewed
 /// at both or at neither.
@@ -954,3 +752,6 @@ fn a_ci_moves_from_a_server_to_where_it_is_hosted_and_back() {
     assert_eq!(moves(false, "", Some(&|_| {})), "moved");
     assert_eq!((health(&server.at)["moved_to"].is_null(), health(&server.at)["github"].clone(), health(&theirs.url)["moved_to"].clone()), (true, json!(true), json!(server.at)));
 }
+
+#[path = "server/signs_in.rs"]
+mod signs_in;

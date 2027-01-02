@@ -4,7 +4,7 @@
 use super::*;
 use crate::store::SignedIn;
 use std::sync::atomic::{AtomicBool, Ordering};
-use superci_core::signin::{self, Application, Not, With};
+use superci_core::signin::{self, Application, With};
 
 /// What a control plane lets people sign in with, and where that is.
 #[derive(Clone, PartialEq, Debug)]
@@ -18,9 +18,10 @@ impl Way {
 }
 
 /// What there is to sign in with at that address. None: nothing was set up, or it is from before there was any.
-pub(crate) fn ways(at: &str) -> Result<Vec<Way>> {
-    let (_, v) = joined::asks(at, "/signin", None)?;
-    Ok(v["ways"].as_array().into_iter().flatten().filter_map(|w| Some(Way { with: With::of(w["with"].as_str()?)?, at: w["at"].as_str().unwrap_or_default().to_string() })).collect())
+pub(crate) fn ways(at: &str) -> Result<Vec<Way>> { joined::asks(at, "/signin", None).map(|(_, v)| ways_in(&v)) }
+/// (One this version knows nothing of is no way in from here.)
+fn ways_in(v: &serde_json::Value) -> Vec<Way> {
+    v["ways"].as_array().into_iter().flatten().filter_map(|w| With::of(w["with"].as_str().unwrap_or_default()).map(|with| Way { with, at: w["at"].as_str().unwrap_or_default().to_string() })).collect()
 }
 
 /// Somebody on their way to sign in, from this computer.
@@ -39,28 +40,29 @@ impl Going {
     /// They are back, with this: their key, or why there is none.
     pub fn ends(&self, error: &str, code: &str) -> Result<SignedIn> {
         if !error.is_empty() { return Err(error.chars().take(300).collect()) }
-        let here = Some(computer_name()).filter(|n| !n.is_empty()).unwrap_or_else(|| "A computer".into());
+        let here = Some(computer_name()).filter(|n| !n.is_empty()).unwrap_or("A computer".into());
         let (status, v) = joined::asks(&self.at, "/signin/key", Some(&serde_json::json!({ "code": code, "verifier": self.verifier, "name": here })))?;
         let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
         let (Some(key), Some(role), 200) = (v["key"].as_str(), v["person"]["role"].as_str().and_then(superci_core::people::Role::of), status) else {
-            return Err(v["error"].as_str().map_or_else(|| format!("The control plane at {} answered {status}.", self.at), |e| format!("{}.", e.trim_end_matches('.'))))
+            return Err(format!("{}.", v["error"].as_str().unwrap_or(&format!("The control plane at {} answered {status}", self.at)).trim_end_matches('.')))
         };
         Ok(SignedIn { at: self.at.clone(), with: self.with.word().into(), id: text(&v["person"]["id"]), name: text(&v["person"]["name"]), picture: text(&v["person"]["picture"]), role, key: key.into(), until_ms: v["until_ms"].as_u64().unwrap_or(0) })
     }
 }
 
-/// How long a command waits for a browser to come back.
-pub(crate) const COMES_BACK: Duration = Duration::from_secs(600);
+/// How long a command waits for a browser to come back, and where: at a port of this computer's that is free.
+const COMES_BACK: Duration = Duration::from_secs(600);
+const HERE: &str = "127.0.0.1:0";
 
-/// Listens on this computer until its browser brought what a command waits for. `opens`: told where it listens; `answer`: a
-/// request's address, answered, and what it brought where it was that.
-pub(crate) fn listens<T: Send + 'static>(within: Duration, opens: impl FnOnce(u16) -> Result<()>, answer: impl Fn(&url::Url) -> (Response, Option<T>) + Send + Sync + 'static) -> Result<T> {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.set_nonblocking(true).map(|()| l)).map_err(|e| format!("This computer does not let a program listen on it ({e})."))?;
-    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+/// Listens on this computer (at `on`) until its browser brought what a command waits for. `opens`: told which port it listens
+/// at; `answer`: a request's address, answered, and what it brought where it was that.
+fn listens<T: Send + 'static>(on: &str, within: Duration, opens: impl FnOnce(u16) -> Result<()>, answer: impl Fn(&url::Url) -> (Response, Option<T>) + Send + Sync + 'static) -> Result<T> {
+    let (listener, port) = std::net::TcpListener::bind(on).and_then(|l| l.set_nonblocking(true).and_then(|()| l.local_addr()).map(|at| (l, at.port()))).map_err(|e| format!("This computer does not let a program listen on it ({e})."))?;
     let (brings, brought) = std::sync::mpsc::channel();
     let (over, answer) = (Arc::new(AtomicBool::new(false)), Arc::new(answer));
     let ends = over.clone();
-    thread::spawn(move || while !ends.load(Ordering::Relaxed) {
+    thread::spawn(move || loop {
+        if ends.load(Ordering::Relaxed) { return }
         let Ok((mut stream, _)) = listener.accept() else { thread::sleep(Duration::from_millis(40)); continue };
         // (One connection a browser keeps in hand holds up none of the others.)
         let (answer, brings) = (answer.clone(), brings.clone());
@@ -85,11 +87,11 @@ pub(crate) fn brought(u: &url::Url, k: &str) -> String { u.query_pairs().find(|(
 /// Signs in with a browser, from a terminal: who they are to that control plane, with their key.
 pub(crate) fn in_browser(going: Going, opens: impl FnOnce(&str)) -> Result<SignedIn> {
     let (back, its) = (going.clone(), going);
-    listens(COMES_BACK, move |port| { opens(&its.link(port)); Ok(()) }, move |u| {
+    listens(HERE, COMES_BACK, move |port| { opens(&its.link(port)); Ok(()) }, move |u| {
         if u.path() != signin::BACK || !back.is(&brought(u, "state")) { return (Response::text(404, "Nothing is here."), None) }
         let came = back.ends(&brought(u, "error"), &brought(u, "code"));
         (match &came { Ok(p) => done_page(&format!("Signed in as {}", p.name), "Go back to your terminal: this tab can be closed."), Err(e) => done_page("You are not signed in", e) }, Some(came))
-    })?
+    }).and_then(|came| came)
 }
 
 /// Has an App made at GitHub for people to sign in with, from a terminal: the browser makes it, and comes back here with it.
@@ -97,7 +99,7 @@ pub(crate) fn makes_app(d: &mut Dashboard, login: &str, host: &str, opens: impl 
     // (The page that has GitHub make it: at an address only that browser is given.)
     let (page, at) = (Arc::new(Mutex::new(None::<(Response, Making)>)), format!("/{}", random_token(18)));
     let (its, of) = (page.clone(), at.clone());
-    let (making, code) = listens(COMES_BACK, |port| {
+    listens(HERE, COMES_BACK, |port| {
         *lock(&page) = Some(d.makes_sign_in_app(login, host, &format!("http://127.0.0.1:{port}/github/callback"))?);
         opens(&format!("http://127.0.0.1:{port}{at}"));
         Ok(())
@@ -108,25 +110,25 @@ pub(crate) fn makes_app(d: &mut Dashboard, login: &str, host: &str, opens: impl 
             Some((_, making)) if u.path() == "/github/callback" && making.is(&brought(u, "state")) => (done_page("The App is made", "Go back to your terminal: this tab can be closed."), Some((making.clone(), brought(u, "code")))),
             _ => (Response::text(404, "Nothing is here."), None),
         }
-    })?;
-    d.made_sign_in_app(&making, &code)
+    }).and_then(|(making, code)| d.made_sign_in_app(&making, &code))
 }
 
 /// What it says is set up to sign in with, as its settings have it.
-pub(crate) fn set_up(v: &PlaneView) -> Vec<(With, String, String)> {
+pub(crate) fn set_up(v: &PlaneView) -> Vec<(With, String, String)> { v.status.as_ref().map(set_up_in).unwrap_or_default() }
+fn set_up_in(status: &serde_json::Value) -> Vec<(With, String, String)> {
     let text = |a: &serde_json::Value, k: &str| a[k].as_str().unwrap_or_default().to_string();
-    v.status.as_ref().and_then(|s| s["sign_ins"].as_array()).into_iter().flatten().filter_map(|a| Some((With::of(a["with"].as_str()?)?, text(a, "at"), text(a, "slug")))).collect()
+    status["sign_ins"].as_array().into_iter().flatten().filter_map(|a| With::of(&text(a, "with")).map(|with| (with, text(a, "at"), text(a, "slug")))).collect()
 }
 /// By their words (`github`).
 pub(super) fn words_of(v: &PlaneView) -> Vec<&'static str> { set_up(v).into_iter().map(|(w, ..)| w.word()).collect() }
 
 /// Somebody by their name there, before they have signed in: where `with` is what people sign in to this control plane with.
 pub(super) fn person(v: &serde_json::Value, with: &str, login: &str) -> Option<Result<crate::people::Found>> {
-    let at = v["sign_ins"].as_array()?.iter().find(|a| a["with"] == with)?["at"].as_str()?;
-    let (api, place) = match With::of(with)? {
-        With::GitHub => (github::api_base(Some(at).filter(|h| *h != "github.com")), at),
-        With::GitLab => (format!("https://{at}/api/v4"), at),
-        With::Gitea => (format!("{at}/api/v1"), signin::place_of(at)),
+    let (its, at, _) = set_up_in(v).into_iter().find(|(w, ..)| w.word() == with)?;
+    let (api, place) = match its {
+        With::GitHub => (github::api_base(Some(at.as_str()).filter(|h| *h != "github.com")), at.as_str()),
+        With::GitLab => (format!("https://{at}/api/v4"), at.as_str()),
+        With::Gitea => (format!("{at}/api/v1"), signin::place_of(&at)),
     };
     Some(crate::people::find(with, &api, place, login, None))
 }
@@ -153,12 +155,12 @@ impl Dashboard {
     }
 
     /// Asks the control plane what they may do there now.
-    pub(super) fn reads_role(&mut self) { if let Ok(p) = self.plane() { let v = view::plane_view(&p, Some(&self.status_key)); self.notes_person(&v); } }
+    pub(super) fn reads_role(&mut self) { self.plane().map(|p| view::plane_view(&p, Some(&self.status_key))).into_iter().for_each(|v| self.notes_person(&v)) }
 
     /// A move takes what a control plane keeps, keys too: not as one of its people.
     pub(super) fn person_moves(&self, to: &Plane) -> Option<String> {
-        let at = self.person_at(to.url()).or_else(|| self.person_at(self.plane().ok()?.url()))?.at.clone();
-        Some(format!("A CI is moved from a computer let in with a code, not as somebody who signed in: `{}` on the server prints one, and `superci join {at} --code=CODE` takes it.", server_plane::CODE))
+        self.person_at(to.url()).or_else(|| self.plane().ok().and_then(|p| self.person_at(p.url())))
+            .map(|p| format!("A CI is moved from a computer let in with a code, not as somebody who signed in: `{}` on the server prints one, and `superci join {} --code=CODE` takes it.", server_plane::CODE, p.at))
     }
 
     /// Works with it as them, from what the folder keeps: that control plane is asked with their key, and any other of this
@@ -205,23 +207,24 @@ impl Dashboard {
     pub(super) fn leaves_person(&mut self) -> Option<String> {
         let p = self.person.take()?;
         self.works_as(None);
-        let plane = self.planes.iter().find(|x| x.url() == p.at).cloned()?;
-        self.keyed.remove(plane.plane_id());
-        Some(if joined::end_key(&plane, &p.key) { format!("The control plane ({}) no longer takes this computer's key.", plane.place()) } else { format!("The control plane ({}) still takes this computer's key; it ends by itself by {}.", plane.place(), day(p.until_ms / 1000)) })
+        self.planes.iter().find(|x| x.url() == p.at).cloned().map(|plane| {
+            self.keyed.remove(plane.plane_id());
+            if joined::end_key(&plane, &p.key) { format!("The control plane ({}) no longer takes this computer's key.", plane.place()) } else { format!("The control plane ({}) still takes this computer's key; it ends by itself by {}.", plane.place(), day(p.until_ms / 1000)) }
+        })
     }
 
-    /// What they may do there as it says now: an Admin may have changed it since.
+    /// What they may do there as it says now: an Admin may have changed it since. (Asked with their key, it says it of them;
+    /// where it did not answer, they are who they were.)
     pub(super) fn notes_person(&mut self, v: &PlaneView) {
-        let Some(you) = v.status.as_ref().map(|s| &s["you"]) else { return };
-        let Some(p) = self.person.as_mut().filter(|p| p.at == v.plane.url() && you["id"] == p.id.as_str()) else { return };
-        if let Some(role) = you["role"].as_str().and_then(superci_core::people::Role::of) { p.role = role }
-        if let Some(name) = you["name"].as_str().filter(|n| !n.is_empty()) { p.name = name.to_string() }
+        let Some(p) = self.person.as_mut().filter(|p| p.at == v.plane.url()) else { return };
+        let you = v.status.as_ref().map(|s| s["you"].clone()).unwrap_or_default();
+        p.role = you["role"].as_str().and_then(superci_core::people::Role::of).unwrap_or(p.role);
+        p.name = you["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(&p.name).to_string();
     }
 
     /// An address given without a code: on to what people sign in with there.
     pub(super) fn goes_to_sign_in(&mut self, at: &str, with: &str) -> Result<Response> {
-        self.may_sign_in(at)?;
-        let ways = ways(at)?;
+        let ways = self.may_sign_in(at).and_then(|_| ways(at))?;
         let one = ways.iter().find(|w| w.with.word() == with).or(match ways.as_slice() { [only] if with.is_empty() => Some(only), _ => None });
         if let Some(w) = one {
             let going = Going::to(at, w.with);
@@ -306,8 +309,8 @@ impl Dashboard {
     }
     fn keeps_application(&mut self, plane: &Plane, a: &Application) -> Result<()> {
         self.put_secret(plane, a.with.setting(), &serde_json::json!({ "at": a.at, "slug": a.slug, "client_id": a.client_id, "client_secret": a.client_secret }).to_string())?;
-        let (with, id) = (a.with.word(), a.at.clone());
-        wait_for(plane.url(), &self.status_key, move |s| s["sign_ins"].as_array().is_some_and(|l| l.iter().any(|x| x["with"] == with && x["at"] == id.as_str())));
+        let its = (a.with, a.at.clone(), a.slug.clone());
+        wait_for(plane.url(), &self.status_key, move |s| set_up_in(s).contains(&its));
         self.views = None;
         Ok(())
     }
@@ -315,7 +318,7 @@ impl Dashboard {
         let with = With::of(with).ok_or("Say which: github, gitlab or gitea")?;
         let plane = self.keeps_sign_ins()?;
         self.drop_secret(&plane, with.setting())?;
-        wait_for(plane.url(), &self.status_key, move |s| !s["sign_ins"].as_array().is_some_and(|l| l.iter().any(|x| x["with"] == with.word())));
+        wait_for(plane.url(), &self.status_key, move |s| !set_up_in(s).iter().any(|(w, ..)| *w == with));
         self.views = None;
         Ok(())
     }
@@ -332,15 +335,14 @@ impl Dashboard {
         let manifest = signin::manifest(plane.url(), &self.is_called(), &owner, back, &format!("{}{}", plane.url(), signin::DONE), false);
         Ok((manifest_form(&manifest_target(host.as_deref(), &owner, &state), &manifest), Making { state, host, plane: plane.plane_id().to_string() }))
     }
-    /// And made: kept in the control plane, and nowhere on this computer.
+    /// And made: kept in the control plane it was begun for, and nowhere on this computer.
     pub(crate) fn made_sign_in_app(&mut self, making: &Making, code: &str) -> Result<()> {
-        if let Some(i) = self.planes.iter().position(|p| p.plane_id() == making.plane) { self.select(i) }
-        let plane = self.keeps_sign_ins().map_err(|e| format!("{e} The App was made on GitHub and is not kept: delete it there and start again."))?;
-        let said = |e: Not| match e { Not::Said(e) | Not::Busy(e) => e, Not::Ended => "GitHub came back with no App.".into() };
-        let v = futures::executor::block_on(signin::made(&aws::Blocking::new(), making.host.as_deref(), code)).map_err(said)?;
-        let of = |k: &str| signin::said_of(&v, k).map_err(said);
-        let a = Application { with: With::GitHub, at: making.host.clone().unwrap_or_else(|| "github.com".into()), slug: of("slug")?, client_id: of("client_id")?, client_secret: of("client_secret")? };
-        self.keeps_application(&plane, &a)
+        let plane = self.planes.iter().position(|p| p.plane_id() == making.plane).ok_or("This computer does not look after that control plane any more.".to_string())
+            .and_then(|i| { self.select(i); self.keeps_sign_ins() }).map_err(|e| format!("{e} The App was made on GitHub and is not kept: delete it there and start again."))?;
+        let made = futures::executor::block_on(signin::made(&aws::Blocking::new(), making.host.as_deref(), code));
+        let mut its = made.and_then(|v| ["slug", "client_id", "client_secret"].into_iter().map(|k| signin::said_of(&v, k)).collect::<std::result::Result<Vec<_>, _>>())?.into_iter();
+        let mut next = || its.next().unwrap_or_default();
+        self.keeps_application(&plane, &Application { with: With::GitHub, at: making.host.clone().unwrap_or("github.com".into()), slug: next(), client_id: next(), client_secret: next() })
     }
 }
 
@@ -348,3 +350,136 @@ impl Dashboard {
 #[derive(Clone)]
 pub(crate) struct Making { state: String, host: Option<String>, plane: String }
 impl Making { pub fn is(&self, state: &str) -> bool { safe_eq(state.as_bytes(), self.state.as_bytes()) } }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::rest_tests::{seen_as, NOWHERE};
+    use serde_json::json;
+    use std::io::{Read, Write};
+    use superci_core::people::Role;
+
+    fn on_a_server(id: &str) -> Plane { Plane::Server { url: format!("{NOWHERE}/{id}"), plane_id: id.into(), label: "superci".into() } }
+    fn ann(id: &str) -> SignedIn { SignedIn { at: format!("{NOWHERE}/{id}"), with: "github".into(), id: "gh:1".into(), name: "Ann".into(), picture: String::new(), role: Role::Viewer, key: "superci_device_1".into(), until_ms: 86_400_000 } }
+
+    /// What a program of this computer's that listens at that port answers to this.
+    fn says(port: u16, sent: &str) -> String {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(sent.as_bytes()).unwrap();
+        s.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut got = String::new();
+        let _ = s.read_to_string(&mut got);
+        got
+    }
+
+    /// A browser is waited for where a program may listen and for as long as is said, whoever else comes by; and nothing
+    /// listens there afterwards.
+    #[test]
+    fn a_browser_is_waited_for_and_whoever_else_comes_by_is_not() {
+        let waits = |on: &str, ms: u64, opens: &dyn Fn(u16) -> Result<()>| listens(on, Duration::from_millis(ms), opens, |u| (Response::text(200, "Here."), Some(brought(u, "it")).filter(|it| !it.is_empty())));
+        let other = std::net::TcpListener::bind(HERE).unwrap();
+        let why = waits(&other.local_addr().unwrap().to_string(), 10_000, &|_| Ok(())).unwrap_err();
+        assert!(why.starts_with("This computer does not let a program listen on it ("), "{why}");
+        assert_eq!(waits(HERE, 10_000, &|_| Err("No browser here.".into())), Err("No browser here.".into()));
+        assert_eq!(waits(HERE, 1, &|_| Ok(())), Err("Nobody came back from the browser in time. Run it again.".into()));
+        let at = std::cell::Cell::new(0);
+        let it = waits(HERE, 10_000, &|port| {
+            at.set(port);
+            assert_eq!(says(port, ""), "");
+            let no = says(port, "GET nowhere HTTP/1.1\r\n\r\n");
+            assert!(no.starts_with("HTTP/1.1 400") && no.ends_with("That is no path here."), "{no}");
+            assert!(says(port, "GET / HTTP/1.1\r\n\r\n").ends_with("Here."));
+            assert!(says(port, "GET /?it=came HTTP/1.1\r\n\r\n").ends_with("Here."));
+            Ok(())
+        });
+        assert_eq!(it, Ok("came".into()));
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while std::net::TcpStream::connect(("127.0.0.1", at.get())).is_ok() { assert!(std::time::Instant::now() < until, "it still listens"); thread::sleep(Duration::from_millis(20)) }
+    }
+
+    /// What a later version lets people sign in with, and this one does not know, is no way in from here; and nobody is
+    /// looked up where nobody signs in from.
+    #[test]
+    fn a_way_in_this_version_does_not_know_is_left_out() {
+        let way = |with: With, at: &str| Way { with, at: at.into() };
+        assert_eq!(ways_in(&json!({ "ways": [{ "with": "passkey", "at": "here" }, { "at": "nowhere" }, { "with": "gitlab" }, { "with": "gitea", "at": "git.acme.dev/code" }] })), [way(With::GitLab, ""), way(With::Gitea, "git.acme.dev/code")]);
+        assert!(ways_in(&json!({})).is_empty());
+        assert_eq!([way(With::GitLab, ""), way(With::GitHub, "github.com"), way(With::GitHub, "ghe.acme.dev")].map(|w| w.called()), ["GitLab", "GitHub", "GitHub (ghe.acme.dev)"]);
+        let status = json!({ "sign_ins": [{ "with": "passkey", "at": "here" }, {}, { "with": "github", "at": "127.0.0.1:9", "slug": "acme-ci" }, { "with": "gitea", "at": format!("{NOWHERE}/code") }] });
+        assert_eq!(set_up_in(&status), [(With::GitHub, "127.0.0.1:9".to_string(), "acme-ci".to_string()), (With::Gitea, format!("{NOWHERE}/code"), String::new())]);
+        assert_eq!((set_up(&seen_as(on_a_server("p1"), status.clone())).len(), set_up(&PlaneView { status: None, ..seen_as(on_a_server("p1"), json!({})) }).len()), (2, 0));
+        for with in ["gitlab", "passkey"] { assert!(person(&status, with, "ann").is_none(), "{with}") }
+        for (with, called) in [("github", "GitHub"), ("gitea", "Gitea")] { assert!(person(&status, with, "ann").unwrap().is_err_and(|e| e.starts_with(&format!("{called} did not answer"))), "{with}") }
+    }
+
+    /// The page has in it what the CI says of where it is connected, and offers what is not set up yet; set up with all three
+    /// it offers nothing more.
+    #[test]
+    fn the_page_offers_what_is_not_there_yet_with_what_is_known_filled_in() {
+        let d = Dashboard::new();
+        let page = |status: serde_json::Value| d.sign_ins_page(&seen_as(on_a_server("p1"), status));
+        let it = page(json!({ "sign_ins": [], "app": { "owner": "acme", "host": "ghe.acme.dev" }, "gitlabs": [{ "url": "https://gitlab.acme.dev" }], "giteas": [{ "url": "https://git.acme.dev" }] }));
+        for value in ["acme", "https://ghe.acme.dev", "gitlab.acme.dev", "https://git.acme.dev"] { assert!(it.contains(&format!(r#"value="{value}""#)), "{value}: {it}") }
+        assert!(page(json!({ "sign_ins": [] })).contains(r#"value="gitlab.com""#));
+        let it = page(json!({ "sign_ins": [{ "with": "github", "at": "github.com", "slug": "acme-sign-in" }, { "with": "gitlab", "at": "gitlab.com" }, { "with": "gitea", "at": "https://git.acme.dev" }] }));
+        assert!(!it.contains("set-ways") && it.matches(r#"action="/signins/remove""#).count() == 3 && it.contains("github.com, through the App acme-sign-in") && it.contains("Nobody can sign in yet"), "{it}");
+    }
+
+    /// Settings say how others come in where that can be set: at a control plane on a server that can, by an Admin.
+    #[test]
+    fn how_others_come_in_is_said_where_it_can_be_set() {
+        let d = Dashboard::new();
+        let card = |plane: Plane, status: serde_json::Value| d.sign_ins_card(&seen_as(plane, status));
+        let (none, some) = (json!({ "sign_ins": [] }), json!({ "sign_ins": [{ "with": "github", "at": "github.com" }, { "with": "gitea", "at": "https://git.acme.dev/code" }] }));
+        let it = card(on_a_server("p1"), none.clone());
+        assert!(it.contains("With GitHub, GitLab or Gitea") && it.contains(r#"href="/?p=signin">Set up"#), "{it}");
+        let it = card(on_a_server("p1"), some.clone());
+        assert!(it.contains("People sign in with") && it.contains("GitHub, Gitea (git.acme.dev/code)") && it.contains(r#"href="/?p=signin">Change"#), "{it}");
+        assert_eq!(card(on_a_server("p1"), json!({})), "");
+        assert_eq!(d.sign_ins_card(&PlaneView { status: None, ..seen_as(on_a_server("p1"), json!({})) }), "");
+        assert_eq!(card(Plane::Seen { url: NOWHERE.into(), plane_id: "p1".into() }, some.clone()), "");
+        assert_eq!(asking::by(Some(ann("p1").asks()), || card(on_a_server("p1"), some)), "");
+    }
+
+    /// Who works here is as their control plane says it of them; where that says nothing of it, as before.
+    #[test]
+    fn what_somebody_may_do_is_as_their_control_plane_says_it_now() {
+        let mut d = Dashboard::new();
+        // (With no control plane there is nobody to ask, and nothing that is not theirs to do.)
+        d.reads_role();
+        assert_eq!(d.may_do("/people/add"), Ok(()));
+        d.notes_person(&seen_as(on_a_server("p1"), json!({ "you": { "id": "gh:1", "role": "admin" } })));
+        assert!(d.person.is_none());
+        d.planes = vec![on_a_server("p1"), on_a_server("p2")];
+        d.works_as(Some(ann("p1")));
+        for (plane, status, role, name) in [("p2", json!({ "you": { "role": "admin", "name": "Bo" } }), Role::Viewer, "Ann"), ("p1", json!({}), Role::Viewer, "Ann"), ("p1", json!({ "you": { "role": "owner", "name": "" } }), Role::Viewer, "Ann"), ("p1", json!({ "you": { "role": "operator", "name": "Ann Smith" } }), Role::Operator, "Ann Smith")] {
+            d.notes_person(&seen_as(on_a_server(plane), status.clone()));
+            assert_eq!(d.person.as_ref().map(|p| (p.role, p.name.as_str())), Some((role, name)), "{plane} {status}");
+        }
+        // (It does not answer now: as it said last.)
+        assert_eq!(d.may_do("/people/add"), Err(format!("{}.", asking::only(asking::needs("POST", "/people/add")))));
+    }
+
+    /// What a CI keeps goes nowhere as one of its people: not from a control plane somebody is signed in to, nor to it.
+    #[test]
+    fn nothing_moves_as_somebody_who_signed_in() {
+        let mut d = Dashboard::new();
+        d.planes = vec![on_a_server("p1"), on_a_server("p2")];
+        assert_eq!(d.person_moves(&on_a_server("p2")), None);
+        for id in ["p1", "p2"] {
+            d.works_as(Some(ann(id)));
+            assert!(d.person_moves(&on_a_server("p2")).is_some_and(|why| why.contains(&format!("superci join {NOWHERE}/{id} --code=CODE"))), "{id}");
+        }
+    }
+
+    /// The control plane somebody was signed in to is gone from here: so are they, and nothing is asked of it.
+    #[test]
+    fn somebody_whose_control_plane_is_gone_from_here_is_nobody() {
+        let mut d = Dashboard::new();
+        d.works_as(Some(ann("p1")));
+        assert_eq!((d.leaves_person(), d.person.is_none(), d.leaves_person()), (None, true, None));
+        // An App made for one that is gone is not kept, and that is said.
+        let why = d.made_sign_in_app(&Making { state: "s".into(), host: None, plane: "gone".into() }, "a-code-of-githubs").unwrap_err();
+        assert_eq!(why, "This computer does not look after that control plane any more. The App was made on GitHub and is not kept: delete it there and start again.");
+    }
+}

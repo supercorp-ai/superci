@@ -426,18 +426,24 @@ fn whoever_gitea_keeps_from_signing_in_is_signed_out_here() {
     for version in ["1.26.2", "29.0.0"] {
         let (served, home) = ci();
         served.gitea.version(version);
-        let mut t = common::team(&home, AT, &[FRESH, HOUR]);
+        let later = home.join("later-ms").display().to_string();
+        let mut t = common::team(&home, AT, &[FRESH, HOUR, ("SUPERCI_LATER", &later)]);
         let ivy = begins(&mut t);
         assert_eq!((ivy.post("/setup/gitea", &AT_GITEA).to(), ivy.signs_in(&served, "gitea", "ivy").to()), ("/setup", "/"));
         assert_eq!(ivy.post("/setup/gitlab", &GROUP).to(), "/setup");
         let (jon, eve) = (comes(&served, &t, "gitea", "jon"), comes(&served, &t, "gitlab", "eve"));
+        let key = makes_key(&jon, "read", "deploy-bot");
         served.gitea.keeps_out("jon");
-        assert!(comes_to(|| jon.get("/").header("location") == "/signin"), "{version}: {:?}", t.heard());
+        assert!(comes_to(|| jon.get("/").header("location") == "/signin") && takes(&served, &key), "{version}: {:?}", t.heard());
         assert_eq!((who(&ivy), who(&eve), person(&served, "jon")["role"].as_str()), (is("Ivy Cole", "Admin"), is("Eve Park", "Admin"), Some("viewer")));
         // The other taken away ends nothing of these.
         assert_eq!(ivy.post("/setup/remove", &[("with", "gitlab")]).to(), "/setup");
         std::thread::sleep(Duration::from_millis(1_300));
         assert!(eve.get("/").to() == "/signin" && who(&ivy) == is("Ivy Cole", "Admin") && person(&served, "eve").is_null());
+        // A day later their keys end; they are one of the CI's people still.
+        common::later(&home, 14_400);
+        t.says("Ended the key deploy-bot of Jon Reed: Gitea has not said for a day that they are still there.");
+        assert!(!takes(&served, &key) && person(&served, "jon")["role"] == "viewer" && who(&ivy) == is("Ivy Cole", "Admin"));
     }
 }
 
@@ -523,7 +529,7 @@ fn a_renamed_gitlab_groups_people_stay_for_a_day_and_go_along_with_its_new_name(
     assert!(comes_to(|| warned(&eve, "acme-inc")), "{:?}", t.heard());
     common::later(&home, 14_400);
     t.says("Gus Lane is no longer in gitlab.com/acme-inc: they are out, with their keys.");
-    assert!(comes_to(|| person(&served, "eve").is_null() && eve.get("/").to() == "/signin"), "{:?}", t.heard());
+    assert!(comes_to(|| person(&served, "eve").is_null() && eve.get("/").header("location") == "/signin"), "{:?}", t.heard());
     served.gitlab.somebody(66, "mal", "Mal Ory", None);
     served.gitlab.makes_a_group("mal", "acme-inc");
     let r = Visitor::of(&t).signs_in(&served, "gitlab", "mal");
@@ -544,15 +550,18 @@ fn a_group_renamed_in_the_middle_of_a_round_puts_nobody_out() {
     for with in ["gitlab", "gitea"] {
         let (served, home) = ci();
         let mut t = common::team(&home, AT, &[FRESH, HOUR]);
-        let (first_in, then, called) = if with == "gitlab" { ("eve", "finn", "GitLab") } else { ("ivy", "jon", "Gitea") };
+        served.gitlab.somebody(23, "gus", "Gus Lane", Some("developer"));
+        served.gitea.somebody(33, "kim", "Kim Ode", Some("member"));
+        let (first_in, more, called) = if with == "gitlab" { ("eve", ["finn", "gus"], "GitLab") } else { ("ivy", ["jon", "kim"], "Gitea") };
         let admin = begins(&mut t);
         assert_eq!(if with == "gitlab" { admin.post("/setup/gitlab", &GROUP) } else { admin.post("/setup/gitea", &AT_GITEA) }.to(), "/setup");
         assert_eq!(admin.signs_in(&served, with, first_in).to(), "/");
-        let other = comes(&served, &t, with, then);
-        let keys = [makes_key(&admin, "read", "deploy-bot"), makes_key(&other, "read", "other-bot")];
+        // (Three of them: the only Admin stays whatever is said of them.)
+        let others = more.map(|login| comes(&served, &t, with, login));
+        let keys: Vec<String> = [&admin].into_iter().chain(&others).map(|v| makes_key(v, "read", "its-bot")).collect();
         if with == "gitlab" { served.gitlab.group_is_called_after(1, "acme-inc") } else { served.gitea.organization_is_called_after(1, "acme-inc") }
         assert!(comes_to(|| first(&admin).contains(&format!("{called} says that nobody who came in from acme is in it any more"))), "{with}: {:?}", t.heard());
-        assert!(who(&admin).1 == "Admin" && who(&other).1 == "Viewer" && keys.iter().all(|k| takes(&served, k)), "{with}: {:?}", t.heard());
+        assert!(who(&admin).1 == "Admin" && others.iter().all(|v| who(v).1 == "Viewer") && keys.iter().all(|k| takes(&served, k)), "{with}: {:?}", t.heard());
     }
 }
 
@@ -990,10 +999,12 @@ fn an_admin_adds_and_removes_ways_to_sign_in() {
     assert!(!ann.get("/setup").body.contains(r#"action="/setup/remove""#));
     assert_eq!(ann.post("/setup/gitlab", &GROUP).to(), "/setup");
     assert!(ann.get("/setup").body.contains(r#"action="/setup/remove""#) && Visitor::of(&t).get("/signin").words().contains("Continue with GitLab"));
+    assert_eq!(ann.post("/setup/gitea", &AT_GITEA).to(), "/setup");
+    assert!(ann.get("/setup").body.matches(r#"action="/setup/remove""#).count() == 3 && Visitor::of(&t).get("/signin").words().contains("Continue with Gitea"));
     // (Nobody has come in from there yet: that is no reason to say that everybody left.)
     assert!(!first(&ann).contains("GitLab says that nobody"), "{}", first(&ann));
     // Not over the one there is: whoever came in from there would be asked about by nobody.
-    for (path, sent, says) in [("/setup/gitlab", &GROUP[..], "GitLab"), ("/setup/github", &[("org", "globex")][..], "GitHub")] {
+    for (path, sent, says) in [("/setup/gitlab", &GROUP[..], "GitLab"), ("/setup/gitea", &AT_GITEA[..], "Gitea"), ("/setup/github", &[("org", "globex")][..], "GitHub")] {
         let r = ann.post(path, sent);
         assert!(r.status == 400 && r.words().contains(&format!("People sign in with {says} already. Remove that first")), "{}", r.words());
     }
@@ -1013,6 +1024,9 @@ fn an_admin_adds_and_removes_ways_to_sign_in() {
     assert!(!ann.get("/signin").words().contains("GitHub") && ann.get("/signin/github").to() == "/signin" && who(&eve) == is("Eve Park", "Admin"));
     let r = eve.post("/setup/remove", &[("with", "tailscale")]);
     assert!(r.status == 400 && r.words().contains("People do not sign in with that here"), "{}", r.words());
+    let jon = comes(&served, &t, "gitea", "jon");
+    assert_eq!(eve.post("/setup/remove", &[("with", "gitea")]).to(), "/setup");
+    assert!(jon.get("/").to() == "/signin" && person(&served, "jon").is_null() && !jon.get("/signin").words().contains("Gitea") && who(&eve) == is("Eve Park", "Admin"));
 }
 
 /// Every form of every page, as a Viewer and as an Operator have it: one they may send is not refused for who they are, and
@@ -2024,8 +2038,9 @@ fn what_comes_back_to_a_way_that_changed_meanwhile_is_told_so() {
     assert_eq!(who(&eve), is("Eve Park", "Admin"));
     let r = too.get(&two);
     assert!(r.status == 400 && r.words().contains("People sign in with GitHub already."), "{} {}", r.status, r.words());
-    // One who is signed in goes to sign in again, and GitHub or GitLab says no: they are not told of set-up.
-    for (with, says) in [("github", "GitHub said: no."), ("gitlab", "GitLab said: no.")] {
+    // One who is signed in goes to sign in again, and is told no there: they are not told of set-up.
+    assert_eq!(eve.post("/setup/gitea", &AT_GITEA).to(), "/setup");
+    for (with, says) in [("github", "GitHub said: no."), ("gitlab", "GitLab said: no."), ("gitea", "Gitea said: no.")] {
         let to = eve.get(&format!("/signin/{with}")).to().to_string();
         let state = url::Url::parse(&to).unwrap().query_pairs().find(|(k, _)| k == "state").unwrap().1.into_owned();
         let r = eve.get(&format!("/signin/{with}/done?error=no&state={state}"));

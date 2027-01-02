@@ -65,6 +65,8 @@ pub enum By<'a> { Code { code: &'a str, verifier: Option<&'a str> }, Renewal(&'a
 #[derive(Debug, PartialEq)]
 pub enum Not { Ended, Busy(String), Said(String) }
 impl From<String> for Not { fn from(e: String) -> Not { Not::Said(e) } }
+/// In words, for whoever is told.
+impl From<Not> for String { fn from(e: Not) -> String { match e { Not::Busy(e) | Not::Said(e) => e, Not::Ended => "It does not take what it came back with: start again.".into() } } }
 impl Not {
     pub fn busy(who: &str, status: Option<u16>) -> Not { Not::Busy(status.map_or_else(|| format!("{who} does not answer just now."), |s| format!("{who} is busy (it answered {s}), and lets nobody in for a moment."))) }
     pub fn of(status: u16, said: String) -> Not { if busy(status) { Not::Busy(said) } else { Not::Said(said) } }
@@ -179,12 +181,11 @@ impl Application {
         Ok((Who { id, name: Some(text(&me, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| login.clone()), login, picture }, me))
     }
 
-    /// Whether it is known there with this secret: asked with a code nobody was given, which is refused either way, saying which
-    /// of them is wrong.
+    /// Whether it is known there with this secret, where it was made by hand (at GitLab or a Gitea): asked with a code nobody
+    /// was given, which is refused either way, saying which of them is wrong.
     pub async fn is_known(&self, http: &dyn Http, back: &str) -> Result<()> {
         let made_up = "0".repeat(64);
-        let mut form = vec![("client_id", self.client_id.as_str()), ("client_secret", &self.client_secret), ("redirect_uri", back), ("code", &made_up), ("code_verifier", &made_up)];
-        if self.with != With::GitHub { form.push(("grant_type", "authorization_code")) }
+        let form = [("client_id", self.client_id.as_str()), ("client_secret", &self.client_secret), ("redirect_uri", back), ("code", &made_up), ("code_verifier", &made_up), ("grant_type", "authorization_code")];
         let (status, v) = sent(http, &self.token_at(), &form).await?;
         match self.refused(&v) {
             Refused::Ended => Ok(()),
@@ -354,4 +355,18 @@ pub async fn key(c: &Config, store: &dyn Store, now: u64, raw: &[u8]) -> Result<
     if name.is_empty() { return Ok(error(400, "Say the computer's name")) }
     if !taken(store, &at, kept.as_deref(), b.until_ms).await? { return Ok(error(404, "This sign-in is over, or was used already. Start it again")) }
     people::signed_in(store, now, &b.who, b.with.called(), &name, now + KEY_MS).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whoever is told why nobody was let in reads the words of the one that said no; and what to do, where it has none.
+    #[test]
+    fn why_nobody_is_let_in_is_said_in_words() {
+        let words = |n: Not| String::from(n);
+        assert_eq!(words(Not::busy("GitHub", Some(503))), "GitHub is busy (it answered 503), and lets nobody in for a moment.");
+        assert_eq!(words("GitHub gave no App.".to_string().into()), "GitHub gave no App.");
+        assert_eq!(words(Not::Ended), "It does not take what it came back with: start again.");
+    }
 }

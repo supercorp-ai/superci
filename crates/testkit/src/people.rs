@@ -255,7 +255,7 @@ impl Gitea {
     pub fn signs_in(&self, link: &str, login: &str) -> String {
         let asked = link.strip_prefix("https://gitea.com/login/oauth/authorize?").expect(link);
         // (Without it the token may do everything its person may, and Gitea's page says so.)
-        assert!(asked.contains("scope=openid+profile+groups+read%3Auser&"), "{link}");
+        asked.split_once("scope=openid+profile+groups+read%3Auser&").expect(link);
         self.people.lock().unwrap().comes_back(link, login)
     }
 

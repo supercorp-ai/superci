@@ -352,8 +352,8 @@ impl Team {
                 let one = lock(&self.reading);
                 let (status, v) = self.asks("DELETE", &format!("/people/{}", p.id), &json!({}), None);
                 if status != 200 { println!("{} is no longer in {place}, and is still one of the CI's people: {}", p.name, why(&v)); return }
-                println!("{} is no longer in {place}: they are out, with their keys.", p.name);
                 self.is_out(&p.id);
+                println!("{} is no longer in {place}: they are out, with their keys.", p.name);
                 drop(one);
                 self.reads_people();
             }

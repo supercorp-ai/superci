@@ -855,3 +855,19 @@ fn gitlab_says_who_somebody_is_by_their_name() {
     g.fail("POST", "/oauth/token", 503);
     assert_eq!(token(), 503);
 }
+
+/// What a Gitea says of its users anybody may ask by their name, and of its version; and no token and no renewal is good that
+/// it did not give.
+#[test]
+fn a_gitea_says_who_somebody_is_by_their_name() {
+    let g = GitHub::default();
+    g.gitea.somebody(31, "ivy", "Ivy Cole", Some("owner"));
+    let at = |method: &str, path: &str, body: &[u8]| ask(&g, method, &format!("https://gitea.com{path}"), body);
+    let (status, ivy) = at("GET", "/api/v1/users/ivy", b"");
+    assert!(status == 200 && ivy.contains(r#""full_name":"Ivy Cole""#), "{status} {ivy}");
+    assert_eq!(at("GET", "/api/v1/version", b""), (200, r#"{"version":"29.0.0"}"#.to_string()));
+    let renews = form_of(&[("client_id", crate::people::AT_GITEA.0), ("client_secret", crate::people::AT_GITEA.1), ("grant_type", "refresh_token"), ("refresh_token", "another")]);
+    let (status, why) = at("POST", "/login/oauth/access_token", &renews);
+    assert!(status == 400 && why.contains("unable to parse refresh token"), "{status} {why}");
+    assert_eq!(at("GET", "/login/oauth/userinfo", b""), (401, "Failed to authenticate user\n".to_string()));
+}
