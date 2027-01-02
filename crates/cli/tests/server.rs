@@ -305,7 +305,7 @@ fn a_servers_pages_say_how_it_is_connected_moved_and_updated() {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let body = loop { let body = get(&link, "/?p=planes&inspect=deployments&fragment=1").2; if words(&body).contains("Older than this dashboard") || std::time::Instant::now() > until { break body } std::thread::sleep(std::time::Duration::from_millis(300)) };
     assert!(words(&body).contains("Older than this dashboard") && !body.contains(r#"action="/plane/update""#), "{}", words(&body));
-    assert!(body.contains(&format!(r#"href="/?p=move&to={}""#, next.id())) && words(&body).contains("This takes it out of this workspace. Its program goes on until it is ended on its server: docker compose down --volumes."), "{}", words(&body));
+    assert!(body.contains(&format!(r#"href="/?p=move&to={}""#, next.id())) && words(&body).contains("This takes it out of this workspace. Its program goes on until it is ended on its server: docker compose down --volumes"), "{}", words(&body));
 
     // Taken away there, this computer is told the way back, its address filled in.
     let mine = folder(&home, "default");
@@ -341,7 +341,7 @@ fn stopping_one_of_two_cis_on_servers_leaves_the_other() {
     let mine = folder(&home, "default");
     for s in [&one, &two] { assert_eq!(s.asks(&mine, "POST", "/config", json!({ "GITHUB_APP": GitHub::app().to_string() })).0, 200); }
     let (_open, link) = dashboard(&home);
-    let (status, _, said) = post(&link, "/plane/leave", &[("confirm", "superci"), ("plane", &two.id())]);
+    let (status, _, said) = post(&link, "/plane/leave", &[("confirm", "superci"), ("c", &two.id())]);
     let said = words(&said);
     assert!(status == 200 && said.contains("That control plane takes no more jobs") && said.contains("in the workflows of the repositories it served") && said.contains("docker compose down --volumes"), "{status} {said}");
     assert_eq!((two.asks(&mine, "GET", "/config", json!({})).0, one.asks(&mine, "GET", "/config", json!({})).0, one.health()["github"].clone()), (401, 200, json!(true)));
@@ -474,7 +474,7 @@ fn a_key_is_renewed_at_a_server_and_in_a_cloud_or_at_neither() {
         assert_eq!(kept(&home, "default")["key"]["name"], name, "{why}");
         assert_eq!((in_aws(), there()), was, "{why}");
     };
-    served.aws.fail("PutParameter|DEVICE_KEY", 400, &json_error("AccessDeniedException", "not authorized to perform: ssm:PutParameter"), None);
+    served.aws.fail("AmazonSSM.PutParameter|DEVICE_KEY", 400, &json_error("AccessDeniedException", "not authorized to perform: ssm:PutParameter"), None);
     neither("AWS refuses it", "A");
     served.aws.fail_none();
     refusing(true);
@@ -534,10 +534,10 @@ fn a_ci_moves_from_aws_to_a_server_and_back() {
     has("SANDBOX_KEY_E2B", sandboxes::KEY);
     assert_eq!(served.webhook(served.github.start(job)), 202);
     assert_eq!(served.webhook(served.github.finish(job, "success", "ok", served.now_ms())), 202);
-    // (More than one request would carry.)
+    // (More than one request would carry, in a field a job's record has.)
     let mut one = served.store.under(&format!("job:{job}")).into_iter().next().unwrap().1;
-    one["pad"] = "x".repeat(1_600_000).into();
-    for n in 1..=3 { served.store.0.lock().unwrap().insert(format!("job:900{n}"), one.to_string()); }
+    one["computer_note"] = "x".repeat(1_600_000).into();
+    for n in 1..=3 { one["job_id"] = (9000 + n).into(); served.store.0.lock().unwrap().insert(format!("job:900{n}"), one.to_string()); }
 
     let (server, home) = (Server::started(&served), common::signed_in(&served));
     did(&home, &["join", &server.at, &format!("--code={}", server.code()), "--workspace=default", "--no-browser"]);
