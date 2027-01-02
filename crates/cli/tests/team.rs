@@ -383,7 +383,7 @@ fn a_gitea_organizations_people_sign_in_and_show_each_hour_that_they_are_still_i
     let jon = comes(&served, &t, "gitea", "jon");
     assert_eq!((who(&jon), person(&served, "jon")["id"].as_str()), (is("Jon Reed", "Viewer"), Some("gt:gitea.com:32")));
     let access = part(&ivy, ACCESS);
-    assert!(words(&access).contains("acme on Gitea") && access.contains(r#"src="/picture/gt:gitea.com:32""#) && jon.get("/picture/gt:gitea.com:32").status == 200, "{}", words(&access));
+    assert!(words(&access).contains("jon · acme on gitea.com") && access.contains(r#"src="/picture/gt:gitea.com:32""#) && jon.get("/picture/gt:gitea.com:32").status == 200, "{}", words(&access));
     // Somebody outside it is told so; added by name, they come in.
     served.gitea.somebody(33, "kit", "Kit Moss", None);
     let kit = Visitor::of(&t);

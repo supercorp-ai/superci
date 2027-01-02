@@ -232,7 +232,8 @@ mod tests {
         let one = setup(None, true, false);
         assert_eq!([May::Look, May::Change, May::All].map(|may| kept(&one, may).contains("/setup/remove")), [false, false, true]);
         assert!(kept(&Setup::default(), May::All).is_empty());
-        assert!(!ways_page(&all, "https://ci.acme.dev", &Hosts::default(), Err("no".into())).contains("set-ways"));
+        let four = Setup { gitea: Some(super::super::kept::Gitea { url: "https://git.acme.dev".into(), group: "acme".into(), client_id: "a".into(), client_secret: "b".into() }), ..all.clone() };
+        assert!(!ways_page(&four, "https://ci.acme.dev", &Hosts::default(), Err("no".into())).contains("set-ways") && ways_page(&all, "https://ci.acme.dev", &Hosts::default(), Err("no".into())).contains("set-ways"));
         // (None is open before it is chosen.)
         assert!(!ways_page(&Setup::default(), "https://ci.acme.dev", &at_acme(), Ok(None)).contains("<details class=\"pick-more\" name=\"way\" open"));
         for (tailscale, says) in [(Ok(None), "Open this page on a device signed in to your tailnet: it says who you are."), (Err("At an address of your tailnet&#39;s".to_string()), "At an address of your tailnet")] {

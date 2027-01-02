@@ -589,7 +589,7 @@ fn gitea_waits_for_a_control_plane_that_knows_it() {
     let at = superci_testkit::front("http://127.0.0.1:1", |_, _, _, _| (400, json!({ "error": "unauthorized_client", "error_description": "client is not authorized" }).to_string().into_bytes()));
     let gitea = || Group::Gitea(Gitea { url: at.clone(), group: "acme".into(), client_id: "a".into(), client_secret: "b".into() });
     for (status, v, says) in [(200, json!({ "people": [] }), "The control plane is from before people signed in with Gitea. Update it first, on its page, then add Gitea here"),
-        (200, json!({ "people": [], "where": ["gh", "gl", "ts"] }), "The control plane is from before people signed in with Gitea. Update it first, on its page, then add Gitea here"), (500, json!({ "error": "The store did not answer." }), "The store did not answer.")] {
+        (200, json!({ "people": [], "where": ["gh", "gl", "ts"] }), "The control plane is from before people signed in with Gitea. Update it first, on its page, then add Gitea here"), (500, json!({ "error": "The store did not answer." }), "The store did not answer")] {
         let s = server(json!({ "github": github() }), None, move |_, target| (target == "/people").then(|| (status, v.clone())));
         assert_eq!(s.team.adds_a_group(gitea(), None).unwrap_err(), says);
         assert!(s.changes().is_empty() && lock(&s.team.setup).gitea.is_none());

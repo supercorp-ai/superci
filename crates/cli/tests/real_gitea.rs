@@ -70,7 +70,7 @@ impl Browser {
         c.args(["-q", "-s", "-m", "30", "-b"]).arg(&self.jar).arg("-c").arg(&self.jar).args(["-H", &format!("origin: {AT}"), "-e", &format!("{AT}/"), "-w", "\n-> %{redirect_url}", url]);
         for (k, v) in form.into_iter().flatten() { c.args(["--data-urlencode", &format!("{k}={v}")]); }
         let all = said(&mut c);
-        let (page, to) = all.rsplit_once("\n->").unwrap();
+        let (page, to) = all.rsplit_once("->").unwrap();
         (to.trim().to_string(), page.to_string())
     }
     /// Says yes to what an application asks, where Gitea asks: where it sends the browser back to, and what it said.
