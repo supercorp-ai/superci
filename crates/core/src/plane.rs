@@ -5354,7 +5354,7 @@ impl<'a> ControlPlane<'a> {
                 // route job's jobs it takes, as GitHub gives them.)
                 if !route && !v.carrier { never.push(format!("{} takes no runs from a computer: it ties each machine to the job GitHub gave it", v.name)); continue }
                 let own = spec.on_github.filter(|_| v.word == "github" && spec.folder).and_then(crate::vendors::of_label).map(|(_, m)| *m);
-                let Some(m) = own.or_else(|| v.carrier_machine(spec, public, self.clock.now_ms())) else { never.push(over(format!("{} has no machine for {}", v.name, spec.describe()))); continue };
+                let Some(m) = own.or_else(|| v.carrier_machine(spec, public, self.clock.now_ms())) else { never.push(over(v.has_none(spec, self.clock.now_ms()))); continue };
                 if let Some(why) = self.config.ruled_out(whose, cloud, None, Some(m.cpu)) { by_rule = true; never.push(over(why)); continue }
                 if !route && !routing.carriers.iter().any(|r| r.eq_ignore_ascii_case(repo)) { never.push(format!("{} needs {repo}'s carrier ({})", v.name, way(To::Carrier))); continue }
                 // (Its jobs at once: those carried here, or for a route, those GitHub says it has.)

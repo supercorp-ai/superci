@@ -13632,7 +13632,7 @@ mod tests {
         assert!(words[1].contains("its App is not installed: https://github.com/apps/groundbox-app;") && words[2].contains("(it stops by itself unless you pay there); its jobs wait without starting"), "{words:?}");
         assert!(crate::commands::free_minutes_words(&serde_json::json!({})).is_empty());
         assert_eq!(crate::commands::free_minutes_words(&serde_json::json!({ "label_rows": { "owners": [{ "owner": "beta", "vendors": [] }, { "owner": "gamma", "vendors": [{ "vendor": "celesto", "name": "celesto", "free": "$5 once" }, { "vendor": "macci", "name": "MacCI", "free": "none" }] }] } })),
-            ["celesto for gamma: $5 once (it stops by itself unless you pay there); free only", "MacCI for gamma: nothing free (jobs use the credit you buy there); free only"]);
+            ["celesto for gamma: $5 once (it stops by itself unless you pay there); free only", "MacCI for gamma: nothing free (jobs use the plan or credit you pay for there); free only"]);
         // One that would go on past its free credit and charge: what SuperCI counts is left of it, and used up once
         // that is no more than its running jobs could still cost. One with nothing free, billed after use: no job
         // while its row is free only. Minutes given once are not this month's.

@@ -46,7 +46,7 @@
       },
       "from": "2027-01-01",
       "source": "ci",
-      "notes": "Its CI page names no Ubuntu: its sandboxes are Ubuntu 24.04 with sudo and no Docker, by its llms.txt. Not tried by us."
+      "notes": "Its CI page names no Ubuntu. By our jobs of 2027-01-02: Ubuntu 24.04, sudo, no Docker, the size as listed; checkout, GitHub's cache and artifacts work; started about 22 seconds after the push."
     },
     {
       "id": "gaara-4v",
@@ -66,7 +66,7 @@
       "aliases": [
         "gaara"
       ],
-      "notes": "Its CI page names no Ubuntu: its sandboxes are Ubuntu 24.04 with sudo and no Docker, by its llms.txt. Not tried by us."
+      "notes": "Its CI page names no Ubuntu. By our jobs of 2027-01-02: Ubuntu 24.04, sudo, no Docker, the size as listed; checkout, GitHub's cache and artifacts work; started about 22 seconds after the push."
     },
     {
       "id": "gaara-8v",
@@ -84,7 +84,7 @@
       "from": "2027-01-01",
       "source": "ci",
       "by_label_only": true,
-      "notes": "Pro and Scale only (on Starter a job for it waits): taken only when a label names it. Its CI page names no Ubuntu: its sandboxes are Ubuntu 24.04 with sudo and no Docker, by its llms.txt. Not tried by us."
+      "notes": "Pro and Scale only (on Starter a job for it waits): taken only when a label names it. Its CI page names no Ubuntu. By our jobs of 2027-01-02: Ubuntu 24.04, sudo, no Docker, the size as listed; checkout, GitHub's cache and artifacts work; started about 22 seconds after the push."
     }
   ],
   "plans": [
