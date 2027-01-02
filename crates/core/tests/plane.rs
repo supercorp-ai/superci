@@ -16844,14 +16844,17 @@ fn a_route_gives_every_providers_own_label_where_its_app_is_and_says_where_it_is
             let mut config = Config::new(PLANE_ID.into());
             config.app = Some(self::app());
             config.routing.order = vec![Pool { free: Some(false), monthly_usd: Some(1_000.0), ..Pool::of(v.word) }];
+            config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+            let ask = |r: Request| block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None }.handle(r));
+            // (Looked at, as the dashboard does once it is in the order: which Apps the organization has is read.)
+            assert_eq!(ask(get("/status").with_header("authorization", "Bearer dashboard-session-key-1")).status, 200);
             // (Its Linux x64 machines, each size once: what a label with no more in it than a size asks for.)
             let sizes: std::collections::BTreeSet<u32> = v.labeled().filter(|m| m.os == "linux" && m.arch == "x64" && m.gpu.is_none() && !m.by_label_only && m.until_ms.is_none_or(|until| now < until)).map(|m| m.cpu).collect();
             for cpu in sizes {
                 id += 1;
                 route_lists(&format!("job: superci/provider={}/cpu={cpu}", v.word));
                 clouds.0.calls.borrow_mut().clear();
-                let asked = block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None }.handle(labelled("queued", id, "acme/app", None, "superci/route")));
-                assert_eq!(asked.status, 202);
+                assert_eq!(ask(labelled("queued", id, "acme/app", None, "superci/route")).status, 202);
                 let ended = clouds.0.calls.borrow().iter().rfind(|c| c.1.ends_with("/completejob")).map(|c| serde_json::from_str::<serde_json::Value>(&c.2).unwrap()).unwrap();
                 let out: serde_json::Value = serde_json::from_str(ended["outputs"]["runs-on"]["value"].as_str().unwrap_or("null")).unwrap();
                 let given = out["job"].as_str().and_then(vendors::of_label);
