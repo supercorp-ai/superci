@@ -98,7 +98,8 @@ impl Web { fn say(&self, of: &'static str, status: u16, body: impl ToString) { l
 impl Http for Web {
     async fn send(&self, r: Request) -> io::Result<Response> {
         self.asked.borrow_mut().push((r.url.clone(), String::from_utf8_lossy(&r.body).into()));
-        self.says.borrow().iter().find(|(of, ..)| r.url.ends_with(of)).map(|(_, status, body)| Response::text(*status, body)).ok_or_else(|| format!("nobody at {}", r.url))
+        // (GitLab's addresses end as Gitea's do.)
+        self.says.borrow().iter().filter(|(of, ..)| r.url.ends_with(of)).max_by_key(|(of, ..)| of.len()).map(|(_, status, body)| Response::text(*status, body)).ok_or_else(|| format!("nobody at {}", r.url))
     }
 }
 

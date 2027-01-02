@@ -351,8 +351,15 @@ fn a_sign_in_that_ends_says_how_to_sign_in_again() {
     let over = format!("The sign-in at {0} has ended (its time was over, or someone ended it). Sign in again: `superci join {0}`.", server.at);
     for args in [&["status"][..], &["jobs", "list"]] { let said = refused(&bens, args); assert!(said.contains(&over), "{args:?}: {said}") }
     let (_open, link) = dashboard(&bens);
-    let it = || words_of(&link, "/?p=overview&fragment=1");
-    assert!(comes_to(|| it().contains(&format!("The sign-in at {} has ended", server.at))), "{}", it());
+    let page = || get(&link, "/?p=overview&fragment=1").2;
+    let ended = || page().contains(&format!("The sign-in at {} has ended", server.at));
+    assert!(comes_to(ended), "{}", words(&page()));
+    // Signed in again there, with one press.
+    let it = page();
+    assert!(words(&it).contains("Sign in with GitHub") && it.contains(r#"action="/plane/signin""#) && it.contains(&format!(r#"name="at" value="{}""#, server.at)) && it.contains(r#"name="with" value="github""#), "{it}");
+    let (status, to, _) = post(&link, "/plane/signin", &[("at", &server.at), ("with", "github")]);
+    assert_eq!((status, opens(&says_yes(&served, &server, &to, "ben")).status), (303, 200));
+    assert!(comes_to(|| !ended()) && did(&bens, &["status"]).contains(&server.at), "{}", words(&page()));
 
     assert!(joins(&served, &server, &bens, "ben", &[]).0);
     did(&bens, &["status"]);
@@ -486,7 +493,9 @@ fn what_cannot_be_signed_in_with_is_said_where_it_is_set_up() {
     let begun = || { let (status, _, form) = post(&link, "/signins/github", &[("login", "acme"), ("host", "")]); assert_eq!(status, 200, "{}", words(&form)); served.github.makes(&form) };
     let comes = |back: &str| get(&link, &back[back.find("/github/callback").unwrap()..]);
     let back = begun();
+    served.github.fail("POST", "/no-app-of-this-code/conversions", 404, "Not Found");
     let (status, _, body) = comes(&back.replace(&query(&back, "code"), "no-app-of-this-code"));
+    served.github.fail_none();
     assert!(status == 502 && words(&body).contains("Nobody can sign in with it yet") && words(&body).contains("GitHub did not give the App it made"), "{status} {}", words(&body));
     // Its server takes no setting just now.
     refuses.store(true, SeqCst);
@@ -546,7 +555,7 @@ fn a_server_signed_in_to_beside_a_ci_in_aws_leaves_it_in_use() {
     let (server, admins) = with_people(&served);
     let of_servers = |home: &Path| { let k = kept(home, "default"); (k["plane"]["Aws"]["url"].clone(), k["planes_more"][0]["Server"]["url"].clone(), k["person"]["id"].clone()) };
     let handed = || server.names(&admins, &only_workspace(&admins)).iter().filter(|n| n.starts_with("DEVICE_KEY_")).count();
-    // (As a dashboard opens, the key this folder had from before is made anew.)
+    // (As a dashboard is first looked at, the key this folder had from before is made anew.)
     let renewed = |home: &Path| comes_to(|| folder(home, "default").starts_with(superci::cloudflare::FOLDER_KEY));
     let it_is = (json!(served.url), json!(server.at), json!("gh:11"));
     let deployments = "/?p=planes&inspect=deployments&fragment=1";
@@ -563,7 +572,8 @@ fn a_server_signed_in_to_beside_a_ci_in_aws_leaves_it_in_use() {
     // In a terminal, while a dashboard is open: it goes on with what is kept then, and with each key that came after.
     let home = common::signed_in(&served);
     let (_open, link) = dashboard(&home);
-    assert!(renewed(&home) && !words_of(&link, deployments).contains("Your server"));
+    words_of(&link, deployments);
+    assert!(renewed(&home) && !words_of(&link, deployments).contains("Your server"), "{}", words_of(&link, deployments));
     let add = |name: &str| { let (status, _, body) = post(&link, "/secrets/add", &[("name", name), ("value", "v"), ("c", &server.id())]); assert_eq!(status, 303, "{name}: {}", words(&body)) };
     for name in ["ONE", "TWO"] {
         let (ok, said, _) = joins(&served, &server, &home, "ann", &["--workspace=default"]);
@@ -584,6 +594,7 @@ fn a_server_signed_in_to_beside_a_ci_in_aws_leaves_it_in_use() {
     assert!(joins(&served, &server, &home, "ann", &["--workspace=default"]).0);
     assert!(!folder(&home, "default").starts_with(superci::cloudflare::FOLDER_KEY));
     let (_open, link) = dashboard(&home);
+    words_of(&link, deployments);
     assert!(renewed(&home), "its folder's key is the old one still: {}", words_of(&link, deployments));
     assert_eq!((of_servers(&home), handed()), (it_is, 1));
     drop((_open, link));

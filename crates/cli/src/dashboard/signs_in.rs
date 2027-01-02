@@ -237,6 +237,11 @@ impl Dashboard {
         Ok(Dashboard::framed("Sign in", "planes", &format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=server">{}Your own server</a></div><div class="bar"><h1 class="page-title">Sign in to {}</h1></div><div class="picks page">{rows}</div>"#, superci_core::icons::icon("ArrowLeft", false), esc(&joined::place(at)))))
     }
 
+    /// Somebody's sign-in at the control plane in use is over: that, and the way back in.
+    pub(super) fn signs_in_again(&self, v: &PlaneView) -> Option<String> {
+        self.person_at(v.plane.url()).map(|p| format!(r#"<section class="card"><div class="card-head"><h2>Sign in to read your control plane</h2></div><p class="note">The sign-in at {at} has ended: its time was over, or someone ended it.</p><form method="post" action="/plane/signin"><input type="hidden" name="at" value="{at}"><input type="hidden" name="with" value="{}"><button class="button primary">Sign in with {}</button></form></section>"#, esc(&p.with), With::of(&p.with).map_or("", With::called), at = esc(&p.at)))
+    }
+
     // ---- What people sign in with, set up
 
     /// Settings' Access: how other computers come in to a control plane on a server.
