@@ -22366,6 +22366,8 @@ fn the_pages_of_a_control_plane_on_a_server_hold_together() {
     let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     (kept["plane"], kept["planes_more"]) = (on(&served, superci_testkit::PLANE), serde_json::json!([on(&other, "testplane0002")]));
     kept["key"]["planes"] = serde_json::json!([superci_testkit::PLANE, "testplane0002"]);
+    // (Signed in where its runners are: they can come along, and it can be let go of.)
+    kept["cloudflare"] = serde_json::json!({ "access": "cloudflare-access-for-tests", "expires_at_ms": 4102444800000u64, "refresh": "cloudflare-refresh-for-tests" });
     std::fs::write(&file, kept.to_string()).unwrap();
     let mut found = vec![];
     for behind in [false, true] {
