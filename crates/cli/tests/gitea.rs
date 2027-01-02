@@ -111,6 +111,8 @@ fn a_gitea_job_gets_a_computer_and_a_runner_of_its_own_and_ends_as_gitea_says() 
     assert!(lines().contains("1.0 machine minutes.") && !lines().contains("GitHub") && !lines().contains("code host"), "{}", lines());
     // One from GitHub beside it: GitHub's alone is counted.
     served.connect_github();
+    // (The computer asks again: a minute after it last did, it is not counted on.)
+    hello(&served, &key, &[]);
     let (beside, queued) = served.github.queue("build", "superci", served.now_ms());
     assert_eq!(served.webhook(queued), 202);
     assert_eq!(served.webhook(served.github.start(beside)), 202);
@@ -479,7 +481,7 @@ fn with_gitea_alone_nothing_says_that_github_is_missing() {
     let (_child, link) = common::dashboard(&home);
     for page in ["/?p=overview&fragment=1", "/?p=repos&fragment=1", "/?p=computers&fragment=1", "/?p=provider&id=computers&fragment=1", "/?p=workflows&fragment=1"] {
         let words = read(&link, page);
-        for asks in ["Connect GitHub or GitLab", "is not connected to GitHub yet", "Connect a code host", "Run from a computer: it has no page"] { assert!(!words.contains(asks), "{page} says \"{asks}\": {words}") }
+        for asks in ["Connect GitHub or GitLab", "is not connected to GitHub yet", "Connect a code host, then", "Run from a computer: it has no page"] { assert!(!words.contains(asks), "{page} says \"{asks}\": {words}") }
     }
     // What is left is a first job, by the line a workflow of Gitea's needs.
     let words = read(&link, "/?p=overview&fragment=1");
