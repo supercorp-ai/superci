@@ -457,7 +457,7 @@ pub mod tests {
         for name in ["plane_id", "version", "at"] { no_note(&f, name); no(&f, &format!("no note of {name}")) }
         sql(&f, "DROP TRIGGER no; CREATE TRIGGER no BEFORE INSERT ON records BEGIN SELECT RAISE(ABORT, 'no record'); END;");
         no(&f, "no record");
-        sql(&f, "INSERT INTO about (name, value) VALUES ('plane_id', x'00');");
+        sql(&f, "UPDATE about SET value = x'00' WHERE name = 'plane_id';");
         no(&f, "Invalid column type");
         // One damaged in what it keeps, while what it is called can still be read.
         let h = Folder::new();
@@ -496,7 +496,7 @@ pub mod tests {
         assert!(here.stops(ENDS_WITHIN));
         // People alone, who sign in: theirs. And where its file does not say, it is not taken for nobody's.
         let here = begun(&f, "https://whose.test");
-        let person: people::Person = serde_json::from_value(json!({ "id": "gh:1", "name": "Ada", "role": "admin" })).unwrap();
+        let person: people::Person = serde_json::from_value(json!({ "id": "gh:1", "name": "Ada", "role": "admin", "added_ms": 1 })).unwrap();
         block_on(io::put_json(&*here.records, "person:gh:1", &person)).unwrap();
         assert!(!here.is_nobodys().unwrap());
         sql(&f, "ALTER TABLE records RENAME TO gone;");
