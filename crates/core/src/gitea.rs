@@ -31,8 +31,10 @@ pub fn version_of(said: &str) -> Option<(u32, u32, u32)> {
     match (n.next(), n.next(), n.next().unwrap_or(Ok(0))) { (Some(Ok(a)), Some(Ok(b)), Ok(c)) => Some((a, b, c)), _ => None }
 }
 
-/// Why a Gitea of that version cannot be connected (none: it can).
+/// Why a Gitea of that version cannot be connected (none: it can). A Forgejo ("17.0.5+gitea-1.22.0") cannot, whatever
+/// its number: it sends no event for a job under Gitea's name, so nothing would run.
 pub fn too_old(said: &str) -> Option<String> {
+    if let Some((own, _)) = said.split_once("+gitea-") { return Some(format!("this is Forgejo {}, not a Gitea; SuperCI does not support Forgejo yet", own.chars().take(60).collect::<String>())) }
     let (a, b, c) = LOWEST;
     match version_of(said) {
         Some(v) if v >= LOWEST => None,
@@ -341,6 +343,14 @@ mod tests {
             [Some((1, 26, 4)), Some((29, 0, 0)), Some((28, 5, 0)), Some((1, 27, 0)), None, None, None, None]);
         assert!(too_old("1.26.2").is_none() && too_old("28.0.0").is_none());
         assert!(too_old("1.26.1").unwrap().contains("needs 1.26.2 or newer") && too_old("").unwrap().contains("no Gitea version"));
+        assert!(too_old("29.0.0+dev-12-gabc").is_none());
+        // A Forgejo, by its own number and not the Gitea's it names: refused as one, an old one too.
+        for (said, own) in [("17.0.5+gitea-1.22.0", "17.0.5"), ("17.0.0-190-c0ac754+gitea-1.22.0", "17.0.0-190-c0ac754"), ("18.0.0-dev-433-fcb4217c9f+gitea-1.22.0", "18.0.0-dev-433-fcb4217c9f"), ("1.21.0+gitea-1.21.0", "1.21.0")] {
+            assert_eq!(too_old(said).unwrap(), format!("this is Forgejo {own}, not a Gitea; SuperCI does not support Forgejo yet"));
+        }
+        // What an address says is quoted only so far.
+        let long = too_old(&format!("{}+gitea-1.22.0", "9".repeat(61))).unwrap();
+        assert!(long.contains(&format!("Forgejo {},", "9".repeat(60))), "{long}");
     }
 
     #[test]
