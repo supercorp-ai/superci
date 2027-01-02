@@ -553,6 +553,7 @@ fn a_gitea_jobs_record_says_whose_it_is_from_the_first() {
     let its = || w.lab.jobs.borrow()[&1].clone();
     w.told(&c, event_signed(&its(), &format!("{SECRET}-work")));
     let at_first = first.borrow().clone().unwrap();
+    assert!(at_first.get("gitea_again").is_none(), "{at_first}");
     assert_eq!((at_first["state"].as_str(), at_first["gitea"].as_str(), at_first["name"].as_str()), (Some("launching"), Some("work"), Some("tests")), "{at_first}");
     assert!(w.record("work-1")["state"] == "launched" && !w.has("gitea:tries:work-1") && w.record(1).is_null(), "{}", w.record("work-1"));
     // (Its machine starts with no cache of SuperCI's: a Gitea's jobs have Gitea's own.)
@@ -601,13 +602,28 @@ fn gitea_is_asked_every_three_minutes_what_its_events_did_not_say() {
     assert_eq!(asks(), 2 * first);
 }
 
+/// A label that asks for a machine with an image of its own, whichever way: said at Gitea that there is none for its jobs.
+#[test]
+fn a_gitea_job_that_asks_for_a_machines_image_is_told_to_name_a_container() {
+    let (w, mut c) = (World::new(), config());
+    c.routing.images = [("rust-ci".to_string(), RunnerImage { reference: "ghcr.io/acme/ci:1".into(), modal_secret: None })].into_iter().collect();
+    for (id, image, runs) in [(1, "ubuntu-slim", false), (2, "ubuntu-24.04", false), (3, "rust-ci", false), (4, "ubuntu24", true)] {
+        w.told(&c, w.lab.job(id, j!({ "labels": [format!("superci/image={image}")] })));
+        let its = w.record(id);
+        assert!(if runs { its["state"] == "launched" } else { its["state"] == "failed" && its["error"].as_str().unwrap().contains("not on machine images of one's own") }, "{image}: {its}");
+        w.lab.ended(id, "cancelled");
+    }
+}
+
 /// A spot machine AWS took back: its record says where its job runs again, which for a Gitea's is not where only GitHub's do.
 #[test]
 fn a_gitea_job_taken_back_is_said_to_run_again_only_where_a_gitea_job_can() {
     let (w, mut c) = (World::new(), config());
     c.launchers = vec![Launcher { cloud: "modal".into(), url: "https://runners.acme.workers.dev".into() }];
-    c.routing.order = vec![Pool::of("aws"), Pool { off: true, ..Pool::of("aws-on-demand") }, Pool::of("modal")];
+    // (Where only GitHub's jobs run comes first, and is passed over.)
+    c.routing.order = vec![Pool::of("modal"), Pool::of("aws"), Pool { off: true, ..Pool::of("aws-on-demand") }];
     w.told(&c, w.lab.queued(1));
+    assert_eq!(w.record(1)["cloud"], "aws", "{}", w.record(1));
     let notice = w.record(1)["notice"].as_str().unwrap().to_string();
     w.told(&c, w.lab.begun(1, 301));
     assert_eq!(w.send(&c, Request::new("POST", &format!("{PLANE_URL}/interrupted?gt=1&t={notice}"))).status, 200);
@@ -756,6 +772,7 @@ pub(super) const ALL: &[Swept] = tests![
     a_runner_whose_machine_never_started_is_taken_out_before_the_next,
     gitea_is_asked_every_three_minutes_what_its_events_did_not_say,
     a_gitea_job_taken_back_is_said_to_run_again_only_where_a_gitea_job_can,
+    a_gitea_job_that_asks_for_a_machines_image_is_told_to_name_a_container,
     giteas_jobs_are_listed_among_the_others,
     runners_past_their_machines_time_are_taken_out_and_one_gitea_keeps_is_tried_again,
     repositories_are_switched_and_their_waiting_jobs_asked_for,

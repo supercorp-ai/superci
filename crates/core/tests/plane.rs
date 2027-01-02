@@ -16047,6 +16047,13 @@ fn a_removed_label_that_others_serve_is_ignored_once_somebody_says_so() {
     sweep(&both);
     waits(10);
     assert_eq!(said(), looked(1));
+    // That another's runner began one is a sign that the label is theirs; that one ended, or was cancelled, is none.
+    let known = || store.0.borrow()["labels-known"].clone();
+    let was = known();
+    on(&dropped, labelled("completed", 11, "acme/app", Some("their-runner"), "superci/cpu=2"));
+    assert_eq!(known(), was);
+    on(&dropped, labelled("in_progress", 12, "acme/app", Some("their-runner"), "superci/cpu=2"));
+    assert_ne!(known(), was);
 }
 
 /// A label put in and taken out between two sweeps, which an idle control plane makes every five minutes: known all the

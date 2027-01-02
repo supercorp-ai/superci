@@ -107,7 +107,7 @@ mod tests {
         let here = begun(&f, "https://door.test");
         let stranger: SocketAddr = "203.0.113.5:4000".parse().unwrap();
         let comes_to = |door: &'static Room, what: &str| { let (theirs, ours) = says(what); comes(&here, door, Ok((ours, stranger))); hears(theirs) };
-        assert!(comes_to(&OPEN, HEALTH).contains(" 200 "));
+        assert!(!here.was_heard() && comes_to(&OPEN, HEALTH).contains(" 200 ") && here.was_heard());
         {
             // (What they say of another network takes none of its places.)
             let _other = OPEN.takes("198.51.100.7").unwrap();
@@ -140,6 +140,8 @@ mod tests {
             s.spawn(move || sends.write_all(&vec![b'a'; EVENT_LONG + 1]));
             assert!(hears(theirs).contains(" 401 "));
         });
+        // (It came from this computer: no sign that the address outside leads here.)
+        assert!(!here.was_heard());
         assert!(here.stops(ENDS_WITHIN));
     }
 }

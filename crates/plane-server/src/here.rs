@@ -306,6 +306,8 @@ impl Here {
         *now = why;
     }
     #[cfg(test)]
+    pub fn was_heard(&self) -> bool { self.heard.load(SeqCst) }
+    #[cfg(test)]
     fn unreached(&self) -> Option<String> { lock(&self.unreached).clone() }
 
     // ---- Its end
@@ -417,12 +419,16 @@ pub mod tests {
         *lock(&here.next) = now_ms() + 100 * MINUTE;
         let was = swept();
         let t = Of { here: &here, later: RefCell::default() };
-        block_on(async { t.wake_in(5).await.unwrap(); t.pause(1).await; t.hold(1).await; });
+        block_on(async { t.wake_in(5).await.unwrap(); t.hold(1).await; });
         assert!(until(|| swept() != was));
         let soon = || { let next = *lock(&here.next); next > now_ms() && next <= in_a_minute() };
         assert!(until(soon) && !block_on(t.woken()));
         *lock(&here.next) = 0;
         assert!(block_on(t.woken()) && soon());
+        // A pause is as long as it was said to be.
+        let began = Instant::now();
+        block_on(t.pause(60));
+        assert!(began.elapsed() >= Duration::from_millis(60));
         // What is left for after an answer is, and nothing of it is done before.
         assert!(t.later("a") && *t.later.borrow() == ["a"]);
         // (Its clock was an hour and more ahead, and is right again.)
