@@ -123,7 +123,7 @@ impl World {
     fn keep(&self, key: &str, v: Value) { self.store.0.borrow_mut().insert(key.into(), v.to_string()); }
     /// A job's record, in this state, `but` for what is said.
     fn job(&self, which: impl std::fmt::Display, id: u64, state: &str, but: Value) {
-        let mut v = j!({ "job_id": id, "run_id": 3, "repo": "acme/app", "name": "tests", "state": state, "at_ms": T - MINUTE, "installation_id": 0, "cloud": "aws-on-demand", "label": "superci", "provider": "gitea", "queue": "standard" });
+        let mut v = j!({ "job_id": id, "run_id": 3, "repo": "acme/app", "name": "tests", "state": state, "at_ms": T - MINUTE, "installation_id": 0, "cloud": "aws-on-demand", "label": "superci", "provider": "gitea", "queue": "standard", "seen_in_progress": false });
         for (k, x) in but.as_object().unwrap() { v[k] = x.clone() }
         self.keep(&format!("job:gt{which}"), v)
     }
@@ -222,7 +222,7 @@ fn a_job_whose_machine_ran_another_gets_one_of_its_own_unless_one_comes() {
     c.giteas.push(connection("other"));
     w.job(1, 1, "done", j!({ "gitea_ran": 2 }));
     // GitHub's, another Gitea's, one for no other, and one that is over: none of them comes for it.
-    w.keep("job:77", j!({ "job_id": 77, "run_id": 3, "repo": "acme/app", "state": "running", "at_ms": T, "installation_id": 42, "for_job": 1, "cloud": "aws-on-demand" }));
+    w.keep("job:77", j!({ "job_id": 77, "run_id": 3, "repo": "acme/app", "state": "running", "at_ms": T, "installation_id": 42, "for_job": 1, "cloud": "aws-on-demand", "seen_in_progress": true }));
     w.job("other--5", 5, "launched", j!({ "gitea": "other", "for_job": 1 }));
     w.job(4, 4, "launched", j!({}));
     w.job(3, 3, "failed", j!({ "for_job": 1, "rerun": { "job_id": 3, "run_id": 3, "repo": "acme/app", "name": "tests", "state": "pending", "at_ms": T } }));
@@ -334,16 +334,17 @@ fn a_gitea_machine_speaks_for_its_own_job_alone() {
 /// A machine that began nothing in its time: Gitea is asked what its job does, and it is ended, kept or given to another.
 #[test]
 fn a_machine_that_began_nothing_goes_by_what_gitea_says_of_its_job() {
-    let after = |set: &dyn Fn(&World)| {
+    let at = |later: u64, set: &dyn Fn(&World)| {
         let (w, c) = (World::new(), config());
         w.told(&c, w.lab.queued(1));
         // (Right away, its job is not asked after: its events may be on their way.)
         w.upkeep(&c, 1_000);
         assert_eq!(w.record(1)["state"], "launched");
         set(&w);
-        w.upkeep(&c, 20 * MINUTE);
+        w.upkeep(&c, later);
         w
     };
+    let after = |set: &dyn Fn(&World)| at(20 * MINUTE, set);
     let stopped = |w: &World| w.lab.clouds.calls.borrow().iter().any(|c| c.2.contains("Action=TerminateInstances"));
     // Still waiting: another machine.
     let w = after(&|_| {});
@@ -364,8 +365,11 @@ fn a_machine_that_began_nothing_goes_by_what_gitea_says_of_its_job() {
     let w = after(&|w| { w.lab.begun(1, 999); let mut j = w.record(1); j["runner_id"] = Value::Null; w.keep("job:gt1", j); w.restarted(); });
     assert_eq!(w.record(1)["state"], "swept");
     // Running on the runner of another job here: that one's machine is known to be busy, and this one is for that job.
-    let w = after(&|w| { w.job(2, 2, "launched", j!({ "runner_id": 311, "at_ms": T })); w.runner(311, 2); w.lab.queued(2); w.lab.begun(1, 311); });
-    assert!(w.record(2)["gitea_ran"] == 1 && w.record(1)["for_job"] == 2, "{} {}", w.record(1), w.record(2));
+    // (It not come up in its time, that job still waits, and gets another machine.)
+    for (later, comes) in [(4 * MINUTE, true), (20 * MINUTE, false)] {
+        let w = at(later, &|w| { w.job(2, 2, "launched", j!({ "runner_id": 311, "at_ms": T })); w.runner(311, 2); w.lab.queued(2); w.lab.begun(1, 311); w.restarted(); });
+        assert!(w.record(2)["gitea_ran"] == 1 && (w.record(1)["for_job"] == 2) == comes && (w.record(1)["retries"] == 1) != comes, "{} {}", w.record(1), w.record(2));
+    }
     // Waiting for another job at Gitea, which is no word of its machine.
     let w = after(&|w| { w.lab.job(1, j!({ "status": "waiting" })); });
     assert!(!w.record(1).is_null());
@@ -513,7 +517,7 @@ fn a_job_of_a_gitea_disconnected_meanwhile_gets_no_machine() {
 fn giteas_jobs_are_listed_among_the_others() {
     let (w, mut c) = (World::new(), config());
     c.app = Some(app());
-    for (key, id, at) in [("job:7", 7, T - 3_000), ("job:8", 8, T - 4_000)] { w.keep(key, j!({ "job_id": id, "run_id": 3, "repo": "acme/app", "state": "done", "at_ms": at, "installation_id": 42, "cloud": "aws-on-demand", "ran": if id == 7 { 8 } else { 7 } })) }
+    for (key, id, at) in [("job:7", 7, T - 3_000), ("job:8", 8, T - 4_000)] { w.keep(key, j!({ "job_id": id, "run_id": 3, "repo": "acme/app", "state": "done", "at_ms": at, "installation_id": 42, "cloud": "aws-on-demand", "seen_in_progress": true, "ran": if id == 7 { 8 } else { 7 } })) }
     w.job(1, 1, "done", j!({ "at_ms": T - 2_000 }));
     w.job("1-r1", 1, "done", j!({ "at_ms": T - 1_000, "gitea_again": 1 }));
     w.job(2, 2, "done", j!({ "at_ms": T - 5_000 }));
@@ -521,9 +525,9 @@ fn giteas_jobs_are_listed_among_the_others() {
     let ids = |q: &str, c: &Config| { let r = w.ask(c, "GET", &format!("/jobs{q}"), j!({})); assert_eq!(r.status, 200, "{}", r.body_text()); json(&r)["jobs"].as_array().unwrap().iter().map(|j| j["job_id"].as_u64().unwrap()).collect::<Vec<_>>() };
     assert_eq!(ids("", &c).len(), 5);
     // (After the last time it was queued.)
-    assert_eq!(ids("?starting_after=1", &c).len(), 4);
-    assert_eq!(w.ask(&without(&c), "GET", "/jobs?starting_after=1", j!({})).status, 400);
-    assert_eq!(w.ask(&c, "GET", "/jobs?starting_after=12", j!({})).status, 400);
+    assert_eq!(ids("?after=1", &c).len(), 4);
+    assert_eq!(w.ask(&without(&c), "GET", "/jobs?after=1", j!({})).status, 404);
+    assert_eq!(w.ask(&c, "GET", "/jobs?after=12", j!({})).status, 404);
     assert_eq!(w.ask(&c, "GET", "/status", j!({})).status, 200);
 }
 
@@ -607,7 +611,9 @@ fn giteas_repositories_and_runners_follow_a_move_and_leaving_takes_them_out() {
     w.keep("moved_to", "https://moved.acme.example".into());
     assert_eq!(w.told(&c, w.lab.queued(1)), "taken");
     assert!(w.lab.clouds.headers.borrow().last().unwrap().1.iter().any(|(k, _)| k == "x-gitea-signature") && w.record(1).is_null());
-    assert_eq!(w.send(&c, w.lab.queued(1).with_header("x-gitea-signature", "0")).status, 401);
+    let mut forged = w.lab.queued(1);
+    forged.body.push(b' ');
+    assert_eq!(w.send(&c, forged).status, 401);
 }
 
 /// Each of these, for the sweep at the end of `plane.rs`.
