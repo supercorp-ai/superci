@@ -1379,6 +1379,9 @@ fn a_servers_first_computer_is_let_in_with_its_code_once() {
     let there = (200, json!({ "ok": true, "plane": "abc123def456" }));
     assert_eq!(join(&ci, &format!(" {code}\n"), &name, &key), there);
     assert_eq!((ci.get(&key, "/me").1["role"].as_str(), ci.get(&key, "/me").1["id"].as_str()), (Some("admin"), Some(name.as_str())));
+    // (That it was used is kept for an hour, as the code was.)
+    let used = ci.store.until.borrow().iter().filter(|(k, _)| k.starts_with("pcode:")).map(|(_, until)| *until).collect::<Vec<_>>();
+    assert!(used.len() == 1 && used[0] >= T + 3_600_000 && used[0] <= ci.now.0.get() + 3_600_000, "{used:?}");
     // Another with the same code is not; the same one is there already, should its answer have been lost.
     assert_eq!(said(&join(&ci, &code, &key_named(30, "OTHER"), &long("o"))), (404, "This code is over, or was used already"));
     assert_eq!((join(&ci, &code, &name, &key), ci.kept.as_ref().unwrap().settings().len()), (there.clone(), 1));

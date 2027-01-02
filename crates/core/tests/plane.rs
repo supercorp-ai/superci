@@ -874,11 +874,13 @@ fn a_machine_at_aws_that_is_gone_before_its_job_began_is_replaced_once_aws_says_
         block_on(plane.handle(webhook("queued", None)));
         let asked = |action: &str| clouds.0.calls.borrow().iter().filter(|c| c.2.contains(&format!("Action={action}"))).map(|c| c.2.clone()).collect::<Vec<_>>();
         assert_eq!((asked("RunInstances").len(), job(&store, 7)["machine_id"].as_str()), (1, Some("i-0abc")));
-        // In its first minute it may still be coming up: AWS is not asked.
-        clock.0.set(clock.0.get() + 60_000);
-        block_on(plane.alarm()).unwrap();
-        assert_eq!((asked("RunInstances").len(), asked("DescribeInstances").len()), (1, 0), "{says:?}");
-        clock.0.set(clock.0.get() + 60_000);
+        // In its first minute and a half it may still be coming up: AWS is not asked.
+        for later in [60_000, 30_000] {
+            clock.0.set(clock.0.get() + later);
+            block_on(plane.alarm()).unwrap();
+            assert_eq!((asked("RunInstances").len(), asked("DescribeInstances").len()), (1, 0), "{says:?}");
+        }
+        clock.0.set(clock.0.get() + 30_000);
         block_on(plane.alarm()).unwrap();
         let j = job(&store, 7);
         assert_eq!((asked("RunInstances").len(), j["retries"].as_u64().unwrap_or(0), j["state"].as_str()), if replaced { (2, 1, Some("launched")) } else { (1, 0, Some("launched")) }, "{says:?}: {j}");
@@ -3255,6 +3257,12 @@ fn jobs_nothing_here_can_run_fail_at_once() {
     assert!(f.len() == 1 && f[0].starts_with(&format!("start superci-{PLANE_ID}-1-x fail JITCONFIG+/= ")) && f[0].ends_with(" 1cpu 4gb 8disk"), "{f:?}");
     let line = String::from_utf8(STANDARD.decode(f[0].split(' ').nth(4).unwrap()).unwrap()).unwrap();
     assert_eq!(line, "::error title=SuperCI could not run this job::SuperCI has no Mac taking macOS jobs: `superci-host serve` on a Mac, or runs-on: macos-latest for GitHub's own.");
+    // Windows: the same, with no word of a Mac.
+    run(labelled("queued", 3, "acme/app", None, "superci/os=windows"));
+    let f = fails();
+    let line = String::from_utf8(STANDARD.decode(f[1].split(' ').nth(4).unwrap()).unwrap()).unwrap();
+    assert!(f.len() == 2 && line.contains("nowhere to run") && !line.contains("Mac"), "{line}");
+    own.0.borrow_mut().retain(|c| !c.contains(&format!("superci-{PLANE_ID}-3-")));
     // Refused for its repository (a public one): no failing runner (it could take another repository's job).
     run(labelled("queued", 2, "acme/site-public", None, "superci/os=macos"));
     assert_eq!((job(&store, 2)["state"].as_str(), fails().len()), (Some("failed"), 1));
@@ -4251,7 +4259,7 @@ fn a_job_taken_back_with_nothing_but_spot_in_the_order_says_it_is_run_again_on_s
     // With Modal after AWS in the order, which runs GitHub's jobs: run again there, not said as a spot machine again.
     let mut further = config.clone();
     further.launchers = vec![Launcher { cloud: "modal".into(), url: "https://runners.acme.workers.dev".into() }];
-    further.routing.order = vec![Pool::of("aws"), Pool::of("modal")];
+    further.routing.order = vec![Pool::of("aws"), Pool { off: true, ..Pool::of("aws-on-demand") }, Pool::of("modal")];
     // (With GitLab connected as well: a GitLab job would have only a spot machine again, Modal running no Docker.)
     further.gitlab = Some(superci_core::gitlab::GitLab { url: "https://gitlab.example".into(), token: "glpat-test".into(), hook_secret: "hook-secret-0123456789".into(), id: String::new() });
     // (In a store of its own: no machine taken back yet, so the job starts on a spot machine as the first in the order.)
@@ -4263,6 +4271,15 @@ fn a_job_taken_back_with_nothing_but_spot_in_the_order_says_it_is_run_again_on_s
     block_on(plane.handle(job_event("in_progress", 9, "acme/app", Some(&runner))));
     let said = String::from_utf8(block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/interrupted?runner={runner}&t={token}")))).body).unwrap();
     assert!(said.contains("SuperCI runs the job again by itself") && !said.contains(AGAIN), "{said}");
+    // (Where a rule keeps this repository off Modal, a spot machine is all there is again.)
+    let kept_off = Config { rules: std::sync::Arc::new(House { no_place: vec![("acme/app", "modal")], ..House::default() }), ..further.clone() };
+    let (store, cache) = (Mem::default(), Cache::default());
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &kept_off, cache: &cache, containers: None };
+    block_on(plane.handle(job_event("queued", 10, "acme/app", None)));
+    let (runner, token) = (format!("superci-{PLANE_ID}-10"), job(&store, 10)["notice"].as_str().unwrap_or_default().to_string());
+    block_on(plane.handle(job_event("in_progress", 10, "acme/app", Some(&runner))));
+    let said = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/interrupted?runner={runner}&t={token}")))).body_text();
+    assert!(said.contains(AGAIN), "{said}");
 }
 
 /// Modal's Functions (the `modal-functions` row): a job's runner is a preemptible Modal Function, at Function prices, with
@@ -5816,6 +5833,13 @@ fn no_gpu_allowance_is_said_at_once_even_when_spot_refuses_for_another_reason() 
     assert_eq!((j["state"].as_str(), j["retries"].as_u64().unwrap_or(0)), (Some("failed"), 0), "at once, not after three tries: {j}");
     // The allowance to raise is the on-demand one: spot did not refuse for its allowance.
     assert!(e.starts_with("AWS lets this account run no GPU machines yet") && e.contains("L-DB2E81BA") && !e.contains("L-3819A6DF"), "{e}");
+    // With another job's GPU machine up in that account, the allowance is in use, not none: the job is tried again.
+    let (store, cache) = (Mem::default(), Cache::default());
+    store.0.borrow_mut().insert("job:8".into(), serde_json::json!({ "job_id": 8, "run_id": 4, "repo": "acme/app", "state": "running", "at_ms": 1_790_000_000_000u64, "installation_id": 42, "cloud": "aws-on-demand", "seen_in_progress": true, "machine_id": "i-8", "label": "superci/gpu=any" }).to_string());
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    block_on(plane.handle(labelled("queued", 7, "acme/app", None, "superci/gpu=any")));
+    let j = job(&store, 7);
+    assert!(j["state"] != "failed" && !j.to_string().contains("no GPU machines yet"), "{j}");
 }
 
 thread_local!(static WORKFLOWS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
@@ -7323,7 +7347,12 @@ fn every_event_of_an_outage_is_asked_for_again_however_long_it_was() {
     assert_eq!(looked(back + 20_000), (vec![], Some(60_000)));
     assert_eq!(looked(back + 60_000), (of(151..=300), Some(60_000)));
     assert_eq!(looked(back + 120_000), (of(301..=350), Some(300_000)));
+    let since = || store.0.borrow().get("undelivered:99").cloned();
+    let noted = since();
+    assert!(noted.is_some());
     assert_eq!(looked(back + 420_000), (vec![], Some(300_000)));
+    // (Since when is written down each ten minutes, not at each look.)
+    assert_eq!(since(), noted);
     // Each is marked with when it was asked for, which of its deliveries that was, and the times it failed since others
     // got in: kept for as long as GitHub has the event, and a day.
     assert_eq!(store.0.borrow()["redelivered:g-1"].split(' ').collect::<Vec<_>>(), [&back.to_string(), "3862945000000000003", "0"]);
@@ -15854,8 +15883,9 @@ fn jobs_that_waited_for_a_label_are_started_a_few_at_a_time_and_none_is_lost() {
     sweep(&both, &wakes);
     assert_eq!((started(), kept()), (0, 12));
     down.set(false);
+    wakes.0.borrow_mut().clear();
     sweep(&both, &wakes);
-    assert_eq!((started(), kept()), (10, 2));
+    assert_eq!((started(), kept(), wakes.0.borrow().contains(&1_000)), (10, 2, true));
     sweep(&both, &wakes);
     assert_eq!((started(), kept()), (12, 0));
     // Of an App, and of a GitLab, connected no more.
@@ -15873,6 +15903,11 @@ fn jobs_that_waited_for_a_label_are_started_a_few_at_a_time_and_none_is_lost() {
     assert_eq!((started(), after.1.borrow().iter().filter(|w| *w == "label gone-label:113").count()), (12, 1));
     for _ in 0..2 { block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &after, config: &both, cache: &cache, containers: None }.later(&format!("{PLANE_URL}/webhook"), "label gone-label:113")).unwrap() }
     assert_eq!((started(), kept()), (13, 0));
+    // (Ten are all done at once: nothing is left to come back for in a second.)
+    for id in 121..=130 { queue(id) }
+    wakes.0.borrow_mut().clear();
+    sweep(&both, &wakes);
+    assert_eq!((started(), kept(), wakes.0.borrow().contains(&1_000)), (23, 0, false));
 }
 
 /// A label taken out while jobs of it are under way: they are this CI's all the same. One that waits for its machine
@@ -16012,6 +16047,13 @@ fn a_removed_label_that_others_serve_is_ignored_once_somebody_says_so() {
     sweep(&both);
     waits(10);
     assert_eq!(said(), looked(1));
+    // That another's runner began one is a sign that the label is theirs; that one ended, or was cancelled, is none.
+    let known = || store.0.borrow()["labels-known"].clone();
+    let was = known();
+    on(&dropped, labelled("completed", 11, "acme/app", Some("their-runner"), "superci/cpu=2"));
+    assert_eq!(known(), was);
+    on(&dropped, labelled("in_progress", 12, "acme/app", Some("their-runner"), "superci/cpu=2"));
+    assert_ne!(known(), was);
 }
 
 /// A label put in and taken out between two sweeps, which an idle control plane makes every five minutes: known all the

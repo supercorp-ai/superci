@@ -810,6 +810,7 @@ mod local_tests {
         assert_eq!(answered(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n6\r\n[\"caf\xc3\r\nA\r\n\xa9\",\r\n \"b\"]\r\n1\r\n\n\r\n0\r\n\r\n"), (200, "[\"caf\u{e9}\",\r\n \"b\"]\n".into()));
         assert_eq!(answered(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\n[1,\r\nff\r\n2"), (200, "[1,".into()));
         assert_eq!(answered(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\n[1]"), (200, "[1]".into()));
+        assert_eq!(answered(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"), (200, String::new()));
         assert_eq!(answered(b""), (502, String::new()));
         assert_eq!(local(&Request::new("GET", "http://127.0.0.1:1/")).status, 502);
     }

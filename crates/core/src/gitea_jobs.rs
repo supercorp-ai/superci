@@ -373,7 +373,8 @@ impl<'a> ControlPlane<'a> {
         if now.saturating_sub(asked) < ASKED_MS { return }
         let _ = self.store.put("gitea:untold", now.to_string()).await;
         for (_, j) in self.live_jobs().await.unwrap_or_default() {
-            if j.on_gitea() && !over(&j) && now.saturating_sub(j.at_ms) >= 45_000 { let _ = self.gitea_settle(&j, plane_url).await; }
+            // (Another code host's is none of a Gitea's, see `gitea_settle`.)
+            if !over(&j) && now.saturating_sub(j.at_ms) >= 45_000 { let _ = self.gitea_settle(&j, plane_url).await; }
         }
         let mut each = self.config.giteas();
         loop {

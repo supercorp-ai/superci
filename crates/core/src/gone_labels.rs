@@ -27,7 +27,7 @@ struct Gone { label: String, repo: String, link: String, at_ms: u64, #[serde(def
 pub(super) fn base(label: &str) -> String { label.split('/').next().unwrap_or_default().to_ascii_lowercase() }
 
 /// Whether that can be one of this CI's labels at all.
-pub(super) fn can_be(base: &str) -> bool { base == "superci" || crate::spec::valid_label(base).is_ok() }
+pub(super) fn can_be(base: &str) -> bool { crate::spec::valid_label(base).is_ok() }
 
 /// Whether a label is a route job's (see `route_jobs`): a CI's with `/route` after it, and nothing else.
 pub(super) fn of_a_route(label: &str) -> bool { label.split_once('/').is_some_and(|(_, asked)| asked.eq_ignore_ascii_case("route")) }

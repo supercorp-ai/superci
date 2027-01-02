@@ -344,6 +344,14 @@ pub fn plane_view(plane: &Plane, key: Option<&str>) -> PlaneView {
 
 #[cfg(test)]
 mod tests {
+    /// Of several, the one in use is the one a code host sends jobs to, whichever host that is.
+    #[test]
+    fn the_one_in_use_is_the_one_any_code_host_sends_jobs_to() {
+        let of = |host: &str| PlaneView { online: true, github: host == "github", gitlab: host == "gitlab", gitea: host == "gitea", standby: false, moved_to: None, ..seen(None) };
+        for host in ["github", "gitlab", "gitea"] { assert_eq!(super::in_use(&[of(""), of(host), of("")]), 1, "{host}") }
+        assert_eq!(super::in_use(&[of(""), of("")]), 0);
+    }
+
     /// Another's CI is never taken for a place set up and not used, whichever code host sends it jobs.
     #[test]
     fn a_ci_is_known_by_any_of_its_code_hosts() {

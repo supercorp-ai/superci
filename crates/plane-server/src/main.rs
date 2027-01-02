@@ -305,7 +305,10 @@ mod tests {
         assert!(holds(&f.0.join("file"), Duration::ZERO).unwrap_err().contains("cannot be written"));
         let held = holds(&f.0, Duration::ZERO).unwrap();
         assert!(holds(&f.0, Duration::from_millis(300)).is_err());
-        drop(held);
+        // The one before it is waited for, as it ends (an update, a restart).
+        let ends = std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(300)); drop(held) });
+        drop(holds(&f.0, TAKES_OVER).unwrap());
+        ends.join().unwrap();
         // Where it cannot listen, it does not start.
         assert!(run(&f, &[("SUPERCI_LISTEN", "nowhere")], &["serve"]).unwrap_err().contains("It cannot listen at nowhere"));
     }
