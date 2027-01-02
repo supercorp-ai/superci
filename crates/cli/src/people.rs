@@ -3,6 +3,7 @@
 use crate::host::net;
 use std::time::Duration;
 use crate::Result;
+pub use superci_core::signin::{gitea_id, github_id, place_of};
 
 /// Who that is, as `superci_core::people` keeps them.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -68,12 +69,7 @@ pub fn find(with: &str, api: &str, host: &str, login: &str, token: Option<&str>)
     Ok(Found { id: format!("gl:{host}:{}", v["id"].as_u64().ok_or_else(nobody)?), name: named(&v, &login), login, picture: text(&v, "avatar_url") })
 }
 
-/// Someone on GitHub, for good (one's own GitHub server's people are its own).
-pub fn github_id(host: &str, id: u64) -> String { if host == "github.com" { format!("gh:{id}") } else { format!("gh:{host}:{id}") } }
 
-/// Where a Gitea is, without how it is reached (`git.acme.dev`, `acme.dev/git`), and someone on it, for good.
-pub fn place_of(url: &str) -> &str { url.split_once("://").map_or(url, |(_, at)| at).trim_end_matches('/') }
-pub fn gitea_id(place: &str, id: u64) -> String { format!("gt:{}:{id}", place.replace('/', "_")) }
 
 /// Somebody on github.com, gitlab.com or in a tailnet, as anyone may look them up.
 pub fn anyone(with: &str, login: &str) -> Result<Found> {

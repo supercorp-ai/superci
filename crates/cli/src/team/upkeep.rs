@@ -9,7 +9,8 @@ use superci_core::io::Http;
 use superci_core::people::{Person, Role};
 
 use super::kept::{GitHub, Group, Own, Renewal};
-use super::ways::{Came, Not, With};
+use super::ways::{Came, Not};
+use superci_core::signin::By;
 use super::{lock, now_ms, why, Team, Trouble, DOES_MS, MINUTE};
 use crate::aws::Blocking;
 use crate::cloudflare::plane_send;
@@ -190,7 +191,7 @@ impl Team {
     /// administrator did): signed out here, they show that they are still there by signing in.
     fn asked_of(&self, http: &dyn Http, g: &Group, p: &Person) -> Result<Option<Came>> {
         let Some(r) = lock(&self.state).renewals.get(&p.id).cloned() else { return Ok(None) };
-        let came = g.gives(http, &self.at, With::Renewal(&r.token)).and_then(|(token, renews)| {
+        let came = g.gives(http, &self.at, By::Renewal(&r.token)).and_then(|(token, renews)| {
             self.changes(|s| s.renewals.extend(renews.map(|token| (p.id.clone(), Renewal { token, asked_ms: now_ms() }))));
             g.whose(http, &token, None)
         });

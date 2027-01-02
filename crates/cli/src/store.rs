@@ -57,6 +57,25 @@ pub struct Kept {
     /// that CI's control plane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub joined: Option<Joined>,
+    /// Who works here with the control plane on a server of theirs, where they signed in to it (`superci_core::signin`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<SignedIn>,
+}
+
+/// Somebody signed in to a control plane on a server with GitHub, GitLab or Gitea: who they are to it, what they may do as it
+/// last said, and the key it gave this computer for them.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+pub struct SignedIn {
+    /// Its address, and what they signed in with (`github`).
+    pub at: String,
+    pub with: String,
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub picture: String,
+    pub role: superci_core::people::Role,
+    pub key: String,
+    pub until_ms: u64,
 }
 
 /// A team's CI joined from this computer (`superci join`): where, whose key it works with, and until when.

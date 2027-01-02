@@ -646,7 +646,7 @@ impl Team {
             (ways::GITLAB_DONE, "gitlab") | (ways::GITEA_DONE, "gitea") => {
                 let with = going.what.as_str();
                 let (Some(g), Some(verifier)) = (Group::of(&lock(&self.setup), with), going.verifier.as_deref()) else { return not(&format!("People do not sign in with {} here any more", crate::people::with_name(with))) };
-                match g.came(&http, &self.at, ways::With::Code { code: q("code"), verifier }) { Ok(c) => match if setting_up { Ok(c) } else { self.of_the_group(&g, c) } { Ok(c) => over(self.lets_in(asked, c, with, &next, setting_up)), Err(e) => not(&e) }, Err(e) => or_waits(e) }
+                match g.came(&http, &self.at, superci_core::signin::By::Code { code: q("code"), verifier: Some(verifier) }) { Ok(c) => match if setting_up { Ok(c) } else { self.of_the_group(&g, c) } { Ok(c) => over(self.lets_in(asked, c, with, &next, setting_up)), Err(e) => not(&e) }, Err(e) => or_waits(e) }
             }
             _ => not("What came back is not what was asked for"),
         }

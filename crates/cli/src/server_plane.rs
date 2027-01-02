@@ -3,7 +3,7 @@
 //! itself (`superci_core::keeps`); its program is looked after on its server, and nothing here reaches that.
 use serde_json::{json, Value};
 
-use crate::cloudflare::{health, plane_key, plane_send};
+use crate::cloudflare::{asked_for, health, plane_key, plane_send};
 use crate::plane::Plane;
 use crate::Result;
 
@@ -19,15 +19,17 @@ pub const END: &str = "docker compose down --volumes";
 pub const KEY_DAYS: u64 = 89;
 pub const RENEWED_DAYS: u64 = 80;
 
-/// Why one does not take this computer's key, and the way back in.
-pub fn key_over(url: &str) -> String {
+/// Why one does not take this computer's key (`with`: what it was asked with), and the way back in: as whoever signed in
+/// there came in, or with a code.
+pub fn key_over(url: &str, with: &str) -> String {
+    if asked_for(with, url).0.starts_with(superci_core::people::KEY_PREFIX) { return format!("The sign-in at {url} has ended (its time was over, or someone ended it). Sign in again: `superci join {url}`.") }
     format!("The control plane at {url} does not take this computer's key (it ended, or was taken away). On its server, `{CODE}` prints a code, which lets this computer in again: `superci join {url} --code=CODE`.")
 }
 
 /// What it answered, as an error: its own words, where it said why.
-fn no(url: &str, status: u16, said: &Value) -> String {
+fn no(url: &str, with: &str, status: u16, said: &Value) -> String {
     match (status, said["error"].as_str()) {
-        (401, _) => key_over(url),
+        (401, _) => key_over(url, with),
         (_, Some(why)) => format!("{}.", why.trim_end_matches('.')),
         _ => format!("The control plane at {url} answered {status}."),
     }
@@ -35,7 +37,7 @@ fn no(url: &str, status: u16, said: &Value) -> String {
 
 /// Puts a setting, or (none) takes it away.
 pub fn set(url: &str, key: &str, name: &str, value: Option<&str>) -> Result<()> {
-    match plane_send("POST", url, key, "/config", &json!({ name: value })) { (200, _) => Ok(()), (status, said) => Err(no(url, status, &said)) }
+    match plane_send("POST", url, key, "/config", &json!({ name: value })) { (200, _) => Ok(()), (status, said) => Err(no(url, key, status, &said)) }
 }
 
 /// Whether one takes this computer's key now; none where it does not say (it does not answer, or not as itself).
@@ -55,7 +57,7 @@ pub fn lets_in(url: &str, code: &str, name: &str, key: &str) -> Result<()> {
     match plane_send("POST", url, "", "/join/code", &json!({ "code": code.trim(), "name": name, "key": plane_key(key, url) })) {
         (200, _) => Ok(()),
         (404, _) => Err(format!("That code is over, or was used already. On the server, `{CODE}` prints another.")),
-        (status, said) => Err(no(url, status, &said)),
+        (status, said) => Err(no(url, key, status, &said)),
     }
 }
 
@@ -73,7 +75,7 @@ mod tests {
         let at = superci_testkit::front_refusing("http://127.0.0.1:9", move |_, _| { let (status, said) = *its.lock().unwrap(); Some((status, said.into())) });
         for (answer, put, taken) in [
             ((200, "{}"), None, Some(true)),
-            ((401, r#"{"error":"Not signed in"}"#), Some(key_over(&at)), Some(false)),
+            ((401, r#"{"error":"Not signed in"}"#), Some(key_over(&at, "key")), Some(false)),
             ((400, r#"{"error":"There is no such setting."}"#), Some("There is no such setting.".to_string()), None),
             ((503, "a page of what is in front of it"), Some(format!("The control plane at {at} answered 503.")), None),
         ] {

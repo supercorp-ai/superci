@@ -2,7 +2,7 @@
 //! and their keys (`superci_core::people`). Whoever asks: a computer that looks after the CI, or one of its people from a
 //! computer of theirs.
 use super::*;
-use crate::dashboard::{ago_words, joined, open_link, people_view, server_view};
+use crate::dashboard::{ago_words, joined, open_link, people_view, server_view, signs_in};
 use people_view::People;
 use superci_core::people::{Person, Role};
 
@@ -19,6 +19,7 @@ pub(super) fn join(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
     if let Some(code) = args.get("code") { return with_code(args, code) }
     let root = joins_from(args)?;
     let at = joined::address(args.word(1))?;
+    if let Some(done) = signed_in_there(args, &root, &at, steps)? { return Ok(done) }
     let into = goes_into(&root, &at, args)?;
     if let Some(done) = dry(args, &format!("ask to join the CI at {at}, in {}", into.as_deref().map_or("a new workspace".to_string(), |id| format!("the workspace {id}"))), "/join", &[]) { return Ok(done) }
     let waits = joined::ask(&at)?;
@@ -44,6 +45,45 @@ pub(super) fn join(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
     let mut said = vec![format!("This computer works in {ci} as {who}{}, until {}.", role.map(|r| format!(" ({})", r.name())).unwrap_or_default(), day_of(until / 1000))];
     said.push(if several { format!("It is the workspace {id}: `superci status --workspace={id}`.") } else { "`superci status` says how it stands, `superci help` what there is.".into() });
     Ok(Done { said, data: json!({ "ok": true, "workspace": id, "at": at, "name": called, "person": who, "role": role, "until": day_of(until / 1000) }) })
+}
+
+/// `superci join URL`, where URL is a control plane people sign in to: this computer works with it as whoever signs in there
+/// with the browser. None: nobody signs in there (a team's dashboard, or nothing set up), or no browser is to be opened.
+fn signed_in_there(args: &Args, root: &std::path::Path, at: &str, steps: &mut dyn FnMut(&str)) -> Result<Option<Done>> {
+    let with = args.get("with");
+    if args.has("no-browser") { return if with.is_some() { usage("--with opens the browser, and --no-browser does not: say one of them.") } else { Ok(None) } }
+    let ways = signs_in::ways(at)?;
+    if ways.is_empty() { return with.map_or(Ok(None), |w| Err(Fail::Failed(format!("Nobody signs in to {at} with {} by --with: `superci join {at}` alone says how it is joined.", crate::people::with_name(w))))) }
+    let words = ways.iter().map(|w| w.with.word()).collect::<Vec<_>>().join("|");
+    let way = match (with, ways.as_slice()) {
+        (Some(w), _) => match ways.iter().find(|x| x.with.word() == w) { Some(x) => x, None => return usage(format!("People sign in there with --with={words}.")) },
+        (None, [one]) => one,
+        _ => return usage(format!("Say what you sign in with: `superci join {at} --with={words}`.")),
+    };
+    // (A key comes from there.)
+    let at = server_view::address(at)?;
+    let into = its_workspace(root, &at, args)?;
+    if let Some(done) = dry(args, &format!("sign in to the control plane at {at} with {}, in {}", way.called(), into.as_deref().map_or("a new workspace".to_string(), |id| format!("the workspace {id}"))), "/plane/signin", &[field("at", at.as_str()), field("with", way.with.word())]) { return Ok(Some(done)) }
+    let of = |id: Option<&str>| Dashboard::signed_in(id.map(|id| store::Store::under(root, id)));
+    // (Before the browser is opened for nothing.)
+    of(into.as_deref()).may_sign_in(&at)?;
+    let person = signs_in::in_browser(signs_in::Going::to(&at, way.with), |link| {
+        let how = format!("Sign in with {} in your browser. If it did not open: {link}", way.called());
+        if args.has("json") { eprintln!("{how}") }
+        steps(&format!("{JOB_LINE}{how}"));
+        open_link(link);
+    })?;
+    let called = crate::cloudflare::status(&at, &person.key).and_then(|s| s["name"].as_str().map(str::to_string)).unwrap_or_else(|| "SuperCI".into());
+    let id = into.unwrap_or_else(|| new_workspace(root, &called, &at));
+    let (who, role, until) = (person.name.clone(), person.role, person.until_ms);
+    let mut d = of(Some(&id));
+    let plane = d.signs_in(person)?;
+    d.notes(&called);
+    let several = store::workspaces_in(root).len() > 1;
+    let ci = if called == "SuperCI" { format!("the CI at {}", joined::place(&at)) } else { called.clone() };
+    let of = if several { format!(" --workspace={id}") } else { String::new() };
+    Ok(Some(Done { said: vec![format!("This computer works in {ci} as {who} ({}), until {}{}.", role.name(), day_of(until / 1000), if several { format!(", in the workspace {id}") } else { String::new() }), format!("`superci dashboard{of}` opens its dashboard.")],
+        data: json!({ "ok": true, "workspace": id, "at": at, "plane": plane.plane_id(), "name": called, "person": who, "role": role, "until": day_of(until / 1000) }) }))
 }
 
 /// `superci join URL --code=CODE`: this computer looks after the control plane on a server, let in by the code its program
@@ -106,6 +146,10 @@ fn new_workspace(root: &std::path::Path, called: &str, at: &str) -> String {
 /// What is done with a cloud's sign-in or on the dashboard, said to a computer that joined a team's CI: `superci login`,
 /// `superci dashboard`, `superci server`. None: this workspace looks after its CI itself.
 pub(super) fn elsewhere(d: &Dashboard, args: &Args) -> Option<Result<()>> {
+    // (A team's dashboard has a key of its own, which only a computer that looks after the control plane has made.)
+    if let Some(p) = d.person().filter(|p| args.word(0) == "server" && d.at_first() == Some(p.at.as_str())) {
+        return Some(Err(Fail::Failed(format!("Your team's dashboard is served from a computer let in with a code, not as {}: `superci join {} --code=CODE` (`{}` prints one on its server).", p.name, p.at, superci_core::keeps::CODE))))
+    }
     let j = d.joined()?;
     let Some(at) = &j.dashboard else { return Some(Err(Fail::Failed(j.elsewhere()))) };
     match args.word(0) {
@@ -116,6 +160,59 @@ pub(super) fn elsewhere(d: &Dashboard, args: &Args) -> Option<Result<()>> {
     println!("Your team's dashboard: {at}");
     if !args.has("no-browser") { open_link(at) }
     Some(Ok(()))
+}
+
+// ---- What they sign in with
+
+/// `superci sign_ins`: what people sign in to a control plane on a server of one's own with.
+pub(super) fn sign_ins(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
+    let w = |i: usize| args.word(i);
+    let join = |d: &Dashboard| d.plane_in_use().map(|p| format!("On another computer: superci join {}", p.url()));
+    match (w(1), w(2)) {
+        ("list", _) => {
+            let v = view(&mut signed_in())?;
+            let all = signs_in::set_up(&v);
+            let mut said: Vec<String> = all.iter().map(|(with, at, slug)| format!("{:<8} {at}{}", with.word(), if slug.is_empty() { String::new() } else { format!("  · the App {slug}") })).collect();
+            if said.is_empty() { said.push("Nobody signs in to this control plane: a computer comes in with a code. `superci sign_ins create github OWNER` has GitHub sign people in.".into()) }
+            Ok(Done { said, data: json!({ "sign_ins": all.iter().map(|(with, at, slug)| json!({ "with": with.word(), "at": at, "app": Some(slug).filter(|s| !s.is_empty()) })).collect::<Vec<_>>() }) })
+        }
+        ("create", "github") => {
+            if w(3).is_empty() { return usage("Say whose: `superci sign_ins create github OWNER` (an organization, or your own name).") }
+            let mut d = ready()?;
+            in_use(&d)?;
+            if let Some(done) = dry(args, &format!("have GitHub make an App for {} that people sign in with", w(3)), "/signins/github", &[field("login", w(3)), field("host", args.get("host").unwrap_or_default())]) { return Ok(done) }
+            signs_in::makes_app(&mut d, w(3), args.get("host").unwrap_or_default(), |link| {
+                let how = format!("Create the App on GitHub, in your browser. {link}");
+                if args.has("json") { eprintln!("{how}") }
+                steps(&format!("{JOB_LINE}{how}"));
+                if !args.has("no-browser") { open_link(link) }
+            })?;
+            Ok(Done { said: ["People sign in with GitHub now, once they are added: `superci people create github LOGIN --role=admin`.".to_string()].into_iter().chain(join(&d)).collect(), data: json!({ "ok": true, "with": "github" }) })
+        }
+        ("create", with @ ("gitlab" | "gitea")) => {
+            let called = crate::people::with_name(with);
+            let name = args.get("secret-env").unwrap_or("SUPERCI_CLIENT_SECRET");
+            let (Some(id), Some(url)) = (args.get("client-id"), args.get("url").or((with == "gitlab").then_some("https://gitlab.com"))) else {
+                return usage(format!("Say the application you added on {called}: `superci sign_ins create {with} --url=https://{with}.example.com --client-id=ID`, with its secret in {name}. Its redirect URI is the control plane's address and {}.", superci_core::signin::DONE))
+            };
+            let Some(secret) = std::env::var(name).ok().filter(|t| !t.trim().is_empty()) else { return usage(format!("Give the application's secret by name: {name}. It goes to your control plane, and is not kept on this machine.")) };
+            let mut d = ready()?;
+            in_use(&d)?;
+            apply!(d, args, format!("have people sign in with {called} at {url}"), "/signins/put", &[field("with", with), field("at", url), field("client_id", id), field("client_secret", secret)]);
+            Ok(Done { said: [format!("People sign in with {called} now, once they are added: `superci people create {with} LOGIN --role=admin`.")].into_iter().chain(join(&d)).collect(), data: json!({ "ok": true, "with": with }) })
+        }
+        ("delete", with @ ("github" | "gitlab" | "gitea")) => {
+            let would = format!("have nobody sign in with {} any more (who did stays in)", crate::people::with_name(with));
+            confirmed(args, &would)?;
+            let mut d = ready()?;
+            in_use(&d)?;
+            apply!(d, args, would, "/signins/remove", &[field("with", with)]);
+            Ok(Done { said: vec![format!("Nobody signs in with {} any more.", crate::people::with_name(with))], data: json!({ "ok": true, "with": with }) })
+        }
+        ("create" | "delete", _) => usage(format!("Say which: `superci sign_ins {} github|gitlab|gitea`.", w(1))),
+        ("", _) => usage("`superci sign_ins` takes an operation."),
+        (operation, _) => usage(format!("`{operation}` is not an operation of `superci sign_ins`.")),
+    }
 }
 
 // ---- Its people

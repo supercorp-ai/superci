@@ -52,6 +52,7 @@ const NEEDS: &[(&str, &str, Need)] = &[
     ("POST", "/hosts/join", Need::Nobody), ("POST", "/hosts/join/poll", Need::Nobody), ("POST", "/hosts/leave", Need::Nobody), ("POST", "/hosts/hello", Need::Nobody), ("POST", "/hosts/xcodes/again", Need::Nobody),
     ("*", "/runner/**", Need::Nobody), ("GET", "/cache/**", Need::Nobody), ("POST", "/cache/**", Need::Nobody),
     ("POST", "/join", Need::Nobody), ("POST", "/join/poll", Need::Nobody), ("POST", "/join/code", Need::Nobody),
+    ("GET", "/signin", Need::Nobody), ("GET", "/signin/*", Need::Nobody), ("POST", "/signin/key", Need::Nobody),
 
     ("GET", "/me", Need::Viewer), ("GET", "/status", Need::Viewer), ("GET", "/job", Need::Viewer), ("GET", "/job/log", Need::Viewer), ("GET", "/jobs", Need::Viewer),
     ("GET", "/run", Need::Viewer), ("GET", "/runs", Need::Viewer), ("GET", "/runs/*", Need::Viewer), ("GET", "/runs/*/log", Need::Viewer), ("GET", "/runs/*/artifacts", Need::Viewer),
@@ -235,7 +236,7 @@ pub(crate) fn error(status: u16, said: &str) -> Response { Response::json(&json!
 fn ok(v: Value) -> Result<Response> { Ok(Response::json(&v)) }
 fn body(raw: &[u8]) -> Value { serde_json::from_slice(raw).unwrap_or_default() }
 /// Text somebody gave to be read by others: on one line, and so much of it.
-fn line(v: &Value, most: usize) -> String { v.as_str().unwrap_or_default().chars().filter(|c| !c.is_control()).take(most).collect::<String>().trim().to_string() }
+pub(crate) fn line(v: &Value, most: usize) -> String { v.as_str().unwrap_or_default().chars().filter(|c| !c.is_control()).take(most).collect::<String>().trim().to_string() }
 
 /// What an id begins with: where somebody signs in (GitHub, GitLab, Gitea, Tailscale). Said with everyone (`GET /people`), so
 /// that a dashboard knows what this control plane knows.
@@ -606,6 +607,18 @@ pub async fn poll(store: &dyn Store, now: u64, raw: &[u8]) -> Result<Response> {
     store.delete(&pjoin(&code)).await?;
     let Some(p) = person(store, &id).await?.filter(|p| p.role.is_some()) else { return Ok(error(404, NOT_WAITING)) };
     let Some((key, _)) = made_for(store, now, &p.id, Kind::Device, &j.name, until).await? else { return Ok(error(404, NOT_WAITING)) };
+    ok(json!({ "key": key, "until_ms": until, "person": shown(&p) }))
+}
+
+/// A key for the computer of somebody who signed in at this control plane itself (`signin`): one of the CI's people, or
+/// nobody. `called`: what they signed in with.
+pub async fn signed_in(store: &dyn Store, now: u64, who: &crate::signin::Who, called: &str, name: &str, until: u64) -> Result<Response> {
+    let Some(p) = person(store, &who.id).await?.filter(|p| p.role.is_some()) else {
+        return Ok(error(403, &format!("{} ({} on {called}) is not one of this CI's people. An Admin adds them first", who.name, who.login)))
+    };
+    if let Some(full) = too_many(store, now, &p.id).await? { return Ok(full) }
+    let Some((key, _)) = made_for(store, now, &p.id, Kind::Device, name, until).await? else { return Ok(error(403, "You are not one of this CI's people any more.")) };
+    here(store, now, &p.id).await?;
     ok(json!({ "key": key, "until_ms": until, "person": shown(&p) }))
 }
 

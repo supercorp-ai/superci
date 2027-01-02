@@ -80,6 +80,8 @@ pub struct Config {
     pub more_gitlabs: Vec<GitLab>,
     /// Gitea, when connected (jobs from its repositories' webhooks), and each further connection: the first is in front.
     pub giteas: Vec<crate::gitea::Gitea>,
+    /// What a computer may sign in to it with, where it keeps its settings itself (see `signin`).
+    pub sign_ins: Vec<crate::signin::Application>,
     pub aws_region: Option<String>,
     pub aws_connect_token: Option<String>,
     /// The AWS regions machines go to, in order, set from the dashboard: the next one when a region has no spot
@@ -259,6 +261,7 @@ impl Config {
         let gitea = |v: &str| serde_json::from_str::<crate::gitea::Gitea>(v).ok();
         self.giteas = get("GITEA").and_then(|v| gitea(v)).map(|g| crate::gitea::Gitea { id: String::new(), ..g }).into_iter()
             .chain(named("GITEA_").filter_map(|(_, v)| gitea(v)).filter(|g| crate::gitlab::valid_id(&g.id))).collect();
+        self.sign_ins = crate::signin::applications(&get);
         self.machine = get("MACHINE").and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
         // One per dashboard session: DEVICE_KEY_<expires, unix seconds>_<random>.
         self.device_keys = named("DEVICE_KEY_").filter_map(|(n, v)| Some((n["DEVICE_KEY_".len()..].split('_').next().unwrap_or_default().parse::<u64>().ok()? * 1000, v.clone()))).collect();
@@ -307,6 +310,7 @@ impl Config {
             gitlab: None,
             more_gitlabs: Vec::new(),
             giteas: Vec::new(),
+            sign_ins: Vec::new(),
             more_apps: Vec::new(),
             aws_region: None,
             aws_connect_token: None,
@@ -2708,6 +2712,10 @@ impl<'a> ControlPlane<'a> {
             ("POST", "/keys") => people::make_key(self.store, now, &req.body, &who).await,
             ("DELETE", p) if p.starts_with("/keys/") => people::end_key(self.store, &p["/keys/".len()..], &who).await,
             ("POST", "/join") => people::join(self.store, now, &req.body, &req.network(), req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default(), crate::keeps::nobody_yet(self.config)).await,
+            ("GET", "/signin") => Ok(crate::signin::ways(self.config)),
+            ("GET", crate::signin::DONE) => crate::signin::done(self.config, self.store, self.http, now, &plane_url, &url.query_pairs().into_owned().collect(), req.header("cookie").unwrap_or_default()).await,
+            ("GET", p) if p.starts_with("/signin/") => crate::signin::goes(self.config, self.store, now, &plane_url, &p["/signin/".len()..], &url.query_pairs().into_owned().collect(), &req.network()).await,
+            ("POST", "/signin/key") => crate::signin::key(self.config, self.store, now, &req.body).await,
             ("POST", "/join/poll") => people::poll(self.store, now, &req.body).await,
             ("POST", "/join/approve") => people::approve(self.store, now, &req.body, &who).await,
             // Your own computers: joined by a code a person approves, then asking with their host keys.
@@ -3854,6 +3862,9 @@ impl<'a> ControlPlane<'a> {
         self.numbered(&mut with_machines, false).await;
         let aws = self.aws_connection().await?;
         Ok(Response::json(&serde_json::json!({
+            // (Somebody with a key of theirs: who that is here, and what they may do now.)
+            "you": (who.by == By::Person).then(|| serde_json::json!({ "id": who.id, "name": who.name, "role": who.role })),
+            "sign_ins": self.config.keeps.is_some().then(|| self.config.sign_ins.iter().map(|a| serde_json::json!({ "with": a.with.word(), "at": a.at, "slug": a.slug })).collect::<Vec<_>>()),
             "plane": self.config.plane_id, "label": self.config.label, "labels": self.config.labels(), "name": self.config.name(),
             "app": self.config.app.as_ref().map(|a| serde_json::json!({ "id": a.id, "slug": self.app_slug(a), "owner": a.owner, "org": a.owner_is_org, "host": a.host })),
             "apps": apps,

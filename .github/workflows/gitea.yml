@@ -70,6 +70,15 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: gitea-people
+      # (Signing in uses none of the programs SuperCI carries for providers, and without them it does not compile: empty
+      # ones stand in. The tests that need them have them built, in Test and Coverage.)
+      - name: Stand in for the carried programs
+        run: |
+          cd crates
+          mkdir -p programs-layers/embedded programs-cache/embedded programs-planes/embedded
+          touch programs-layers/embedded/{layers-x86_64,layers-aarch64,plane-modal} \
+            programs-cache/embedded/{cache-x86_64,cache-aarch64,cache-windows.exe,job-x86_64,job-aarch64,job-windows.exe} \
+            programs-planes/embedded/{plane-cloudflare.js,plane-cloudflare.wasm,runners-cloudflare.js,runners-cloudflare.wasm,plane-aws.zip}
       - name: People sign in with it
         env:
           SUPERCI_REAL_GITEA: ${{ matrix.version }}

@@ -45,6 +45,7 @@ pub mod route_lines;
 pub mod rules;
 pub mod runner_service;
 pub mod sandboxes;
+pub mod signin;
 pub mod secrets;
 pub mod settings;
 pub mod vendors;

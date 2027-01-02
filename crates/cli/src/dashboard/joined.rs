@@ -25,12 +25,13 @@ pub(crate) struct Waiting { pub code: String, secret: String, poll_s: u64, until
 /// What was given once it was: the key, with whose it is, and the CI it is for.
 pub(crate) struct Approved { pub joined: Joined, pub plane: Plane, pub called: String, pub role: Option<superci_core::people::Role> }
 
-/// A question to where it joins: its status, and its answer (nothing, where that is not JSON); or why there is none.
-fn asks(at: &str, path: &str, body: &serde_json::Value) -> Result<(u16, serde_json::Value)> {
+/// A question to where it joins (none sent: it is only read): its status, and its answer (nothing, where that is not JSON); or why there is none.
+pub(super) fn asks(at: &str, path: &str, body: Option<&serde_json::Value>) -> Result<(u16, serde_json::Value)> {
     let asked = |as_here: bool| {
         let c = net::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(20)));
         let agent: net::Agent = if as_here { crate::host::trusted_here(c) } else { c }.build().into();
-        agent.post(&crate::aws::stand_in(&format!("{at}{path}"))).header("content-type", "application/json").send(body.to_string())
+        let url = crate::aws::stand_in(&format!("{at}{path}"));
+        match body { Some(b) => agent.post(&url).header("content-type", "application/json").send(b.to_string()), None => agent.get(&url).call() }
     };
     // (Its certificate may be of a company's own authority: this computer's word is taken for it, as its browsers take it.)
     let mut r = asked(false).or_else(|e| if e.to_string().contains("certificate") { asked(true) } else { Err(e) }).map_err(|e| no_answer(at, &e.to_string()))?;
@@ -50,7 +51,7 @@ fn no_answer(at: &str, why: &str) -> String {
 /// Asks to join: a code, for its person to approve.
 pub(crate) fn ask(at: &str) -> Result<Waiting> {
     let name = [computer_name(), "A computer".into()].into_iter().find(|n| !n.is_empty());
-    let (status, v) = asks(at, "/join", &serde_json::json!({ "name": name }))?;
+    let (status, v) = asks(at, "/join", Some(&serde_json::json!({ "name": name })))?;
     match (status, v["code"].as_str(), v["secret"].as_str()) {
         (200, Some(code), Some(secret)) => Ok(Waiting { code: code.into(), secret: secret.into(), poll_s: v["poll_s"].as_u64().unwrap_or(5).clamp(1, 30), until_ms: v["until_ms"].as_u64().unwrap_or(0),
             page: v["at"].as_str().filter(|p| p.starts_with("https://") || p.starts_with("http://")).map(|p| format!("{p}?code={code}")) }),
@@ -62,7 +63,7 @@ pub(crate) fn ask(at: &str) -> Result<Waiting> {
 pub(crate) fn wait(at: &str, w: &Waiting) -> Result<Approved> {
     let v = loop {
         aws::pause(w.poll_s * 1000);
-        match asks(at, "/join/poll", &serde_json::json!({ "code": w.code, "secret": w.secret })) {
+        match asks(at, "/join/poll", Some(&serde_json::json!({ "code": w.code, "secret": w.secret }))) {
             Ok((200, v)) if v["key"].is_string() => break v,
             // (Not yet, or not to be reached for a moment.)
             Ok((202 | 429 | 500..=599, _)) | Err(_) if now_ms() < w.until_ms => continue,
@@ -195,7 +196,7 @@ mod tests {
     #[test]
     fn what_is_answered_half_is_no_ci_joined() {
         let at = superci_testkit::breaks_off();
-        assert!(asks(&at, "/join", &serde_json::Value::Null).is_err_and(|e| e.starts_with(&format!("{at} did not answer: "))));
+        assert!(asks(&at, "/join", Some(&serde_json::Value::Null)).is_err_and(|e| e.starts_with(&format!("{at} did not answer: "))));
         let front = |status: u16, body: &'static str| superci_testkit::front("http://127.0.0.1:1", move |_, _, _, _| (status, body.as_bytes().to_vec()));
         for (page, is) in [("https://ci.acme.dev/join", Some("https://ci.acme.dev/join?code=BCDF-GHJK")), ("javascript:x", None)] {
             let w = ask(&front(200, format!(r#"{{ "code": "BCDF-GHJK", "secret": "s", "at": "{page}" }}"#).leak())).unwrap();

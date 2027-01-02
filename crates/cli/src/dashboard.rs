@@ -75,6 +75,11 @@ pub struct Dashboard {
     about: crate::store::About,
     /// The team's CI this workspace works in as one of its people (see `joined`).
     joined: Option<crate::store::Joined>,
+    /// Who works here with the control plane on a server, where they signed in to it; somebody on their way to; and the App
+    /// being made at GitHub for people to do that with.
+    person: Option<crate::store::SignedIn>,
+    signing: Option<signs_in::Going>,
+    making: Option<signs_in::Making>,
     picture_asked_ms: u64,
     picture_owner: String,
     kept_as: String,
@@ -1474,7 +1479,7 @@ impl Dashboard {
         let modal = modal::Session::from_env();
         Dashboard { key: random_token(24), base: format!("http://localhost:{}", oauth_port()), planes: vec![], selected: 0, looked_cf: false, looked_aws: false, looked_modal: false,
             status_key: Asks::of(folder_key()), status_secret: format!("DEVICE_KEY_{}_{}", now_ms() / 1000 + 12 * 3600, superci_core::crypto::random_id(6).to_uppercase()), keyed: HashSet::new(), deleted: HashSet::new(), #[cfg(feature = "computer")] stepped: None, cf_given: cf.is_some(), modal_given: modal.is_some(), modal_others: vec![], modal_came: false, store: None, named: String::new(), about: Default::default(), picture_asked_ms: 0, picture_owner: String::new(), kept_as: String::new(), kept_plane: None, found: vec![], found_about: HashMap::new(), owners_written: HashMap::new(), hello_sent: HashSet::new(), keep_failed: false, aws_ended: false, cf_ended: false, modal_ended: false, aws_ended_in: vec![], modal_ended_in: vec![], unanswered: vec![], aws_came: false, adding: false, aws_others: vec![], task: None, commanding: false, preloaded: None, notice: None, cf, cf_pending: None, came_back: None, cf_accounts: vec![], aws: None, aws_pending: None, aws_asked_ms: 0, gitlab_shown: String::new(), job_shown: Default::default(), queue_shown: String::new(), provider_shown: String::new(), run_shown: Default::default(), list_shown: Default::default(), modal, modal_pending: None, apart: None, return_to: String::new(), show_setup: None,
-            joined: None, manifest_state: None, github_for: None, github_expected: None, deploying: Arc::new(Mutex::new(None)), deployed: Arc::new(Mutex::new(false)), deployed_to: Arc::new(Mutex::new(None)), moving: Arc::new(Mutex::new(None)), updating: Arc::new(Mutex::new(None)), quotas: HashMap::new(), quotas_for: None, aws_looks: HashMap::new(), aws_look_begun: HashMap::new(), aws_copying: HashMap::new(), aws_looking: Default::default(), aws_behind: HashMap::new(), budget_lifted: HashMap::new(), seen: HashMap::new(), flash: None, views: None, refreshing: false, measured: Arc::default(), aws_missing: Arc::new(Mutex::new(HashMap::new())), answered: HashSet::new(), first_asked: HashMap::new(), last_good: HashMap::new() }
+            joined: None, person: None, signing: None, making: None, manifest_state: None, github_for: None, github_expected: None, deploying: Arc::new(Mutex::new(None)), deployed: Arc::new(Mutex::new(false)), deployed_to: Arc::new(Mutex::new(None)), moving: Arc::new(Mutex::new(None)), updating: Arc::new(Mutex::new(None)), quotas: HashMap::new(), quotas_for: None, aws_looks: HashMap::new(), aws_look_begun: HashMap::new(), aws_copying: HashMap::new(), aws_looking: Default::default(), aws_behind: HashMap::new(), budget_lifted: HashMap::new(), seen: HashMap::new(), flash: None, views: None, refreshing: false, measured: Arc::default(), aws_missing: Arc::new(Mutex::new(HashMap::new())), answered: HashSet::new(), first_asked: HashMap::new(), last_good: HashMap::new() }
     }
 
     /// A dashboard that remembers: with SuperCI's own sign-ins from its folder, kept there again as they change. A
@@ -1521,6 +1526,7 @@ impl Dashboard {
         for p in kept.planes_more { if !d.planes.iter().any(|x| x.plane_id() == p.plane_id()) { d.planes.push(p) } }
         d.kept_plane = kept.plane;
         if let Some(j) = kept.joined { d.works_in(j) }
+        if kept.person.is_some() { d.works_as(kept.person) }
     }
 
     /// A dashboard opened for one thing a person does in the browser.
@@ -1640,6 +1646,7 @@ impl Dashboard {
     pub fn ended_notes(&self) -> Vec<String> {
         let mut notes = vec![];
         if let Some(j) = self.joined.as_ref().filter(|j| j.until_ms < now_ms() + 14 * 86_400_000) { notes.push(format!("This computer's access ends on {}: `superci join {}` asks for more.", day(j.until_ms / 1000), j.at)) }
+        if let Some(p) = self.person.as_ref().filter(|p| p.until_ms < now_ms() + 14 * 86_400_000) { notes.push(format!("This computer's access ends on {}: sign in again, `superci join {}`.", day(p.until_ms / 1000), p.at)) }
         if self.cf_still_ended() { notes.push(format!("The Cloudflare sign-in has expired: what is in Cloudflare was not looked at. {}", sign_in_again("cloudflare"))) }
         // (With no other Modal workspace signed in to, as one; beside others, each by its name.)
         let modal_on = self.modal.is_some() || !self.modal_others.is_empty();
@@ -1741,6 +1748,7 @@ impl Dashboard {
     /// command and the page can never differ. What it said: a page that says one thing, or the note a page shows once.
     pub fn act(&mut self, path: &str, fields: &[(&str, String)]) -> Result<String> {
         SAID.with(|s| s.borrow_mut().take());
+        self.may_do(path)?;
         self.commanding = true;
         let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(fields.iter().map(|(k, v)| (*k, v.as_str()))).finish().into_bytes();
         let req = Req { method: "POST".into(), path: path.into(), query: vec![], cookie: None, last: None, body, host: String::new(), origin: None, fetch_site: None };
@@ -1825,6 +1833,7 @@ impl Dashboard {
             // (The one named is the one a change then acts on: selected, as one found again below is. Else a change
             // to it after another was in use is refused as naming none here.)
             if let Some(i) = self.planes.iter().position(|p| p.plane_id() == v.plane.plane_id()) { self.select(i) }
+            self.notes_person(&v);
             return Ok(Some(v))
         }
         // Nothing to find it again with: as it answers now (not at all, or without taking the key any more).
@@ -1835,6 +1844,7 @@ impl Dashboard {
         }
         // Not known yet, or its key is gone there: found again (and handed the key) with the sign-ins.
         self.keyed.clear();
+        self.person_is_keyed();
         self.discover()?;
         if self.planes.is_empty() { return if self.signed_in_as().is_none() { Err(self.nowhere()) } else { Ok(None) } }
         let views: Vec<PlaneView> = self.planes.iter().map(|p| view::plane_view(p, None)).collect();
@@ -1859,7 +1869,7 @@ impl Dashboard {
     fn key_refused(&self, v: &PlaneView) -> Option<String> {
         if !v.online || v.status.is_some() { return None }
         let said = cloudflare::refused(v.plane.url(), &self.status_key)?;
-        if let Plane::Server { url, .. } = &v.plane { return Some(server_plane::key_over(url)) }
+        if let Plane::Server { url, .. } = &v.plane { return Some(server_plane::key_over(url, &self.status_key)) }
         // (Online, it said a version: one from before versions were said reads as the first.)
         if view::older(v.version.as_deref(), NAMES_SINCE) {
             return Some(format!("The control plane runs SuperCI {}, which reads this computer's key under its old name. Sign in again where it runs ({}) so it is handed that way, or update the control plane (`superci planes update`).", v.version.as_deref().unwrap_or("of an older version"), self.login_said(v)))
@@ -1921,7 +1931,7 @@ impl Dashboard {
         if let Some(j) = &self.joined { return Some(j.said()) }
         let mut at = vec![];
         // (One known by its address is read and changed with a key: with no cloud signed in to, that is a sign-in.)
-        at.extend(self.planes.iter().enumerate().filter(|(i, p)| matches!(p, Plane::Server { .. }) || (*i == 0 && matches!(p, Plane::Given { .. }))).map(|(_, p)| p.place()));
+        at.extend(self.planes.iter().enumerate().filter(|(i, p)| matches!(p, Plane::Server { .. }) || (*i == 0 && matches!(p, Plane::Given { .. }))).map(|(_, p)| self.person_at(p.url()).map_or_else(|| p.place(), |who| format!("{}, at {}", who.name, joined::place(&who.at)))));
         for a in self.aws_accounts() { at.push(format!("AWS account {}", a.account_id)) }
         if self.cf.is_some() { at.push(if self.cf_given { "Cloudflare (a token given for this run)".to_string() } else { "Cloudflare".to_string() }) }
         for m in self.modal_accounts() { at.push(format!("Modal workspace {}", m.workspace)) }
@@ -1934,7 +1944,7 @@ impl Dashboard {
     pub fn create_key(&mut self, name: &str, days: u64, runs: bool) -> Result<(String, u64)> {
         let plane = self.plane()?;
         // (A person's own, made by the control plane: it does what they may.)
-        if self.joined.is_some() { return joined::makes_key(&plane, &self.status_key, name, days, runs) }
+        if self.joined.is_some() || self.person_at(plane.url()).is_some() { return joined::makes_key(&plane, &self.status_key, name, days, runs) }
         let name = name.to_ascii_uppercase();
         if !(1..=24).contains(&name.len()) || !name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) { return Err("A key's name is letters and digits, 24 at most (agent, ci2).".into()) }
         if !(1..=366).contains(&days) { return Err("A key lasts from 1 to 366 days.".into()) }
@@ -2047,13 +2057,15 @@ impl Dashboard {
     /// this dashboard knows no cloud and no control plane, as on a first start.
     fn sign_out(&mut self) -> Result<Vec<String>> {
         let Some(store) = self.store.clone() else { return Ok(vec!["Nothing is kept on this machine (it has no home folder).".into()]) };
-        let mut said: Vec<String> = self.leaves_joined().into_iter().collect();
+        // (Where somebody signed in, their key is ended there; this folder's was never that one's.)
+        let theirs = self.person.as_ref().map(|p| p.at.clone());
+        let mut said: Vec<String> = self.leaves_joined().into_iter().chain(self.leaves_person()).collect();
         if store.read().key.is_some() {
             // From every control plane that has it: the ones listed, and the kept one if it is not among them.
             let mut have: Vec<Plane> = self.planes.iter().filter(|p| !matches!(p, Plane::Seen { .. })).cloned().collect();
             if let Some(k) = self.kept_plane.clone().filter(|k| !have.iter().any(|p| p.plane_id() == k.plane_id())) { have.push(k) }
             // (One on a server took it with a code: it is given back there even where it did not answer a moment ago.)
-            have.retain(|p| matches!(p, Plane::Server { .. }) || self.keyed.contains(p.plane_id()));
+            have.retain(|p| theirs.as_deref() != Some(p.url()) && (matches!(p, Plane::Server { .. }) || self.keyed.contains(p.plane_id())));
             let writer = self.writer();
             for p in have {
                 if before_names(p.url()) { let _ = writer.drop(&p, &old_key_name(&self.status_secret)); }
@@ -2190,6 +2202,7 @@ impl Dashboard {
             aws_ended_in: self.aws_ended_in.clone(),
             modal_ended_in: self.modal_ended_in.clone(),
             joined: self.joined.clone(),
+            person: self.person.clone(),
         }
     }
 
@@ -2197,6 +2210,7 @@ impl Dashboard {
     /// organization's picture: kept beside the sign-ins, so that a list of workspaces can show this one without asking
     /// its control plane.
     fn note_seen(&mut self, views: &[PlaneView]) {
+        views.iter().for_each(|v| self.notes_person(v));
         let Some(v) = views.get(view::in_use(views)).filter(|v| v.status.is_some() && !matches!(v.plane, Plane::Seen { .. })) else { return };
         let st = v.status.clone().unwrap_or_default();
         let apps = status_apps(&st);
@@ -2212,7 +2226,7 @@ impl Dashboard {
         if about.picture_of != self.picture_owner { (about.picture, about.picture_of) = (String::new(), String::new()) }
         // Which computer this session's key is on, said once a session (for the CI's Keys).
         // (Not one that asks with a key the control plane made it: that says where it is by itself.)
-        if self.status_key.own.is_none() && self.hello_sent.insert(v.plane.plane_id().to_string()) {
+        if self.status_key.own.as_ref().is_none_or(|(_, at)| at.trim_end_matches('/') != v.plane.url().trim_end_matches('/')) && self.hello_sent.insert(v.plane.plane_id().to_string()) {
             let _ = cloudflare::plane_post(v.plane.url(), &self.status_key, "/keys/hello", &serde_json::json!({ "device": computer_name() }));
         }
         // Whose jobs it runs, kept in it where its account's sign-in reads it (before anything of this computer's
@@ -2278,8 +2292,8 @@ impl Dashboard {
         let state = req.query.iter().find(|(k, _)| k == "state").map(|(_, v)| v.as_str()).unwrap_or("");
         let is = |s: &str| !state.is_empty() && safe_eq(state.as_bytes(), s.as_bytes());
         match req.path.as_str() {
-            "/oauth/callback" => self.aws_pending.as_ref().is_some_and(|p| is(&p.state)) || self.cf_pending.as_ref().is_some_and(|p| is(&p.state)) || self.came_back.as_ref().is_some_and(|(s, _)| is(s)),
-            "/github/callback" => self.manifest_state.as_ref().is_some_and(|(s, ..)| is(s)),
+            "/oauth/callback" => self.aws_pending.as_ref().is_some_and(|p| is(&p.state)) || self.cf_pending.as_ref().is_some_and(|p| is(&p.state)) || self.came_back.as_ref().is_some_and(|(s, _)| is(s)) || self.signing.as_ref().is_some_and(|g| g.is(state)),
+            "/github/callback" => self.manifest_state.as_ref().is_some_and(|(s, ..)| is(s)) || self.making.as_ref().is_some_and(|m| m.is(state)),
             "/github/installed" => self.github_for.is_some() || self.github_expected.is_some(),
             "/oauth/modal" => self.modal_pending.is_some(),
             _ => false,
@@ -2668,13 +2682,19 @@ impl Dashboard {
         if theirs("aws_ended_in") { (self.aws_ended_in, took) = (on_disk.aws_ended_in.clone(), true) }
         if theirs("modal_ended_in") { (self.modal_ended_in, took) = (on_disk.modal_ended_in.clone(), true) }
         if theirs("key") { if let Some(k) = on_disk.key { self.status_key.becomes(k.value); (self.status_secret, self.keyed, took) = (k.name, k.planes.into_iter().collect(), true) } }
+        // (Somebody signed in, or out, in a terminal: with the control plane they did it at.)
+        if theirs("person") {
+            if let Some(p) = on_disk.plane.iter().chain(&on_disk.planes_more).find(|p| on_disk.person.as_ref().is_some_and(|w| w.at == p.url()) && !self.planes.iter().any(|x| x.plane_id() == p.plane_id())) { self.planes.push(p.clone()) }
+            self.works_as(on_disk.person);
+            took = true;
+        }
         if took {
             self.views = None;
             // What was taken in is as the file has it now: a further change there before this one writes is taken in
             // too (it was taken for this one's own, and the write put it back as it was).
             let mut known = last.clone();
             let now = value(&self.kept());
-            ["aws", "aws_more", "aws_ended", "cloudflare", "cloudflare_ended", "modal", "modal_more", "modal_ended", "aws_ended_in", "modal_ended_in", "key"].into_iter().filter(|f| now[*f] == disk[*f]).for_each(|field| {
+            ["aws", "aws_more", "aws_ended", "cloudflare", "cloudflare_ended", "modal", "modal_more", "modal_ended", "aws_ended_in", "modal_ended_in", "key", "person"].into_iter().filter(|f| now[*f] == disk[*f]).for_each(|field| {
                 // (One the file leaves out, as it leaves out what is not there: left out too.)
                 match (&disk[field], known.as_object_mut()) { (serde_json::Value::Null, Some(o)) => { o.remove(field); } (v, _) => known[field] = v.clone() }
             });
@@ -3290,7 +3310,7 @@ impl Dashboard {
     fn renew_folder_key(&mut self) {
         // (Or a key a control plane gave to this computer by itself: it is that one's alone.)
         if self.status_key.folder.starts_with(cloudflare::FOLDER_KEY) || self.status_key.folder.starts_with(superci_core::people::KEY_PREFIX) { return }
-        let planes: Vec<Plane> = self.planes.iter().filter(|p| !matches!(p, Plane::Seen { .. })).cloned().collect();
+        let planes: Vec<Plane> = self.planes.iter().filter(|p| !matches!(p, Plane::Seen { .. }) && self.person_at(p.url()).is_none()).cloned().collect();
         if planes.is_empty() {
             if self.keyed.is_empty() { self.status_key.becomes(folder_key()) }
             return;
@@ -3304,6 +3324,7 @@ impl Dashboard {
         self.status_secret = name;
         self.status_key.becomes(new);
         self.keyed = planes.iter().map(|p| p.plane_id().to_string()).collect();
+        self.person_is_keyed();
     }
 
     /// Lets every control plane this dashboard can change accept this session's status key. Earlier sessions' keys that
@@ -3322,6 +3343,7 @@ impl Dashboard {
             if let Some(k) = self.store.as_ref().and_then(|s| s.read().key).filter(|k| k.name != self.status_secret && key_until(&k.name) > now_ms() / 1000 + 86_400) {
                 self.status_key.becomes(k.value);
                 (self.status_secret, self.keyed) = (k.name, k.planes.into_iter().collect());
+                self.person_is_keyed();
             }
         }
         let unkeyed = unkeyed(self);
@@ -3579,6 +3601,8 @@ impl Dashboard {
                 self.return_to.clear();
                 Ok(leave(&link, "Modal").with_header("set-cookie", &last_used_cookie("modal")))
             }
+            ("POST", "/plane/server") if field("code").is_empty() => match server_view::address(&field("at")).and_then(|at| self.goes_to_sign_in(&at, "")) { Ok(r) => Ok(r), Err(why) => Ok(message(400, "That server was not connected", &esc(&why))) },
+            ("POST", "/plane/signin") => match server_view::address(&field("at")).and_then(|at| self.goes_to_sign_in(&at, &field("with"))) { Ok(r) => Ok(r), Err(why) => Ok(message(400, "You are not signed in", &esc(&why))) },
             ("POST", "/plane/server") => {
                 let plane = match server_view::address(&field("at")).and_then(|at| self.lets_in(&at, &field("code"))) { Ok(p) => p, Err(why) => return Ok(message(400, "That server was not connected", &esc(&why))) };
                 self.flash = Some(format!("This computer is let in at {}.", plane.url()));
@@ -3911,6 +3935,18 @@ impl Dashboard {
                 self.came_back = Some((q("state").to_string(), "AWS"));
                 Ok(back_to("Signed in with AWS", "Looking for SuperCI in your account…", &self.back_url(&self.return_to)))
             }
+            ("GET", "/oauth/callback") if self.signing.as_ref().is_some_and(|g| g.is(q("state"))) => {
+                let going = self.signing.take().unwrap();
+                let (with, back) = (going.with(), |d: &Dashboard| d.back_url(if d.planes.len() == 1 { "" } else { DEPLOYMENTS }));
+                match going.ends(q("error"), q("code")).and_then(|p| self.signs_in(p)) {
+                    Ok(plane) => {
+                        println!("Signed in to {}.", plane.url());
+                        self.came_back = Some((q("state").to_string(), with));
+                        Ok(back_to(&format!("Signed in with {with}"), "Opening your dashboard…", &back(self)))
+                    }
+                    Err(why) => Ok(message(400, "You are not signed in", &format!(r#"{} <a href="{}">Back to your dashboard</a>"#, esc(&why), esc(&back(self))))),
+                }
+            }
             // The same one again (a browser that asked twice, or its page loaded anew): it is done, and said so.
             ("GET", "/oauth/callback") if self.came_back.as_ref().is_some_and(|(s, _)| safe_eq(q("state").as_bytes(), s.as_bytes())) => {
                 let with = self.came_back.as_ref().map(|(_, with)| *with).unwrap_or_default();
@@ -4082,6 +4118,7 @@ impl Dashboard {
             ("POST", "/plane/move") => {
                 if lock(&self.moving).as_ref().is_some_and(|m| m.result.is_none()) { return Ok(Response::redirect(DEPLOYMENTS)) }
                 let to = self.planes.iter().find(|p| p.plane_id() == field("plane")).cloned().ok_or("That control plane is not known here")?;
+                if let Some(who) = self.person_moves(&to) { return Ok(message(409, "Nothing has changed", &esc(&who))) }
                 let key = self.status_key.clone();
                 // A switch that did not finish (the old one passes jobs on meanwhile): finish it.
                 if let Some(old) = self.planes.iter().find(|p| view::plane_view(p, None).moved_to.as_deref() == Some(to.url())).cloned() {
@@ -4411,6 +4448,17 @@ impl Dashboard {
                 self.github_for = Some(plane.plane_id().to_string());
                 Ok(manifest_form(&target, &manifest))
             }
+            // The App people sign in to a control plane on a server with.
+            ("POST", "/signins/github") => {
+                let back = format!("{}/github/callback", self.base);
+                match self.makes_sign_in_app(&field("login"), &field("host"), &back) { Ok((page, making)) => { self.making = Some(making); Ok(page) } Err(why) => Ok(message(400, "Nothing has changed", &esc(&why))) }
+            }
+            ("GET", "/github/callback") if self.making.as_ref().is_some_and(|m| m.is(q("state"))) => {
+                let making = self.making.take().unwrap();
+                match self.made_sign_in_app(&making, q("code")) { Ok(()) => Ok(back_to("The App is made", "Back to your dashboard…", &self.back_url("?p=signin"))), Err(why) => Ok(message(502, "Nobody can sign in with it yet", &esc(&why))) }
+            }
+            ("POST", "/signins/put") => match self.puts_sign_in(&field("with"), &field("at"), &field("client_id"), &field("client_secret")) { Ok(()) => Ok(Response::redirect("/?p=signin")), Err(why) => Ok(message(400, "Nothing has changed", &esc(&why))) },
+            ("POST", "/signins/remove") => match self.ends_sign_in(&field("with")) { Ok(()) => Ok(Response::redirect("/?p=signin")), Err(why) => Ok(message(400, "Nothing has changed", &esc(&why))) },
             ("GET", "/github/callback") => {
                 let fresh = self.manifest_state.as_ref().is_some_and(|(s, ..)| safe_eq(q("state").as_bytes(), s.as_bytes()));
                 if !fresh { return Ok(message(400, "This App creation has expired", "Start again from the dashboard.")) }
@@ -5763,6 +5811,7 @@ mark();load()})();</script>"#;
             "planes" => (self.planes_page(views), self.deploy_running()),
             "move" => (self.move_page(views), false),
             "update" => (match current.filter(|v| matches!(v.plane, Plane::Server { .. })) { Some(v) => self.server_update_page(v), None => self.planes_page(views) }, false),
+            "signin" => (match current.filter(|v| matches!(v.plane, Plane::Server { .. })) { Some(v) => self.sign_ins_page(v), None => self.planes_page(views) }, false),
             "changes" => (changes_page(views, &views.get(view::in_use(views)).map(|v| self.aws_lacks(v)).unwrap_or_default()), false),
             "workflows" => (self.workflows_page(current), false),
             "images" => (match current { Some(v) => images_view::page(v, &cloudflare::plane_get(v.plane.url(), &self.status_key, "/images"), &self.aws_image_regions(v)), None => self.overview_page(current).0 }, false),
@@ -5803,7 +5852,7 @@ mark();load()})();</script>"#;
 
     fn sidebar_with(section: &str, search: &str) -> String {
         use superci_core::icons::icon;
-        let current = match section { "plane" | "move" | "server" | "update" => "planes", "queue" => "routing", "provider" => "providers", "gitlab" | "gitea" => "repos", "share" | "label" => "settings", "jobs" | "job" | "run" => "runs", s => s };
+        let current = match section { "plane" | "move" | "server" | "update" => "planes", "queue" => "routing", "provider" => "providers", "gitlab" | "gitea" => "repos", "share" | "label" | "signin" => "settings", "jobs" | "job" | "run" => "runs", s => s };
         // (Named also as a label: in the narrow rail only the mark shows, its name on hover.)
         // (A dot beside it while something there needs somebody: the page's live part says where, see `marks`.)
         let link = |id: &str, label: &str, glyph: &str, after: &str| format!(r#"<a href="/?p={id}" aria-current="{}" aria-label="{label}">{}<span>{label}</span>{after}<i class="nav-dot" hidden></i></a>"#, current == id, icon(glyph, current == id));
@@ -7389,7 +7438,7 @@ jobs:
             Plane::Modal { workspace, plane_id, .. } => modal::delete_plane(self.modal_session_of(workspace)?, plane_id)?,
             // (Its program and its data are its server's to end: what it has with providers goes, and this computer's key.)
             Plane::Server { url, .. } => {
-                let _ = server_plane::set(url, &self.status_key.folder, &self.status_secret, None);
+                if self.person_at(url).is_some() { self.leaves_person(); } else { let _ = server_plane::set(url, &self.status_key.folder, &self.status_secret, None); }
                 left.push(format!("Its program and its data are on its server: `{}` there ends both.", server_plane::END));
             }
             Plane::Seen { .. } | Plane::Given { .. } => return Err("Sign in where this control plane runs to delete it.".into()),
@@ -8350,6 +8399,7 @@ mod gitea_view;
 pub(crate) mod joined;
 pub(crate) mod people_view;
 pub(crate) mod server_view;
+pub(crate) mod signs_in;
 mod share_view;
 pub(crate) use keys_view::read_by as key_read_by;
 mod runs_view;
@@ -8622,7 +8672,7 @@ const DEPLOYMENTS: &str = "/?p=planes&inspect=deployments";
 
 fn section_name(section: &str) -> &str {
     match section {
-        s if ["plane", "planes", "move", "all", "changes", "routing", "providers", "provider", "queue", "workflows", "images", "settings", "share", "label", "server", "update", "jobs", "job", "runs", "run", "usage", "repos", "gitlab", "gitea"].contains(&s) => s,
+        s if ["plane", "planes", "move", "all", "changes", "routing", "providers", "provider", "queue", "workflows", "images", "settings", "share", "label", "server", "signin", "update", "jobs", "job", "runs", "run", "usage", "repos", "gitlab", "gitea"].contains(&s) => s,
         _ => "overview",
     }
 }
@@ -11708,7 +11758,10 @@ fn respond(hub: &Hub, req: &Req) -> Response {
         if opened.as_deref() != Some(name.as_str()) { crate::store::note_opened(root, &name); *opened = Some(name.clone()); }
     }
     // (A team's CI joined from here has its pages on the team's dashboard.)
-    if let Some(j) = hub.root.as_ref().and_then(|r| Store::under(r, &name).read().joined) {
+    let kept = hub.root.as_ref().map(|r| Store::under(r, &name).read()).unwrap_or_default();
+    // (Signed in to a control plane on a server: here too they may do what their role says, and the pages are drawn so.)
+    let who = kept.person.filter(|p| kept.plane.as_ref().is_some_and(|x| x.url() == p.at)).map(|p| p.asks());
+    if let Some(j) = kept.joined {
         return match &j.dashboard {
             Some(at) if page => Response::redirect(at),
             Some(at) => message(409, "This CI is on your team's dashboard", &format!(r#"<a href="{0}">{0}</a>. Nothing has changed."#, esc(at))),
@@ -11719,7 +11772,7 @@ fn respond(hub: &Hub, req: &Req) -> Response {
     HERE.with(|h| h.borrow_mut().clone_from(&name));
     // (A page's frame says what the workspace is called before its control plane was asked.)
     if lock(called()).is_empty() { if let Ok(d) = shared.try_lock() { lock(called()).clone_from(&d.about.name); lock(pictured()).clone_from(&d.about.picture) } }
-    let answer = respond_in(&shared, req);
+    let answer = asking::by(who, || respond_in(&shared, req));
     // Where it sends the page on within the dashboard, the workspace goes along.
     if !several { return answer }
     carry(answer, &name)
