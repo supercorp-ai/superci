@@ -47,6 +47,12 @@
     "why": "Gaara is one more provider, with the machine of its own that fits the label.",
     "users": "none: it is used only once it is added, a job reaches it only where somebody put it in the order"
   },
+  "* · promigence machine*": {
+    "was": null,
+    "now": "*",
+    "why": "Promigence is one more provider, with the machine of its own that fits the label.",
+    "users": "none: it is used only once it is added, a job reaches it only where somebody put it in the order"
+  },
   "runner services": {
     "was": [
       "avrea",
@@ -119,6 +125,7 @@
       "machinedev",
       "monkci",
       "namespace",
+      "promigence",
       "runloft",
       "runnersio",
       "sengi",
@@ -131,7 +138,7 @@
       "xenobox",
       "zipline"
     ],
-    "why": "Gaara is one more provider.",
+    "why": "Gaara and Promigence are two more providers.",
     "users": "none: it is used only once it is added, a job reaches it only where somebody put it in the order"
   }
 }
