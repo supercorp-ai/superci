@@ -2,17 +2,23 @@
 //! and their keys (`superci_core::people`). Whoever asks: a computer that looks after the CI, or one of its people from a
 //! computer of theirs.
 use super::*;
-use crate::dashboard::{ago_words, joined, open_link, people_view};
+use crate::dashboard::{ago_words, joined, open_link, people_view, server_view};
 use people_view::People;
 use superci_core::people::{Person, Role};
 
 // ---- Joining
 
+/// Where this computer keeps the CIs it joins, once it is said which.
+fn joins_from(args: &Args) -> Result<std::path::PathBuf> {
+    if args.word(1).is_empty() { return usage("Say where your team's dashboard is: `superci join https://ci.acme.dev`.") }
+    Ok(store::root().ok_or("SuperCI keeps nothing on this machine (it has no home folder), so no CI is joined from it.")?)
+}
+
 /// `superci join URL`: this computer works in a team's CI as whoever approves its code there, in a workspace of its own.
 pub(super) fn join(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
-    if args.word(1).is_empty() { return usage("Say where your team's dashboard is: `superci join https://ci.acme.dev`.") }
+    if let Some(code) = args.get("code") { return with_code(args, code) }
+    let root = joins_from(args)?;
     let at = joined::address(args.word(1))?;
-    let root = store::root().ok_or("SuperCI keeps nothing on this machine (it has no home folder), so no CI is joined from it.")?;
     let into = goes_into(&root, &at, args)?;
     if let Some(done) = dry(args, &format!("ask to join the CI at {at}, in {}", into.as_deref().map_or("a new workspace".to_string(), |id| format!("the workspace {id}"))), "/join", &[]) { return Ok(done) }
     let waits = joined::ask(&at)?;
@@ -38,6 +44,36 @@ pub(super) fn join(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
     let mut said = vec![format!("This computer works in {ci} as {who}{}, until {}.", role.map(|r| format!(" ({})", r.name())).unwrap_or_default(), day_of(until / 1000))];
     said.push(if several { format!("It is the workspace {id}: `superci status --workspace={id}`.") } else { "`superci status` says how it stands, `superci help` what there is.".into() });
     Ok(Done { said, data: json!({ "ok": true, "workspace": id, "at": at, "name": called, "person": who, "role": role, "until": day_of(until / 1000) }) })
+}
+
+/// `superci join URL --code=CODE`: this computer looks after the control plane on a server, let in by the code its program
+/// printed there. (Joined without one, it is a teammate's.)
+pub(super) fn with_code(args: &Args, code: &str) -> Result<Done> {
+    let root = &joins_from(args)?;
+    let at = server_view::address(args.word(1))?;
+    let id = its_workspace(root, &at, args)?;
+    if let Some(done) = dry(args, &format!("let this computer in at the control plane at {at} with that code, in {}", id.as_deref().map_or("a new workspace".to_string(), |id| format!("the workspace {id}"))), "/join/code", &[]) { return Ok(done) }
+    let id = id.unwrap_or_else(|| new_workspace(root, "SuperCI", &at));
+    let mut d = Dashboard::signed_in(Some(store::Store::under(root, &id)));
+    let plane = d.lets_in(&at, code)?;
+    let several = store::workspaces_in(root).len() > 1;
+    let (of, beside) = (if several { format!(" --workspace={id}") } else { String::new() }, d.plane_in_use().is_some_and(|p| p.plane_id() != plane.plane_id()));
+    let said = vec![
+        format!("This computer looks after the control plane at {at}{}.", if several { format!(", in the workspace {id}") } else { String::new() }),
+        if beside { format!("The one in use stays so until you move: `superci planes move {}{of}`.", plane.plane_id()) } else { format!("`superci dashboard{of}` opens its dashboard.") },
+    ];
+    Ok(Done { said, data: json!({ "ok": true, "workspace": id, "at": at, "plane": plane.plane_id(), "in_use": !beside }) })
+}
+
+/// The workspace such a control plane goes into: the one named (also one with a control plane elsewhere, to move from);
+/// the one that looks after it already; the only one, with nothing in it yet. None: a new one.
+fn its_workspace(root: &std::path::Path, at: &str, args: &Args) -> Result<Option<String>> {
+    let var = std::env::var("SUPERCI_WORKSPACE").ok();
+    if let Some(id) = args.get("workspace").or(var.as_deref()).map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()) { store::valid_id(&id)?; return Ok(Some(id)) }
+    let kept = |id: &str| store::Store::under(root, id).read();
+    let all = store::workspaces_in(root);
+    let its = |k: store::Kept| k.plane.iter().chain(&k.planes_more).any(|p| matches!(p, Plane::Server { url, .. } if url == at));
+    Ok(all.iter().find(|id| its(kept(id))).cloned().or_else(|| match all.as_slice() { [only] if !kept(only).worth_keeping() => Some(only.clone()), _ => None }))
 }
 
 /// The workspace it goes into: the one named, with no sign-in of its own; the one this CI is joined in already; the only

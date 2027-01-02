@@ -100,6 +100,7 @@ impl Team {
         let (status, v) = plane_send("POST", at, with, "/keys", &json!({ "kind": "server", "name": self.host }));
         match (status, v["key"].as_str(), v["id"].as_str(), v["until_ms"].as_u64()) {
             (200, Some(value), Some(id), Some(until_ms)) => Ok(Own { value: value.into(), id: id.into(), made_ms: now_ms(), until_ms, at: at.into(), plane_id: plane.plane_id().into(), label: plane.place(), before }),
+            (401, ..) if matches!(plane, Plane::Server { .. }) => Err(Trouble::Quiet(format!("it does not take this dashboard's key (it ended, or was taken away). `{}` there prints a code, and `superci join {at} --code=CODE`, run where this dashboard is, lets it in again", crate::server_plane::CODE))),
             (401, ..) => Err(Trouble::Quiet("it does not take this workspace's key yet. Sign in again where it runs, on its page under Providers".into())),
             (429 | 500.., ..) => Err(Trouble::Quiet(why(&v))),
             // (One that keeps no people takes no such key.)

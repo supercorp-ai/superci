@@ -12,7 +12,7 @@ pub const JOB_STATUS: &[&str] = &["passed", "failed", "cancelled", "skipped", "d
 pub const RUN_STATUS: &[&str] = &["passed", "failed", "cancelled", "done", "running"];
 
 /// Where a job came from.
-pub const CODE_HOSTS: &[&str] = &["github", "gitlab", "local"];
+pub const CODE_HOSTS: &[&str] = &["github", "gitlab", "gitea", "local"];
 
 /// A job record's fields that a filter takes (its others are words for people: why, where to read more).
 pub const JOB_FIELDS: &[Field] = &[
@@ -156,7 +156,7 @@ pub fn runs(jobs: &[Value], now_ms: u64) -> Vec<Value> {
         // (The run's own: a job of a workflow it calls is named "caller / job" and comes from that workflow's file;
         // else the first queued. Never which the list happened to give first.)
         let first = rows.iter().min_by_key(|j| (j["name"].as_str().is_some_and(|n| n.contains(" / ")), n(j, "at_ms"), n(j, "job_id"))).copied().unwrap_or(rows[0]);
-        let link = if first["provider"] == "local" { String::new() } else if first["provider"] == "gitlab" { format!("{}/{}/-/pipelines/{}", first["gitlab_url"].as_str().unwrap_or("https://gitlab.com"), k.0, k.1) }
+        let link = if first["provider"] == "local" { String::new() } else if first["provider"] == "gitea" { first["web"].as_str().unwrap_or_default().to_string() } else if first["provider"] == "gitlab" { format!("{}/{}/-/pipelines/{}", first["gitlab_url"].as_str().unwrap_or("https://gitlab.com"), k.0, k.1) }
             else { format!("{}/{}/actions/runs/{}{}", first["github_web"].as_str().unwrap_or("https://github.com"), k.0, k.1, if k.2 > 1 { format!("/attempts/{}", k.2) } else { String::new() }) };
         let mut run = json!({ "id": k.1, "attempt": Some(k.2).filter(|a| *a > 0), "repo": k.0, "workflow": first["workflow"].as_str().filter(|w| !w.is_empty()), "workflow_name": first["workflow_name"].as_str().filter(|w| !w.is_empty()), "branch": first["branch"].as_str().filter(|b| !b.is_empty()),
             "code_host": first["provider"].as_str().filter(|p| !p.is_empty()).unwrap_or("github"), "status": status, "jobs": ids.len(), "job_ids": ids, "created_at": at(Some(first_at)),

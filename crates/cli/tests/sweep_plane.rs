@@ -74,7 +74,7 @@ fn gitlab_job(fault: Fault) -> Outcome {
     let ended = served.gitlab.job(id)["status"].clone();
     out.check(j.as_ref().is_none_or(|j| j["state"] != "done" || j["conclusion"] == ended), || format!("done, but not as GitLab says it ended ({ended}): {}", j.clone().unwrap_or_default()));
     let runners = served.store.under("glrunner:");
-    out.check(runners.is_empty(), || format!("GitLab runners kept long past their machine's time: {runners:?}"));
+    out.check(runners.is_empty() && served.gitlab.runners().is_empty(), || format!("GitLab runners kept long past their machine's time: {runners:?} {:?}", served.gitlab.runners()));
     out
 }
 
@@ -82,6 +82,49 @@ fn gitlab_job(fault: Fault) -> Outcome {
 fn a_gitlab_jobs_life_holds_with_each_call_and_store_operation_failing() {
     let _one = one_at_a_time();
     sweep("a GitLab job's life", gitlab_job);
+}
+
+/// A Gitea job's life: queued, its runner registered, taken, ended.
+fn gitea_job(fault: Fault) -> Outcome {
+    // (Places Gitea's jobs run at: AWS, of which each answer is the test kit's.)
+    let served = serve(|c| {
+        (c.aws_own, c.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())), Some(superci_core::aws::Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: Some("tok".into()), expires_at_ms: u64::MAX }));
+        c.routing.order = vec![superci_core::plane::Pool::of("aws-on-demand")];
+    });
+    served.aws.replaying(include_str!("../fixtures/aws/launch/on-demand.jsonl"), &[]);
+    served.connect_gitea();
+    assert_eq!(ask(&served, "POST", "/gitea/repos", Some(&served.key), Some(json!({ "gitea": "", "repo": superci_testkit::gitea::PATH, "enabled": true }))).0, 200);
+    served.arm(fault);
+    let (id, queued) = served.gitea.queue("tests", &["superci"], served.now_ms());
+    served.gitea_webhook(queued);
+    let key = format!("job:gt{id}");
+    let up = || record(&served, &key).filter(|j| j["state"] == "launched" && j["machine_id"].is_string()).and_then(|j| j["runner_id"].as_u64());
+    let mut runner = up();
+    for _ in 0..5 { if runner.is_some() { break } settle(&served); runner = up() }
+    let took = runner.and_then(|r| served.gitea.take(r, served.now_ms()));
+    let ran = took.is_some();
+    if let Some((_, begun)) = took { served.gitea_webhook(begun); settle(&served); }
+    served.gitea_webhook(served.gitea.finish(id, if ran { "success" } else { "cancelled" }, "ok\n", served.now_ms()));
+    settle(&served);
+    served.later(6 * 86_400_000);
+    served.try_upkeep();
+    served.try_upkeep();
+    let out = Outcome::new(served);
+    let served = &out.served;
+    let j = record(served, &key);
+    out.check(j.is_some(), || "no record of the job: lost".into());
+    out.check(j.as_ref().is_none_or(over), || format!("the job is left as it was: {}", j.clone().unwrap_or_default()));
+    let ended = served.gitea.job(id)["conclusion"].clone();
+    out.check(j.as_ref().is_none_or(|j| j["state"] != "done" || j["conclusion"] == ended), || format!("done, but not as Gitea says it ended ({ended}): {}", j.clone().unwrap_or_default()));
+    let runners = served.store.under("gtrunner:");
+    out.check(runners.is_empty() && served.gitea.runners().is_empty(), || format!("Gitea runners kept long past their machine's time: {runners:?} {:?}", served.gitea.runners()));
+    out
+}
+
+#[test]
+fn a_gitea_jobs_life_holds_with_each_call_and_store_operation_failing() {
+    let _one = one_at_a_time();
+    sweep("a Gitea job's life", gitea_job);
 }
 
 /// Each answer of the control plane's that refused or failed says why.

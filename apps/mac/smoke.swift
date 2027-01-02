@@ -220,11 +220,17 @@ open()
 must("it is back", wait { window().map(whole) ?? false })
 
 say("Its window in the Dock, and SuperCI opened again")
-if let p = running(), let w = (value(AXUIElementCreateApplication(p), kAXWindowsAttribute) as? [AXUIElement])?.first { AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanTrue) }
-must("the window is gone", wait(5) { window() == nil })
+// (Asked once it has settled, and once alone: macOS has SuperCI wait for the Dock, which on a machine just started can
+// take ten seconds, and until it answers SuperCI says nothing of its windows. What it says of itself is read: its small
+// picture in the Dock can be a window of its own on the screen.)
+rest(1)
+func ownWindow() -> AXUIElement? { running().flatMap { (value(AXUIElementCreateApplication($0), kAXWindowsAttribute) as? [AXUIElement])?.first } }
+func inTheDock() -> Bool? { ownWindow().flatMap { value($0, kAXMinimizedAttribute) as? Bool } }
+must("it is asked to go there", wait { ownWindow().map { AXUIElementSetAttributeValue($0, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success } ?? false })
+must("the window is there", wait(40) { inTheDock() == true })
 rest(1)
 open()
-must("it is back", wait { window().map(whole) ?? false })
+must("it is back", wait(40) { inTheDock() == false && window().map(whole) ?? false })
 quit()
 
 say("A link of the dashboard's that starts SuperCI")

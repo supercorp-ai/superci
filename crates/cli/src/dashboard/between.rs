@@ -10,7 +10,7 @@ pub enum Came {
     Needs(&'static str),
     /// It can go on, and was only looked at: what the CI is called and where its own control plane is, how many jobs run
     /// now, whose runners come along, and what else is connected.
-    Can { name: String, place: String, running: usize, comes: Vec<String>, aws: bool, github: bool, gitlab: bool },
+    Can { name: String, place: String, running: usize, comes: Vec<String>, aws: bool, github: bool, gitlab: bool, gitea: bool },
     /// Moved: what stayed behind, in words. (Moved before: nothing more to do, and nothing to say.)
     Moved(Vec<String>),
 }
@@ -30,6 +30,7 @@ fn moves(d: &mut Dashboard, other: Given, comes: bool, go: Option<&dyn Fn(usize)
     let there = other.plane.ok_or("Which control plane? None was given.")?;
     let Some(own) = d.kept_plane.clone() else { return not("SuperCI looks after no control plane from this computer.".into()) };
     // (Each asked with the key it takes.)
+    let leave = other.leave;
     d.asks_with(Some((other.key, there.url().to_string())));
     let key = d.status_key.clone();
     let (its, theirs) = (view::plane_view(&own, Some(&key)), view::plane_view(&there, Some(&key)));
@@ -47,7 +48,7 @@ fn moves(d: &mut Dashboard, other: Given, comes: bool, go: Option<&dyn Fn(usize)
     if !to.takes_a_move_from(from.plane.url()) {
         return not(if comes { format!("The workspace at {} has a code host already, and a move would replace it. Make another one there, and move to that one.", there.place()) } else { "Your control plane serves a code host already, and a move would replace it. Set up another one, in a workspace of its own.".into() })
     }
-    if comes && !its.serves_its_own() && its.moved_to.as_deref() != Some(there.url()) { return not("Your control plane is in use by nobody: neither GitHub nor GitLab sends it jobs. There is nothing to move.".into()) }
+    if comes && !its.serves_its_own() && its.moved_to.as_deref() != Some(there.url()) { return not("Your control plane is in use by nobody: no code host sends it jobs. There is nothing to move.".into()) }
 
     // Every sign-in the move needs, made sure of before anything is changed.
     let in_aws = match &own { Plane::Aws { account_id, .. } => d.aws_creds_of(account_id).map(|_| ()), _ => Ok(()) };
@@ -57,18 +58,19 @@ fn moves(d: &mut Dashboard, other: Given, comes: bool, go: Option<&dyn Fn(usize)
     let plan = if comes { d.carry_plan(from, to) } else { from.sandboxes().into_iter().map(|s| Carry::Comes(s.word())).collect() };
     if let Some(Carry::NeedsSignIn(p)) = plan.iter().find(|c| matches!(c, Carry::NeedsSignIn(_))) { return Ok(Came::Needs(p)) }
     d.own().check(&own)?;
-    let w = Writer { cf, aws: d.aws.as_mut().and_then(|s| s.credentials().ok()), modal: d.modal.clone(), modals: d.modal_accounts(), aws_all: d.aws_all(), own: d.own() };
+    let w = Writer { cf, aws: d.aws.as_mut().and_then(|s| s.credentials().ok()), modal: d.modal.clone(), modals: d.modal_accounts(), aws_all: d.aws_all(), own: d.own(), key: d.status_key.clone() };
     let old = from.status.clone().unwrap_or_default();
     let cf_account = cf_runners_account(&from.plane, &old, &d.cf_accounts, |a| w.cf.as_ref().and_then(|cf| cf.subdomain(a).ok()));
     if plan.contains(&Carry::Comes("cloudflare")) && cf_account.is_none() { return not("Its Cloudflare runners are in an account that this computer's Cloudflare sign-in does not reach. Run `superci login cloudflare`, then this again.".into()) }
+    if comes && go.is_some() && leave.is_empty() && matches!(own, Plane::Server { .. }) { return not(format!("Its server lets it go: `{}` there prints a token, which goes with the move.", server_plane::LEAVE)) }
     let Some(step) = go else {
         return Ok(Came::Can {
             name: from.name(), place: own.place(), running: from.jobs().iter().filter(|j| ["launching", "launched", "running"].contains(&j["state"].as_str().unwrap_or_default())).count(),
             comes: plan.iter().map(|c| { let (Carry::Comes(p) | Carry::NeedsSignIn(p) | Carry::Cannot(p, _)) = c; cloud_name(p).to_string() }).collect(),
-            aws: from.aws, github: from.github, gitlab: from.gitlab,
+            aws: from.aws, github: from.github, gitlab: from.gitlab, gitea: from.gitea,
         })
     };
-    move_plane(&w, &key, &from.plane, &to.plane, old, &plan, cf_account, None, step).map(Came::Moved)
+    move_plane(&w, &key, &leave, &from.plane, &to.plane, old, &plan, cf_account, None, step).map(Came::Moved)
 }
 
 #[cfg(test)]

@@ -326,7 +326,7 @@ fn online_only_public_documents_and_a_yes_no_health() {
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let run = |r: Request| block_on(plane.handle(r));
     for path in ["/", "/setup?token=x", "/api/status", "/github/start", "/aws/connect"] { assert_eq!(run(get(path)).status, 404, "{path}"); }
-    assert_eq!(json(&run(get("/health"))), serde_json::json!({ "plane": PLANE_ID, "label": "superci", "github": false, "gitlab": false, "installed": false, "aws": false, "runners": false, "version": superci_core::plane::VERSION, "build": superci_core::plane::BUILD }));
+    assert_eq!(json(&run(get("/health"))), serde_json::json!({ "plane": PLANE_ID, "label": "superci", "github": false, "gitlab": false, "gitea": false, "installed": false, "aws": false, "runners": false, "version": superci_core::plane::VERSION, "build": superci_core::plane::BUILD }));
     assert_eq!(json(&run(get("/.well-known/openid-configuration")))["issuer"], PLANE_URL);
     // Runners without a cloud: a runner of your own computers, or a runner service's row (GitHub's own) in an order.
     let health = |config: &Config| json(&block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.handle(get("/health"))))["runners"].clone();
@@ -363,7 +363,7 @@ fn aws_connects_once_from_the_stack_then_jobs_run_on_spot_machines() {
     let ok = run(report("connect-token-0001", &role));
     assert_eq!((ok.status, json(&ok)["connected"].as_bool()), (200, Some(true)));
     assert_eq!(run(report("connect-token-0001", &role)).status, 409, "the token works once");
-    assert_eq!(json(&run(get("/health"))), serde_json::json!({ "plane": PLANE_ID, "label": "superci", "github": true, "gitlab": false, "installed": true, "aws": true, "runners": true, "version": superci_core::plane::VERSION, "build": superci_core::plane::BUILD }));
+    assert_eq!(json(&run(get("/health"))), serde_json::json!({ "plane": PLANE_ID, "label": "superci", "github": true, "gitlab": false, "gitea": false, "installed": true, "aws": true, "runners": true, "version": superci_core::plane::VERSION, "build": superci_core::plane::BUILD }));
     let sts = clouds.calls.borrow().iter().find(|c| c.1.contains("sts.")).unwrap().1.clone();
     let token = url::Url::parse(&sts).unwrap().query_pairs().find(|(k, _)| k == "WebIdentityToken").unwrap().1.to_string();
     let claims: serde_json::Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(token.split('.').nth(1).unwrap()).unwrap()).unwrap();
@@ -771,6 +771,7 @@ impl Containers for OwnContainers {
     async fn start(&self, name: &str, work: &superci_core::io::Work, _max: u32, size: superci_core::spec::Size) -> io::Result<String> {
         faults::container(name)?;
         let what = match work { superci_core::io::Work::GitHub { jit, .. } => jit.clone(), superci_core::io::Work::GitLab { url, token } => format!("gitlab {url} {token}"),
+            superci_core::io::Work::Gitea { runner, check } => format!("gitea {runner} {}", check.as_deref().unwrap_or("-")),
             superci_core::io::Work::Fail { jit, why } => format!("fail {jit} {why}"),
             superci_core::io::Work::Image { order, from, .. } => format!("image {} {order}", from.as_deref().unwrap_or("new")) };
         self.0.borrow_mut().push(format!("start {name} {what} {}cpu {}gb {}disk", size.cpu, size.ram_gb, size.disk_gb));
@@ -2510,7 +2511,7 @@ fn jobs_at_once_are_twenty_on_cloudflare_unless_set_and_as_many_as_the_account_a
         assert_eq!(job(&store, 21)["state"], last, "{max_jobs:?}");
         if max_jobs.is_none() { assert_eq!(job(&store, 21)["error"], "waiting: Cloudflare runs 20 at once") }
     }
-    assert_eq!((superci_core::plane::jobs_at_once("cloudflare"), superci_core::plane::jobs_at_once("aws"), superci_core::plane::jobs_at_once("modal")), (Some(20), None, None));
+    assert_eq!((superci_core::plane::jobs_at_once("cloudflare", None), superci_core::plane::jobs_at_once("aws", None), superci_core::plane::jobs_at_once("modal", None)), (Some(20), None, None));
     // AWS with no number set: the 21st and the 30th start too.
     let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
     let mut config = Config::new(PLANE_ID.into());
@@ -16819,6 +16820,55 @@ fn route_github(r: &Request, body: &str) -> Option<Response> {
     }
 }
 
+/// Each provider that takes jobs by its own label, alone in the order: with its GitHub App where the repository is, a route
+/// job gives each job a label of that provider's with the CPUs asked at least; without it, none, and it says so with the App's
+/// page. (Every provider of the registry, so that one added later is held to it too.)
+#[test]
+fn a_route_gives_every_providers_own_label_where_its_app_is_and_says_where_it_is_not() {
+    use superci_core::vendors;
+    let there = std::cell::Cell::new("");
+    let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| match (r.method.as_str(), r.url.split('?').next().unwrap_or_default()) {
+        ("POST", u) if u.ends_with("/acquirejob") => answer(200, route_job_message("acme/app", true)),
+        _ if route_github(r, body).is_some() => route_github(r, body),
+        ("GET", "https://api.github.com/orgs/acme/installations") => answer(200, serde_json::json!({ "total_count": 1, "installations": [{ "id": 1, "app_slug": there.get() }] })),
+        ("DELETE", u) if u.contains("/actions/runners/") => Some(Response::new(204, "application/json", "")),
+        _ => None,
+    });
+    // (Once every provider's rows of the registry have begun.)
+    let now = vendors::VENDORS.iter().flat_map(|v| v.labeled()).map(|m| m.from_ms).max().unwrap().max(1_798_300_000_000) + 86_400_000;
+    let mut id = 0;
+    for v in vendors::VENDORS.iter().filter(|v| v.app.is_some()) {
+        for app in v.apps().map(Some).chain([None]) {
+            there.set(app.unwrap_or("somebody-else"));
+            let (store, wakes, cache, clock) = (Mem::default(), Wakes::default(), Cache::default(), MovingClock(std::cell::Cell::new(now)));
+            let mut config = Config::new(PLANE_ID.into());
+            config.app = Some(self::app());
+            config.routing.order = vec![Pool { free: Some(false), monthly_usd: Some(1_000.0), ..Pool::of(v.word) }];
+            config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+            let ask = |r: Request| block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None }.handle(r));
+            // (Looked at, as the dashboard does once it is in the order: which Apps the organization has is read.)
+            assert_eq!(ask(get("/status").with_header("authorization", "Bearer dashboard-session-key-1")).status, 200);
+            // (Its Linux x64 machines, each size once: what a label with no more in it than a size asks for.)
+            let sizes: std::collections::BTreeSet<u32> = v.labeled().filter(|m| m.os == "linux" && m.arch == "x64" && m.gpu.is_none() && !m.by_label_only && m.until_ms.is_none_or(|until| now < until)).map(|m| m.cpu).collect();
+            for cpu in sizes {
+                id += 1;
+                route_lists(&format!("job: superci/provider={}/cpu={cpu}", v.word));
+                clouds.0.calls.borrow_mut().clear();
+                assert_eq!(ask(labelled("queued", id, "acme/app", None, "superci/route")).status, 202);
+                let ended = clouds.0.calls.borrow().iter().rfind(|c| c.1.ends_with("/completejob")).map(|c| serde_json::from_str::<serde_json::Value>(&c.2).unwrap()).unwrap();
+                let out: serde_json::Value = serde_json::from_str(ended["outputs"]["runs-on"]["value"].as_str().unwrap_or("null")).unwrap();
+                let given = out["job"].as_str().and_then(vendors::of_label);
+                match app {
+                    Some(app) => assert!(given.is_some_and(|(its, m)| its.word == v.word && m.os == "linux" && m.arch == "x64" && m.cpu >= cpu), "{} of {cpu} CPUs, with {app}: {ended}", v.word),
+                    None => assert!(given.is_none() && ended.to_string().contains(&format!("{} is not installed on acme", v.name)) && ended.to_string().contains(&format!("/apps/{}", v.app.unwrap())), "{} of {cpu} CPUs: {ended}", v.word),
+                }
+            }
+        }
+    }
+    assert!(id > 50, "{id}");
+}
+
 /// Free only, as a runner service's row is unless set, at one that goes on past its free amount and charges: within its
 /// credit by SuperCI's own count (every month's jobs together, of one given once), and no job at all where nothing is free.
 #[test]
@@ -17752,6 +17802,10 @@ fn slice() -> (usize, usize) {
 
 macro_rules! tests { ($($t:ident),* $(,)?) => { &[$((stringify!($t), $t as fn())),*] } }
 
+/// Gitea's jobs, in a file of their own.
+#[path = "plane/gitea.rs"]
+mod gitea;
+
 /// Every other test of this file, as written, run again for each call to a fake cloud and each store operation it
 /// made, that one failing (a call answered with its service's error, or dropped; a store operation, or a wake asked
 /// of the timer, not answered), then with every call from each on failing, every store operation from each on, and
@@ -18120,13 +18174,14 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
     let stepping = ["a_sandbox_machine_given_another_job_as_it_starts_is_deleted_once_that_job_is_over", "a_limit_on_jobs_at_once_holds_for_jobs_that_start_in_the_same_moment", "a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
-        "a_job_that_runs_and_ends_at_any_step_of_a_sweep_stays_done", "a_machine_whose_job_went_elsewhere_and_whose_runner_takes_another_at_any_step_of_a_sweep_keeps_it", "a_job_whose_runner_took_one_waiting_for_its_machine_gets_one_whatever_step_of_a_sweep_it_was_taken_at", "reassignment_holds_in_every_order_of_githubs_events", "a_waiting_job_taken_by_another_runner_while_its_own_machine_starts_never_ends_that_machine_under_a_third", "a_machine_running_another_legs_job_is_not_ended_when_github_fails_one_answer", "a_machine_that_goes_to_another_job_at_any_step_of_a_sweep_is_not_ended_by_what_the_sweep_read_before", "a_gitlab_job_cancelled_at_any_step_of_its_start_leaves_no_machine_and_no_runner", "every_test_here_holds_with_each_call_and_store_operation_failing",
+        "a_route_gives_every_providers_own_label_where_its_app_is_and_says_where_it_is_not", "a_job_that_runs_and_ends_at_any_step_of_a_sweep_stays_done", "a_machine_whose_job_went_elsewhere_and_whose_runner_takes_another_at_any_step_of_a_sweep_keeps_it", "a_job_whose_runner_took_one_waiting_for_its_machine_gets_one_whatever_step_of_a_sweep_it_was_taken_at", "reassignment_holds_in_every_order_of_githubs_events", "a_waiting_job_taken_by_another_runner_while_its_own_machine_starts_never_ends_that_machine_under_a_third", "a_machine_running_another_legs_job_is_not_ended_when_github_fails_one_answer", "a_machine_that_goes_to_another_job_at_any_step_of_a_sweep_is_not_ended_by_what_the_sweep_read_before", "a_gitlab_job_cancelled_at_any_step_of_its_start_leaves_no_machine_and_no_runner", "every_test_here_holds_with_each_call_and_store_operation_failing",
         "jobs_written_while_one_process_reads_its_live_ones_are_among_them",
         // (And two that go round for an hour with what they ask not answering: each fault is what they are about.)
         "a_job_waits_for_a_provider_that_does_not_answer_and_no_sweep_uses_its_tries_up", "a_job_waits_an_hour_for_github_to_answer",
         // (And one that measures, over a thousand jobs: a fault would only make it slower.)
         "a_busy_request_costs_the_same_however_many_jobs_are_kept_and_fits_what_waits_for_it", "a_filter_few_jobs_hold_is_read_a_bounded_page_at_a_time", "jobs_that_wait_for_hours_cost_little_whatever_they_wait_for_and_start_once_it_is_over", "runs_all_begun_before_a_page_reads_go_on_from_where_its_reading_stopped"];
-    let all: Vec<&str> = include_str!("plane.rs").split("#[test]\nfn ").skip(1).filter_map(|t| t.split('(').next()).collect();
+    let tests: Vec<Swept> = tests.iter().chain(gitea::ALL).copied().collect();
+    let all: Vec<&str> = [include_str!("plane.rs"), include_str!("plane/gitea.rs")].into_iter().flat_map(|f| f.split("#[test]\nfn ").skip(1)).filter_map(|t| t.split('(').next()).collect();
     let missing: Vec<&&str> = all.iter().filter(|t| !stepping.contains(t) && !tests.iter().any(|(n, _)| n == *t)).collect();
     assert!(missing.is_empty(), "tests not in the sweep: {missing:?}");
     if std::env::var("SUPERCI_SWEEP_FAULTS").ok().as_deref() != Some("1") { return }

@@ -57,8 +57,9 @@ fn dotted(page: &str) -> String { format!("[...document.querySelectorAll('nav a'
 fn opened_shows(words: &str) -> String { format!("(document.querySelectorAll('main details.qsec').forEach(d => d.open = true), document.getElementById('job-route') && (document.getElementById('job-route').hidden = false), true) && {}", reads(words)) }
 
 /// What the page's main part shows holds `words`.
-/// Runs' page on its Runs or Jobs view, as its switch says.
-fn on_view(name: &str) -> String { format!(r#"document.querySelector('main nav[aria-label="Runs or jobs"] a[aria-current="true"]') && document.querySelector('main nav[aria-label="Runs or jobs"] a[aria-current="true"]').textContent === {}"#, serde_json::json!(name)) }
+/// Runs' page on its Runs or Jobs view, as its switch says. (The switch says so once pressed: the page is that one
+/// when it is no longer busy. What is pressed before would be the last page's.)
+fn on_view(name: &str) -> String { format!(r#"!document.body.classList.contains('busy') && document.querySelector('main nav[aria-label="Runs or jobs"] a[aria-current="true"]') && document.querySelector('main nav[aria-label="Runs or jobs"] a[aria-current="true"]').textContent === {}"#, serde_json::json!(name)) }
 fn shows(words: &str) -> String { either(words, &|w| format!("document.querySelector('main') && document.querySelector('main').innerText.includes({})", serde_json::json!(w))) }
 
 /// What a person sees of a scenario played on `served`: the jobs list, and each job's page with its state and, when it
@@ -7748,7 +7749,7 @@ fn setting_one_up_and_sign_ins_that_ended_are_said_only_where_they_apply() {
     let home = common::aws_only(&account);
     let (mut child, link) = common::dashboard(&home);
     let said = page(&link, "p=overview&new=1");
-    assert!(said.contains("The always-on part GitHub and GitLab send jobs to") && !said.contains("No SuperCI in your"), "{said}");
+    assert!(said.contains("The always-on part your code hosts send jobs to") && !said.contains("No SuperCI in your"), "{said}");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
     // An AWS sign-in that ended, nothing else kept: no control plane to look at, so nothing to say of it; Settings
@@ -12562,7 +12563,7 @@ mod runs_in_browser {
         let home = common::signed_in(&served);
         let (mut child, link) = common::dashboard(&home);
         let shows = |words: &str| format!("document.querySelector('main') && document.querySelector('main').innerText.includes({})", serde_json::json!(words));
-        let on = |period: &str| format!(r#"document.querySelector('nav.seg-links a[aria-current="true"]') && document.querySelector('nav.seg-links a[aria-current="true"]').textContent === {}"#, serde_json::json!(period));
+        let on = |period: &str| format!(r#"!document.body.classList.contains('busy') && document.querySelector('nav.seg-links a[aria-current="true"]') && document.querySelector('nav.seg-links a[aria-current="true"]').textContent === {}"#, serde_json::json!(period));
         b.goto(&link);
         // The loading cards already have the period links. Wait for the finished run so the first
         // response cannot replace a link between the mouse press and release.
@@ -22310,8 +22311,11 @@ fn every_page_and_dialog_holds_together_at(width: u32, height: u32) {
     // (And another SuperCI that takes the same jobs: said on every page, with a page of its own to end it.)
     let (id, queued) = served.github.queue("lint", "superci", served.now_ms());
     for event in [queued, served.github.start_elsewhere(id, "tryci-gm8muzk538gi-163336578946"), served.github.finish(id, "success", "2026-10-15T10:00:00.0000000Z ok", served.now_ms())] { assert_eq!(served.webhook(event), 202) }
+    // (And a Gitea, whose page lists its repositories.)
+    served.connect_gitea();
     let (mut child, link) = dashboard(&home);
     let (_, pages) = common::crawled(&link);
+    assert!(pages.iter().any(|p| p.contains("p=gitea")), "Gitea's page: {pages:?}");
     assert!(pages.len() >= 15 && pages.iter().any(|p| p.contains("p=label")), "too few pages read: {pages:?}");
     let base = link.split("/?k=").next().unwrap().to_string();
     let phone = width < 768;
@@ -22350,6 +22354,76 @@ fn every_page_and_dialog_holds_together_at(width: u32, height: u32) {
     }
     let _ = child.kill();
     for h in [&home, &checkout] { let _ = std::fs::remove_dir_all(h); }
+    assert!(found.is_empty(), "{} findings:\n{}", found.len(), found.join("\n"));
+}
+
+/// What an AWS account allows, on a phone, while AWS is asked again: what it said last stays readable beside that it is
+/// being asked. (The pages above are seen in it only by chance, where AWS takes its time.)
+#[test]
+fn what_an_aws_account_allows_is_readable_on_a_phone_while_aws_is_asked_again() {
+    let Some(mut b) = Browser::open(390, 844) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|c| {
+        (c.aws_own, c.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())), Some(superci_core::aws::Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: Some("tok".into()), expires_at_ms: u64::MAX }));
+    });
+    let home = signed_in(&served);
+    let (mut child, link) = common::dashboard_with(&home, &[]);
+    b.call("Emulation.setDeviceMetricsOverride", serde_json::json!({ "width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": true })).unwrap();
+    b.goto(&link);
+    b.goto(&format!("{link}&p=provider&id=aws"));
+    b.wait("document.querySelector('#aws-account form[action=\"/aws/look\"] button')");
+    let held = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let still = held.clone();
+    served.aws.during("DescribeVpcs", move || { let end = std::time::Instant::now() + std::time::Duration::from_secs(30); while still.load(std::sync::atomic::Ordering::SeqCst) && std::time::Instant::now() < end { std::thread::sleep(std::time::Duration::from_millis(20)) } });
+    b.eval("document.querySelector('#aws-account form[action=\"/aws/look\"] button').click()");
+    b.wait("document.querySelector('#aws-account .waiting-for')");
+    b.eval(include_str!("design_checks.js"));
+    let said = b.eval("window.superciDesign(document.querySelector('#aws-account'))");
+    held.store(false, std::sync::atomic::Ordering::SeqCst);
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!(said, serde_json::json!([]));
+}
+
+/// The pages of a control plane on a server of one's own, each with its dialogs: where one is connected, the one in use and
+/// one beside it, how it moves there, and how it is updated, behind and up to date. On a phone and a computer, light and dark.
+#[test]
+fn the_pages_of_a_control_plane_on_a_server_hold_together() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let (served, other) = (serve(|_| {}), superci_testkit::serve_as("testplane0002", |_| {}));
+    served.connect_github();
+    let home = common::home(&served);
+    let on = |s: &superci_testkit::Served, id: &str| serde_json::json!({ "Server": { "url": s.url, "plane_id": id, "label": "superci" } });
+    let file = home.join("workspaces/default/sign-ins.json");
+    let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    (kept["plane"], kept["planes_more"]) = (on(&served, superci_testkit::PLANE), serde_json::json!([on(&other, "testplane0002")]));
+    kept["key"]["planes"] = serde_json::json!([superci_testkit::PLANE, "testplane0002"]);
+    // (Signed in where its runners are: they can come along, and it can be let go of.)
+    kept["cloudflare"] = serde_json::json!({ "access": "cloudflare-access-for-tests", "expires_at_ms": 4102444800000u64, "refresh": "cloudflare-refresh-for-tests" });
+    std::fs::write(&file, kept.to_string()).unwrap();
+    let mut found = vec![];
+    for behind in [false, true] {
+        if behind { served.answer_as("0.30.0", &[]) }
+        let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+        let base = link.split("/?k=").next().unwrap().to_string();
+        for (width, height) in [(1300, 900), (390, 844)] {
+            b.call("Emulation.setDeviceMetricsOverride", serde_json::json!({ "width": width, "height": height, "deviceScaleFactor": 1, "mobile": width < 768 })).unwrap();
+            for look in ["light", "dark"] {
+                b.call("Emulation.setEmulatedMedia", serde_json::json!({ "features": [{ "name": "prefers-color-scheme", "value": look }, { "name": "prefers-reduced-motion", "value": "reduce" }] })).unwrap();
+                b.goto(&link);
+                for (page, says) in [("p=server", "No code?"), ("p=update", if behind { "Update to" } else { "Up to date" }), ("p=move&to=testplane0002", if behind { "Move" } else { "Let it go on its server" }), ("p=planes&inspect=deployments", "Your server")] {
+                    b.goto(&format!("{base}/?{page}"));
+                    b.wait(&shows(says));
+                    b.eval(include_str!("design_checks.js"));
+                    let said = b.eval("(() => { const all = window.superciDesign(document.body).map(f => 'page: ' + f);
+                        for (const d of document.querySelectorAll('dialog')) { try { d.showModal() } catch (e) { continue } all.push(...window.superciDesign(d).map(f => 'dialog #' + d.id + ': ' + f)); d.close() }
+                        return all })()");
+                    found.extend(said.as_array().into_iter().flatten().filter_map(|f| f.as_str()).map(|f| format!("{look} {width}px {page}{} \u{b7} {f}", if behind { " (behind)" } else { "" })));
+                }
+            }
+        }
+        let _ = child.kill();
+    }
+    let _ = std::fs::remove_dir_all(&home);
     assert!(found.is_empty(), "{} findings:\n{}", found.len(), found.join("\n"));
 }
 

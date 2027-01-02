@@ -564,7 +564,7 @@ pub fn plane_get(plane_url: &str, key: &str, path: &str) -> Result<Value> {
     // (409: what it cannot do as things stand, said as it is.)
     if r.status().as_u16() == 409 { return Err(format!("{}.", text.trim_end_matches('.'))) }
     if let Some(no) = may_not(r.status().as_u16(), &text) { return Err(no) }
-    if r.status().as_u16() != 200 { return Err(format!("the control plane answered {}: {}", r.status(), text.chars().take(200).collect::<String>())) }
+    if r.status().as_u16() != 200 { return Err(format!("the control plane answered {}: {}", r.status(), text.chars().take(600).collect::<String>())) }
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
@@ -576,8 +576,9 @@ pub fn plane_post(plane_url: &str, key: &str, path: &str, body: &Value) -> Resul
     if let Some(no) = may_not(r.status().as_u16(), &text) { return Err(no) }
     // (With why, where it says that.)
     if r.status().as_u16() != 200 {
-        let why = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["error"].as_str().map(|e| format!(": {e}"))).unwrap_or_default();
-        return Err(format!("the control plane answered {}{why}", r.status()))
+        // (A key it does not take is answered in words alone: why, and the way back.)
+        let why = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["error"].as_str().map(str::to_string)).or_else(|| (r.status().as_u16() == 401).then(|| text.chars().take(600).collect()));
+        return Err(format!("the control plane answered {}{}", r.status(), why.map(|e| format!(": {e}")).unwrap_or_default()))
     }
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }

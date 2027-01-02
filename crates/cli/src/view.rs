@@ -16,6 +16,8 @@ pub struct PlaneView {
     pub runners: bool,
     /// GitLab connected (jobs from its projects' webhooks).
     pub gitlab: bool,
+    /// Gitea connected, the same way.
+    pub gitea: bool,
     /// Where it moved to, once another control plane took over from it; and whether it is taking over (a move to it
     /// under way: not in use yet).
     pub moved_to: Option<String>,
@@ -34,7 +36,9 @@ impl PlaneView {
     pub fn is_before(&self, version: &str) -> bool { self.online && older(self.version.as_deref(), version) }
     pub fn version_name(&self) -> String { self.version.clone().unwrap_or_default() }
     /// Jobs can come (GitHub's App installed, or GitLab connected) and run (a runner provider).
-    pub fn ready(&self) -> bool { self.online && ((self.github && self.installed) || self.gitlab) && self.runners }
+    pub fn ready(&self) -> bool { self.online && self.has_code_host() && self.runners }
+    /// Whether jobs can come from somewhere: GitHub with its App installed, a GitLab or a Gitea.
+    pub fn has_code_host(&self) -> bool { (self.github && self.installed) || self.gitlab || self.gitea }
     /// Where GitLab is, when connected.
     pub fn gitlab_url(&self) -> Option<String> { self.status.as_ref().and_then(|s| s["gitlab"]["url"].as_str().map(str::to_string)) }
     /// Every GitLab connection, the first first: its name (nothing for the first), where it is, its token's scopes
@@ -46,6 +50,11 @@ impl PlaneView {
             Some(list) => list.iter().filter_map(|g| Some((g["id"].as_str().unwrap_or_default().to_string(), g["url"].as_str()?.to_string(), scopes(&g["scopes"])))).collect(),
             None => self.gitlab_url().map(|u| vec![(String::new(), u, scopes(&st["permissions"]["gitlab_scopes"]))]).unwrap_or_default(),
         }
+    }
+    /// Every Gitea connection, the first first: its name (nothing for the first) and where it is. (None: a control plane
+    /// from before there could be one.)
+    pub fn giteas(&self) -> Option<Vec<(String, String)>> {
+        Some(self.status.as_ref()?["giteas"].as_array()?.iter().filter_map(|g| Some((g["id"].as_str()?.to_string(), g["url"].as_str()?.to_string()))).collect())
     }
     /// What the control plane says of a GitLab connection's token (by the connection's name; see `TokenChain::said`).
     pub fn gitlab_token(&self, id: &str) -> Value {
@@ -130,10 +139,10 @@ impl PlaneView {
     /// When AWS last refused a machine by its budget's rule, if it has.
     pub fn budget_stopped_ms(&self) -> Option<u64> { self.status.as_ref().and_then(|s| s["aws_budget_stopped_ms"].as_u64()) }
     /// Whether this control plane keeps a limit for the whole CI and for a cloud account (one from before does not).
-    /// How many jobs a runner of `provider` runs at once when none is set for it: as many as its account allows on a
+    /// How many jobs a runner (by its word) runs at once when none is set for it: as many as its account allows on a
     /// control plane that keeps queues (0.21.1 on: Cloudflare's 20 alone), 20 for each on one from before.
-    pub fn default_jobs_at_once(&self, provider: &str) -> Option<u32> {
-        if self.status.as_ref().is_some_and(|s| s["queues"].is_array()) { superci_core::plane::jobs_at_once(provider) } else { Some(superci_core::plane::CLOUDFLARE_JOBS_AT_ONCE) }
+    pub fn default_jobs_at_once(&self, runner: &str) -> Option<u32> {
+        if self.status.as_ref().is_some_and(|s| s["queues"].is_array()) { superci_core::plane::jobs_at_once(self.records().provider_of(runner), self.routing().account_plan.get(self.records().account_of(runner)).map(String::as_str)) } else { Some(superci_core::plane::CLOUDFLARE_JOBS_AT_ONCE) }
     }
     pub fn account_limits(&self) -> bool { self.status.as_ref().is_some_and(|s| s["account_limits"] == true) }
     /// Whether the control plane keeps free only for a runner and an account (an older one drops it unsaid).
@@ -218,15 +227,21 @@ impl PlaneView {
 /// This dashboard's version: what an update brings a control plane to.
 pub const DASHBOARD_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Whether a control plane is a CI's, by what it says of itself to anyone: a code host sends it jobs, or did before it
+/// moved away; not while it stands by for a move, whatever it was given. One not answering is taken as one.
+pub fn a_ci(health: &serde_json::Value) -> bool {
+    health.is_null() || (health["standby"] != true && (["github", "gitlab", "gitea"].iter().any(|host| health[host] == true) || health["moved_to"].is_string()))
+}
+
 impl PlaneView {
-    /// A CI of its own: GitHub or GitLab sends jobs to it, it has not moved away, and it is not standing by for a
+    /// A CI of its own: GitHub, GitLab or Gitea sends jobs to it, it has not moved away, and it is not standing by for a
     /// move. Another such control plane beside the one in use is another team's: never a place to move to, never
     /// deleted from beside it.
-    pub fn serves_its_own(&self) -> bool { (self.github || self.gitlab) && self.moved_to.is_none() && !self.standby }
+    pub fn serves_its_own(&self) -> bool { (self.github || self.gitlab || self.gitea) && self.moved_to.is_none() && !self.standby }
 
     /// Whether the control plane at `from` may move here: only onto one that serves nothing yet, or back onto the
     /// one it moved from (a move replaces the target's GitHub App and settings).
-    pub fn takes_a_move_from(&self, from: &str) -> bool { !(self.github || self.gitlab) || self.standby || self.moved_to.as_deref() == Some(from) }
+    pub fn takes_a_move_from(&self, from: &str) -> bool { !(self.github || self.gitlab || self.gitea) || self.standby || self.moved_to.as_deref() == Some(from) }
 
     /// Whether stopping the control plane `used` deletes this other one too (true), leaves it without a word
     /// (false), or leaves it and says why. One that `used` moved from always goes with it. With another CI still
@@ -283,7 +298,7 @@ pub fn in_use(views: &[PlaneView]) -> usize {
     }
     let staying: Vec<usize> = (0..views.len()).filter(|i| views[*i].moved_to.is_none()).collect();
     let active: Vec<usize> = staying.iter().copied().filter(|i| !views[*i].standby).collect();
-    active.iter().copied().find(|i| views[*i].online && (views[*i].github || views[*i].gitlab))
+    active.iter().copied().find(|i| views[*i].online && (views[*i].github || views[*i].gitlab || views[*i].gitea))
         .or_else(|| active.first().copied()).or_else(|| staying.first().copied()).unwrap_or(0)
 }
 
@@ -318,7 +333,7 @@ pub fn plane_view(plane: &Plane, key: Option<&str>) -> PlaneView {
         (h, health_ms, said.and_then(|s| s.join().ok()))
     });
     let flag = |k: &str| h.as_ref().is_some_and(|h| h[k] == true);
-    PlaneView { plane: plane.clone(), online: h.is_some(), github: flag("github"), installed: flag("installed"), aws: flag("aws"), runners: flag("runners"), gitlab: flag("gitlab"),
+    PlaneView { plane: plane.clone(), online: h.is_some(), github: flag("github"), installed: flag("installed"), aws: flag("aws"), runners: flag("runners"), gitlab: flag("gitlab"), gitea: flag("gitea"),
         moved_to: h.as_ref().and_then(|h| h["moved_to"].as_str().map(str::to_string)), standby: flag("standby"),
         version: h.as_ref().map(|h| h["version"].as_str().unwrap_or("0.1.0").to_string()),
         status: said.and_then(|(s, status_ms)| {
@@ -329,10 +344,33 @@ pub fn plane_view(plane: &Plane, key: Option<&str>) -> PlaneView {
 
 #[cfg(test)]
 mod tests {
+    /// Another's CI is never taken for a place set up and not used, whichever code host sends it jobs.
+    #[test]
+    fn a_ci_is_known_by_any_of_its_code_hosts() {
+        use serde_json::json;
+        for host in ["github", "gitlab", "gitea"] {
+            assert!(super::a_ci(&json!({ host: true })), "{host}");
+            assert!(!super::a_ci(&json!({ host: true, "standby": true })), "{host}");
+            assert!(!super::a_ci(&json!({ host: false })), "{host}");
+            let of = |host: &str| PlaneView { github: host == "github", gitlab: host == "gitlab", gitea: host == "gitea", ..seen(None) };
+            assert!(of(host).serves_its_own() && !PlaneView { standby: true, ..of(host) }.serves_its_own() && !PlaneView { moved_to: Some("https://new.example".into()), ..of(host) }.serves_its_own() && !of("none").serves_its_own());
+        }
+        assert!(super::a_ci(&serde_json::Value::Null) && super::a_ci(&json!({ "moved_to": "https://new.example" })));
+    }
+
     use super::*;
 
     fn seen(status: Option<Value>) -> PlaneView {
-        PlaneView { plane: Plane::Seen { url: "https://plane.example".into(), plane_id: "aaaaaaaaaaaa".into() }, online: true, github: false, installed: false, aws: false, runners: false, gitlab: false, moved_to: None, standby: false, version: None, status }
+        PlaneView { plane: Plane::Seen { url: "https://plane.example".into(), plane_id: "aaaaaaaaaaaa".into() }, online: true, github: false, installed: false, aws: false, runners: false, gitlab: false, gitea: false, moved_to: None, standby: false, version: None, status }
+    }
+
+    /// Giteas as a control plane says them: none said (from before there could be one), and one said without its address left out.
+    #[test]
+    fn giteas_are_read_as_they_are_said() {
+        let of = |status: Option<Value>| seen(status).giteas();
+        assert_eq!((of(None), of(Some(serde_json::json!({ "gitlabs": [] })))), (None, None));
+        assert_eq!(of(Some(serde_json::json!({ "giteas": [{ "id": "", "url": "https://git.acme.dev" }, { "id": "gtwo" }, { "url": "https://x.dev" }] }))), Some(vec![(String::new(), "https://git.acme.dev".to_string())]));
+        assert_eq!(seen(Some(serde_json::json!({ "gitlabs": [{ "id": "gtwo" }] }))).gitlabs().len(), 0);
     }
 
     /// The order as shown: as kept, then the places connected that it never had; one taken out of it (known to the

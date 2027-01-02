@@ -1,6 +1,6 @@
-//! Daytona, E2B, Freestyle and Blaxel as the control plane and the dashboard find them: machines made, listed and deleted with
+//! Daytona, E2B, Freestyle, Blaxel and Gaara's sandboxes as the control plane and the dashboard find them: machines made, listed and deleted with
 //! a key, a command run in one, and E2B's template. The answers' shapes are each provider's own API description's (read
-//! 2026-12-22; Blaxel's from a real account, 2026-12-23).
+//! 2026-12-22; Blaxel's from a real account, 2026-12-23, and Gaara's, 2027-01-02).
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -8,6 +8,9 @@ use superci_core::io::{Request, Response};
 
 /// The key each of them takes.
 pub const KEY: &str = "sandbox-key-for-tests";
+
+/// One of Gaara's for its sandboxes alone: it may list, keep and delete no snapshot, nor start from one.
+pub const SANDBOXES_ONLY: &str = "sandboxes-only-key-for-tests";
 
 #[derive(Default)]
 struct Kept {
@@ -18,6 +21,12 @@ struct Kept {
     building: u32,
     /// It says making it failed.
     broken: bool,
+    /// What Gaara's machines are started from there, by name, each with its id.
+    gaara: Vec<(String, String)>,
+    /// The plan Gaara says its account is on (none: Pro).
+    gaara_plan: Option<String>,
+    /// How many times Gaara says that a command is still running.
+    gaara_works: u32,
     /// The machines Freestyle keeps to start others from, by name.
     snapshots: Vec<String>,
     failing: Vec<(String, String, u16)>,
@@ -42,6 +51,15 @@ impl Sandboxes {
     /// A call (its method, and a part of its address) answered with this status from now on; `fail_none` clears them.
     pub fn fail(&self, method: &str, part: &str, status: u16) { self.kept.lock().unwrap().failing.push((method.into(), part.into(), status)) }
 
+    /// Gaara's account is on this plan from now on.
+    pub fn gaara_on(&self, plan: &str) { self.kept.lock().unwrap().gaara_plan = Some(plan.into()) }
+
+    /// A command on a machine at Gaara is still running the next `times` it is asked for.
+    pub fn gaara_works(&self, times: u32) { self.kept.lock().unwrap().gaara_works = times }
+
+    /// The names of the snapshots kept at Gaara.
+    pub fn gaara_kept(&self) -> Vec<String> { self.kept.lock().unwrap().gaara.iter().map(|(n, _)| n.clone()).collect() }
+
     pub fn fail_none(&self) { self.kept.lock().unwrap().failing.clear() }
 
     pub(crate) fn answer(&self, r: &Request) -> Option<Response> {
@@ -51,6 +69,7 @@ impl Sandboxes {
             "app.daytona.io" | "proxy.app.daytona.io" => "daytona",
             "api.freestyle.sh" => "freestyle",
             "api.blaxel.ai" => "blaxel",
+            "app.gaara.sh" => "gaara-sandboxes",
             h if h.ends_with(".bl.run") => "blaxel",
             h if h.ends_with(".e2b.app") => "e2b",
             _ => return None,
@@ -66,6 +85,7 @@ impl Sandboxes {
             let frame = |flags: u8, s: &str| [&[flags][..], &(s.len() as u32).to_be_bytes(), s.as_bytes()].concat();
             return Some(Response::new(200, "application/connect+json", [frame(0, &end), frame(2, "{}")].concat()))
         }
+        if word == "gaara-sandboxes" { return Some(kept.at_gaara(r, url.path(), header("authorization"))) }
         if header("authorization") != format!("Bearer {KEY}") && header("x-api-key") != KEY { return ok(401, json!({ "message": "Invalid credentials" })) }
         let path = url.path().to_string();
         let id = path.rsplit('/').next().unwrap_or_default().to_string();
@@ -116,9 +136,62 @@ impl Sandboxes {
     }
 }
 
+impl Kept {
+    /// Gaara's answers, with its codes: a snapshot's name is one's alone, and no machine starts from one that is not there.
+    fn at_gaara(&mut self, r: &Request, path: &str, auth: &str) -> Response {
+        let answer = |status: u16, v: Value| Response::new(status, "application/json", v.to_string());
+        let no = |status: u16, code: &str, said: &str| answer(status, json!({ "code": code, "error": said }));
+        let only = auth == format!("Bearer {SANDBOXES_ONLY}");
+        if !only && auth != format!("Bearer {KEY}") { return no(401, "not_logged_in", "You're not logged in.") }
+        let asks: Value = serde_json::from_slice(&r.body).unwrap_or_default();
+        let parts: Vec<&str> = path.trim_start_matches("/v1/").split('/').collect();
+        if only && (path.contains("/snapshots") || asks["from_snapshot"].is_string()) { return no(403, "key_no_right", "This API key isn't allowed to do that.") }
+        match (r.method.as_str(), parts.as_slice()) {
+            ("GET", ["snapshots"]) => answer(200, json!({ "snapshots": self.gaara.iter().map(|(n, id)| json!({ "id": id, "name": n })).collect::<Vec<_>>() })),
+            ("DELETE", ["snapshots", id]) => { self.gaara.retain(|(_, i)| i != id); answer(200, json!({ "ok": true })) }
+            ("POST", ["sandboxes", _, "snapshots"]) => {
+                let name = asks["name"].as_str().unwrap_or_default().to_string();
+                if self.gaara.iter().any(|(n, _)| *n == name) { return no(409, "name_in_use", "You already have a snapshot with this name.") }
+                self.next += 1;
+                let id = format!("snap_{}", self.next);
+                self.gaara.push((name.clone(), id.clone()));
+                answer(201, json!({ "id": id, "name": name }))
+            }
+            ("POST", ["sandboxes", _, "commands"]) => answer(202, json!({ "command_id": asks["command_id"], "state": "running" })),
+            ("GET", ["sandboxes", _, "commands", id]) if self.gaara_works > 0 => { self.gaara_works -= 1; answer(200, json!({ "command_id": id, "state": "running" })) }
+            ("GET", ["sandboxes", _, "commands", id]) => answer(200, json!({ "command_id": id, "state": "finished", "exit_code": 0, "end_reason": "exited" })),
+            ("POST", ["sandboxes"]) if asks["from_snapshot"].as_str().is_some_and(|s| !self.gaara.iter().any(|(n, _)| n == s)) => no(404, "not_found", "Not found"),
+            ("POST", ["sandboxes"]) => {
+                self.next += 1;
+                let id = format!("gaara{}", self.next);
+                self.machines.insert(id.clone(), ("gaara-sandboxes", asks["labels"]["superci"].as_str().unwrap_or_default().to_string()));
+                answer(201, json!({ "id": id, "state": "running", "labels": asks["labels"], "money": { "plan": { "id": self.gaara_plan.as_deref().unwrap_or("pro") } } }))
+            }
+            ("GET", ["sandboxes"]) => answer(200, json!({ "sandboxes": self.machines.iter().filter(|(_, (w, _))| *w == "gaara-sandboxes").map(|(id, (_, name))| json!({ "id": id, "state": "running", "labels": { "superci": name } })).collect::<Vec<_>>() })),
+            ("DELETE", ["sandboxes", id]) => { self.machines.remove(*id); answer(200, json!({ "ok": true })) }
+            _ => no(404, "not_found", "Not found"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What Gaara refuses: a key it does not know, one for its sandboxes alone at anything kept, a name twice, and a
+    /// machine from what is not there.
+    #[test]
+    fn gaara_starts_from_what_is_kept_there_and_by_a_key_that_may() {
+        let boxes = Sandboxes::default();
+        let ask = |key: &str, method: &str, path: &str, asks: Value| boxes.answer(&Request::new(method, &format!("https://app.gaara.sh/v1/{path}")).with_header("authorization", &format!("Bearer {key}")).with_body(asks.to_string().into_bytes())).unwrap().status;
+        let from = json!({ "from_snapshot": "superci-runner", "labels": { "superci": "superci-abc-1" } });
+        assert_eq!([ask("other", "GET", "sandboxes", json!({})), ask(SANDBOXES_ONLY, "GET", "snapshots", json!({})), ask(SANDBOXES_ONLY, "POST", "sandboxes", from.clone()), ask(KEY, "POST", "sandboxes", from.clone())], [401, 403, 403, 404]);
+        let name = json!({ "name": "superci-runner" });
+        assert_eq!([ask(SANDBOXES_ONLY, "POST", "sandboxes", json!({})), ask(KEY, "POST", "sandboxes/gaara1/snapshots", name.clone()), ask(KEY, "POST", "sandboxes/gaara1/snapshots", name), ask(KEY, "POST", "sandboxes", from)], [201, 201, 409, 201]);
+        assert_eq!((boxes.gaara_kept(), boxes.machines("gaara-sandboxes").len(), ask(KEY, "GET", "elsewhere", json!({}))), (vec!["superci-runner".to_string()], 2, 404));
+        assert_eq!((ask(KEY, "DELETE", "snapshots/snap_2", json!({})), ask(KEY, "DELETE", "sandboxes/gaara1", json!({}))), (200, 200));
+        assert_eq!((boxes.gaara_kept(), boxes.machines("gaara-sandboxes")), (vec![], vec![("gaara3".to_string(), "superci-abc-1".to_string())]));
+    }
 
     /// What E2B refuses of a team without its private beta, so a request it would refuse fails its test here too.
     #[test]

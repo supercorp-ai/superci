@@ -34,10 +34,10 @@ fn mark_in(svg: &str) -> Option<(&str, &str)> {
 fn own_logo(provider: &str) -> Option<(&'static str, &'static [u8])> { superci_core::catalog::provider(provider).and_then(|p| p.logo) }
 fn any_logo(provider: &str) -> Option<(&'static str, &'static [u8])> { superci_core::catalog::logo(provider) }
 
-/// A runner's word as the provider whose logo it shows: AWS's on-demand row as AWS, Modal Functions as Modal, your own
+/// A runner's word as the provider whose logo it shows: AWS's on-demand row as AWS, Modal Functions as Modal, a provider's sandboxes as it, your own
 /// computers as a computer.
 fn same_logo(provider: &str) -> &str {
-    match provider { "computers" => "machine", "aws-on-demand" => "aws", "modal-functions" => "modal", p => p }
+    match provider { "computers" => "machine", "aws-on-demand" => "aws", "modal-functions" => "modal", p => p.strip_suffix("-sandboxes").unwrap_or(p) }
 }
 
 /// Logos drawn dark on nothing (black, or a deep purple): on a white tile, as on the site, so they are seen on dark.
@@ -60,6 +60,8 @@ pub fn logo(provider: &str, size: u32) -> String {
         return format!(r#"<span class="logo" data-p="{provider}" style="width:{size}px;height:{size}px;overflow:hidden"><picture>{dark}<img src="data:{kind};base64,{}" width="{size}" height="{size}" alt=""></picture></span>"#, b64(bytes))
     }
     match provider {
+        // (A server of one's own is nobody's: its icon, as on the control plane's page.)
+        "server" => format!(r#"<span class="logo own-server" data-p="server" style="width:{size}px;height:{size}px">{}</span>"#, superci_core::icons::icon("HardDrives", false)),
         "azure" => format!(r##"<span class="logo" data-p="{provider}" style="width:{size}px;height:{size}px;background:#0078D4"><svg width="{inner}" height="{inner}" viewBox="0 0 24 24"><path d="M9.6 3h5.1L9.4 18.8 4 18.9 9.6 3Zm6 4.4 4.4 12.1H8.9l6.2-1.5-2.9-3.4 3.4-7.2Z" fill="#fff"/></svg></span>"##),
         p => match mark(p) {
             Some((path, color)) => {

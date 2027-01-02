@@ -1,0 +1,356 @@
+{
+  "$schema": "../schema.json",
+  "id": "gaara",
+  "name": "Gaara",
+  "type": "runner-service",
+  "website": "https://gaara.sh",
+  "notes": "Two ways. Its CI, by a label: private repositories only, an organization's or a personal account's: no public repository, no pull request from a fork; a paid plan, and credit bought beside it: the plan's own balance and free credit pay for no CI job; a job names one of its labels and no other. Its sandboxes, by an API key: any repository, paid from the plan's balance, then credit. Neither runs a job that uses Docker, services or a container.",
+  "github_app": "gaara-ci",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "ci": {
+      "url": "https://docs.gaara.sh/ci/",
+      "read_on": "2027-01-01",
+      "quote": "Only this credit pays for CI, not your plan balance and not free credit. … Small gaara-2v 2 4 GB 25 GB $0.00025 Every paid plan … Medium gaara-4v 4 8 GB 50 GB $0.0005 Every paid plan … Large gaara-8v 8 16 GB 100 GB $0.001 Pro, Scale … You pay by the second, from when the sandbox opens until it’s deleted. A sandbox that got no job from GitHub costs nothing. If your credit runs out or you reach your monthly spending limit, running jobs stop. … Jobs that use Docker, services or container don’t run on Gaara. … Pull requests from forks and public repositories don’t run on Gaara. … Starter runs 25 jobs at once, Pro 75 and Scale 250. More jobs wait. … A job runs up to 6 hours."
+    },
+    "plans": {
+      "url": "https://docs.gaara.sh/plans/",
+      "read_on": "2027-01-01",
+      "quote": "You can add it while you have a paid plan. … enter another whole number of dollars from $5 to $100,000."
+    },
+    "llms": {
+      "url": "https://gaara.sh/llms.txt",
+      "read_on": "2027-01-01",
+      "quote": "Machine: Ubuntu 24.04 with Python 3.12, Node.js 26, git, gcc, make, curl and jq. … VMs have no Docker. … Starter: $10 a month. … Pro: $50 a month. … Scale: $250 a month."
+    },
+    "sandboxes": {
+      "url": "https://docs.gaara.sh/cpu-sandboxes/",
+      "read_on": "2027-01-02",
+      "quote": "Small small 2 4 GB 25 GB $0.009 $0.011 … Medium default 4 8 GB 50 GB $0.018 $0.022 … Large large 8 16 GB 100 GB $0.036 $0.044 … With Free, you can create only Small, with 20 GB of disk."
+    },
+    "pricing": {
+      "url": "https://docs.gaara.sh/plans/",
+      "read_on": "2027-01-02",
+      "quote": "We count the exact time and don’t round it up. There’s no minimum charge for a run. … Plan balance – $10 $52.50 $275 … At once, all Small 2 120 400 1,250 … Starts a minute 20 20 45 90 … Longest run without a break 5 hours a day 24 hours 72 hours 7 days"
+    }
+  },
+  "offerings": [
+    {
+      "id": "gaara-2v",
+      "label": "gaara-2v",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 4,
+      "disk_gb": 25,
+      "capabilities": {
+        "docker": false,
+        "sudo": true
+      },
+      "from": "2027-01-01",
+      "source": "ci",
+      "notes": "Its CI page names no Ubuntu: its sandboxes are Ubuntu 24.04 with sudo and no Docker, by its llms.txt. Not tried by us."
+    },
+    {
+      "id": "gaara-4v",
+      "label": "gaara-4v",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 8,
+      "disk_gb": 50,
+      "capabilities": {
+        "docker": false,
+        "sudo": true
+      },
+      "from": "2027-01-01",
+      "source": "ci",
+      "aliases": [
+        "gaara"
+      ],
+      "notes": "Its CI page names no Ubuntu: its sandboxes are Ubuntu 24.04 with sudo and no Docker, by its llms.txt. Not tried by us."
+    },
+    {
+      "id": "gaara-8v",
+      "label": "gaara-8v",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 16,
+      "disk_gb": 100,
+      "capabilities": {
+        "docker": false,
+        "sudo": true
+      },
+      "from": "2027-01-01",
+      "source": "ci",
+      "by_label_only": true,
+      "notes": "Pro and Scale only (on Starter a job for it waits): taken only when a label names it. Its CI page names no Ubuntu: its sandboxes are Ubuntu 24.04 with sudo and no Docker, by its llms.txt. Not tried by us."
+    }
+  ],
+  "plans": [
+    {
+      "id": "free",
+      "name": "Free",
+      "from": "2027-01-01",
+      "source": "llms",
+      "notes": "Sandboxes only, and small ones: 2 at once, 5 hours a day together, a card on the account; no CI jobs."
+    },
+    {
+      "id": "starter",
+      "name": "Starter",
+      "default": true,
+      "from": "2027-01-01",
+      "source": "llms",
+      "notes": "The least a CI job needs. 60 medium sandboxes at once, $10 of balance a month."
+    },
+    {
+      "id": "pro",
+      "name": "Pro",
+      "from": "2027-01-01",
+      "source": "llms",
+      "notes": "200 medium sandboxes at once, $52.50 of balance a month."
+    },
+    {
+      "id": "scale",
+      "name": "Scale",
+      "from": "2027-01-01",
+      "source": "llms",
+      "notes": "625 medium sandboxes at once, $275 of balance a month."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "10",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "starter"
+      },
+      "from": "2027-01-01",
+      "source": "llms",
+      "notes": "Its balance pays for sandboxes, not for CI jobs."
+    },
+    {
+      "fee": "plan",
+      "amount": "50",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2027-01-01",
+      "source": "llms",
+      "notes": "Its balance pays for sandboxes, not for CI jobs."
+    },
+    {
+      "fee": "plan",
+      "amount": "250",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "scale"
+      },
+      "from": "2027-01-01",
+      "source": "llms",
+      "notes": "Its balance pays for sandboxes, not for CI jobs."
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "gaara-2v"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00025",
+      "from": "2027-01-01",
+      "source": "ci"
+    },
+    {
+      "where": {
+        "offering": "gaara-4v"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0005",
+      "from": "2027-01-01",
+      "source": "ci"
+    },
+    {
+      "where": {
+        "offering": "gaara-8v"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.001",
+      "from": "2027-01-01",
+      "source": "ci"
+    },
+    {
+      "where": {
+        "product": "sandbox",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.009",
+      "from": "2027-01-02",
+      "source": "sandboxes",
+      "notes": "From the plan's balance."
+    },
+    {
+      "where": {
+        "product": "sandbox",
+        "cpu": 2,
+        "usage": "beyond"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.011",
+      "from": "2027-01-02",
+      "source": "sandboxes",
+      "notes": "From credit, once the plan's balance is used up."
+    },
+    {
+      "where": {
+        "product": "sandbox",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.018",
+      "from": "2027-01-02",
+      "source": "sandboxes",
+      "notes": "From the plan's balance."
+    },
+    {
+      "where": {
+        "product": "sandbox",
+        "cpu": 4,
+        "usage": "beyond"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.022",
+      "from": "2027-01-02",
+      "source": "sandboxes",
+      "notes": "From credit, once the plan's balance is used up."
+    },
+    {
+      "where": {
+        "product": "sandbox",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.036",
+      "from": "2027-01-02",
+      "source": "sandboxes",
+      "notes": "From the plan's balance."
+    },
+    {
+      "where": {
+        "product": "sandbox",
+        "cpu": 8,
+        "usage": "beyond"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.044",
+      "from": "2027-01-02",
+      "source": "sandboxes",
+      "notes": "From credit, once the plan's balance is used up."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "scope": "job",
+      "boot_billed": true,
+      "basis": "stated",
+      "from": "2027-01-01",
+      "source": "ci",
+      "notes": "From when the sandbox opens until it is deleted; one that got no job costs nothing."
+    },
+    {
+      "where": {
+        "product": "sandbox"
+      },
+      "increment_seconds": 0.001,
+      "scope": "machine",
+      "boot_billed": true,
+      "basis": "stated",
+      "from": "2027-01-02",
+      "source": "pricing",
+      "notes": "The exact time, no minimum. 1,294 ms of a small one were charged as $0.000003 (2027-01-02)."
+    }
+  ],
+  "free": [
+    {
+      "kind": "none",
+      "requires": [
+        "credit-balance"
+      ],
+      "from": "2027-01-01",
+      "source": "ci",
+      "notes": "CI jobs need a paid plan, from $10 a month, and bought credit, $5 at least. The free plan runs none."
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2027-01-01",
+      "source": "ci"
+    },
+    {
+      "where": {
+        "plan": "starter"
+      },
+      "concurrent_jobs": 25,
+      "largest_cpus": 4,
+      "largest_memory_gb": 8,
+      "on_exceed": "queue",
+      "from": "2027-01-01",
+      "source": "ci"
+    },
+    {
+      "where": {
+        "plan": "pro"
+      },
+      "concurrent_jobs": 75,
+      "largest_cpus": 8,
+      "largest_memory_gb": 16,
+      "on_exceed": "queue",
+      "from": "2027-01-01",
+      "source": "ci"
+    },
+    {
+      "where": {
+        "plan": "scale"
+      },
+      "concurrent_jobs": 250,
+      "largest_cpus": 8,
+      "largest_memory_gb": 16,
+      "on_exceed": "queue",
+      "from": "2027-01-01",
+      "source": "ci"
+    }
+  ],
+  "packs": [
+    {
+      "unit": "usd",
+      "min_amount": "5",
+      "max_amount": "100000",
+      "auto_refill": true,
+      "from": "2027-01-01",
+      "source": "plans",
+      "notes": "Bought credit does not expire."
+    }
+  ]
+}

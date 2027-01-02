@@ -147,7 +147,7 @@ pub(super) fn run_list(runs: &[serde_json::Value], jobs: &[serde_json::Value]) -
         let word = match super::run_last(r) { l if l.is_empty() => word.to_string(), l => format!("{word} · {l}") };
         let of = jobs_of(r, jobs);
         let repo = r["repo"].as_str().unwrap_or_default();
-        let host = if r["code_host"] == "local" { format!(r#"<span class="host-mark">{}</span>"#, superci_core::icons::icon("TerminalWindow", false)) } else if r["code_host"] == "gitlab" { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("gitlab", 14)) } else { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("github", 14)) };
+        let host = if r["code_host"] == "local" { format!(r#"<span class="host-mark">{}</span>"#, superci_core::icons::icon("TerminalWindow", false)) } else { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare(code_host_of(&r["code_host"]).0, 14)) };
         let (title, _) = run_names(r);
         let again = r["attempt"].as_u64().filter(|a| *a > 1).map(|a| format!(r#"<span class="faint">attempt {a}</span>"#)).unwrap_or_default();
         // (Its number at GitHub, #N, where the control plane knows it.)

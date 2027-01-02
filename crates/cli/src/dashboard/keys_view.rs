@@ -1,8 +1,8 @@
-//! Providers reached with an API key of theirs (Daytona, E2B, Freestyle, Blaxel): connecting one, a new key for one, and what
+//! Providers reached with an API key of theirs (Daytona, E2B, Freestyle, Blaxel, Gaara's sandboxes): connecting one, a new key for one, and what
 //! its page says. The key goes from the form to the control plane's secrets, once the provider has taken it, and is
 //! never shown again.
 use super::*;
-use superci_core::sandboxes::{e2b_template_ready, e2b_templates, DAYTONA_API};
+use superci_core::sandboxes::{e2b_template_ready, e2b_templates, gaara_kept, GaaraKept, DAYTONA_API};
 
 /// Where a provider makes its keys, and what to pick there.
 fn makes_keys(s: Sandboxes) -> (&'static str, &'static str) {
@@ -10,12 +10,17 @@ fn makes_keys(s: Sandboxes) -> (&'static str, &'static str) {
         Sandboxes::Daytona => ("https://app.daytona.io/dashboard/keys", " It needs two permissions: write:sandboxes and delete:sandboxes."),
         Sandboxes::E2b => ("https://console.e2b.dev/?tab=keys", ""),
         Sandboxes::Blaxel => ("https://app.blaxel.ai/profile/security", " Make a personal API key: a workspace's may be refused inside its sandboxes."),
+        Sandboxes::Gaara => ("https://app.gaara.sh/keys", " Pick Full access, and no end date. With Sandboxes alone it works too, but each job starts some 5 seconds later."),
         _ => ("https://dash.freestyle.sh", ""),
     }
 }
 
 /// It in a line, as its rows say it.
-pub(super) fn machines_said(s: Sandboxes) -> String { format!("With your API key · up to {} CPU · Linux", s.capacity_on(None).max_cpu) }
+pub(super) fn machines_said(s: Sandboxes) -> String {
+    // (Its plan's: said whole, as most have one of its paid ones.)
+    if s == Sandboxes::Gaara { return "With your API key · 2 to 8 CPU by its plan · Linux, no Docker".into() }
+    format!("With your API key · up to {} CPU · Linux", s.capacity_on(None).max_cpu)
+}
 
 /// Why this control plane takes no provider's key, with its one step; None: it does.
 pub(super) fn keys_refused(v: &PlaneView) -> Option<(&'static str, &'static str, &'static str)> {
@@ -30,8 +35,8 @@ pub(crate) fn read_by(plane: &Plane) -> Option<&'static str> { matches!(plane, P
 fn key_form(plane: &Plane, s: Sandboxes, again: bool, at_api: Option<&str>) -> String {
     let read_by = read_by(plane).map(|who| format!(" {who} can read it.")).unwrap_or_default();
     let (at, picks) = makes_keys(s);
-    let name = s.name();
-    let more = if s == Sandboxes::E2b && !again { " The first time makes its templates there: about two minutes." } else { "" };
+    let name = s.provider_name();
+    let more = if s == Sandboxes::E2b && !again { " The first time makes its templates there: about two minutes." } else if s == Sandboxes::Gaara { " Connecting makes a snapshot there that jobs start from: about 15 seconds." } else { "" };
     let address = if s == Sandboxes::Daytona { format!(r#"
 <div class="set-row"><span><strong>API address</strong><small>Daytona shows it with the key. Usually this one.</small></span><span class="pick-end"><input type="text" inputmode="url" style="width:260px" name="address" required value="{}" autocomplete="off" spellcheck="false" aria-label="Daytona API address"></span></div>"#, esc(at_api.unwrap_or(DAYTONA_API))) } else { String::new() };
     format!(r#"<form method="post" action="/runners/key" class="key-steps"><input type="hidden" name="provider" value="{}">
@@ -47,9 +52,11 @@ pub(super) fn connect_page(v: &PlaneView, s: Sandboxes, back: &str) -> String {
         None => format!(r#"<section class="prov-acct"><div class="set-rows">{}</div></section>"#, key_form(&v.plane, s, false, None)),
     };
     format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar prov-bar">{}<h1 class="page-title">{}</h1></div><p class="note" style="margin-bottom:22px">A fresh sandbox for every job, up to {} CPU and {} GB{}. Ubuntu 24.04, with fewer tools on it than GitHub's runners have.{}</p>{body}"#,
-        logo(s.word(), 28), esc(s.name()), s.capacity_on(None).max_cpu, s.capacity_on(None).max_ram_gb, match s { Sandboxes::Freestyle => " (32 and 64 on its Pro plan)", Sandboxes::Blaxel => " (4 and 8 from its Tier 1)", _ => "" },
+        logo(s.word(), 28), esc(s.name()), s.capacity_on(None).max_cpu, s.capacity_on(None).max_ram_gb, match s { Sandboxes::Freestyle => " (32 and 64 on its Pro plan)", Sandboxes::Blaxel => " (4 and 8 from its Tier 1)", Sandboxes::Gaara => " (4 and 8 on its Starter plan, 8 and 16 on Pro)", _ => "" },
         // (Its docs, 2026-12-24, and tried: package registries, GitHub and the like, and little else.)
-        if s == Sandboxes::Daytona { r#" Below its Tier 3, a job there reaches only <a href="https://www.daytona.io/docs/en/network-limits" target="_blank" rel="noopener">the sites Daytona allows</a>."# } else { "" })
+        if s == Sandboxes::Daytona { r#" Below its Tier 3, a job there reaches only <a href="https://www.daytona.io/docs/en/network-limits" target="_blank" rel="noopener">the sites Daytona allows</a>."# }
+        // (Its kernel has none of what Docker's networks need, tried 2027-01-02.)
+        else if s == Sandboxes::Gaara { " No Docker: a job that uses it, a service or a container fails there, so keep those in a queue without it." } else { "" })
 }
 
 /// A connected one's key, a line opened in place: replaced, never shown.
@@ -83,11 +90,34 @@ impl Dashboard {
         // (Its machines listed with it: whether it takes the key.)
         if let Err(e) = futures::executor::block_on(s.machines(&aws::Blocking::new(), key)) { return Ok(message(400, &format!("{} did not accept the key", s.name()), &esc(&e))) }
         if s == Sandboxes::E2b { if let Err(e) = e2b_templates_made(key) { return Ok(message(400, "E2B took the key, but did not make SuperCI's templates", &format!("{}. The key is not kept.", esc(e.trim_end_matches('.'))))) } }
+        let gaara = if s == Sandboxes::Gaara {
+            match futures::executor::block_on(gaara_kept(&aws::Blocking::new(), key, async |ms| aws::pause(ms))) {
+                Ok(k) => Some(k),
+                Err(e) => return Ok(message(400, "Gaara took the key, but started no machine for SuperCI", &format!("{}. The key is not kept.", esc(e.trim_end_matches('.'))))),
+            }
+        } else { None };
         self.put_secret(&plane, &s.secret(), key)?;
         let w = word.to_string();
         self.shown(&plane, move |st| provider_connected(st, &w))?;
+        if let Some(k) = gaara { self.gaara_said(&plane, k) }
         self.views = None;
         Ok(Response::redirect(&format!("/?p=provider&id={word}")))
+    }
+
+    /// What Gaara's answer said of the account: its plan, kept with the account (its machines' sizes and its month's bill
+    /// go by it), and that a job's start is slower where the key may keep nothing. (The key is kept by now: what goes
+    /// wrong here is said beside that.)
+    fn gaara_said(&mut self, plane: &Plane, k: GaaraKept) {
+        let word = Sandboxes::Gaara.word();
+        if !k.kept { self.flash = Some("Gaara Sandboxes is connected. Its key cannot use snapshots, so each job starts some 5 seconds later: a key with Full access starts them at once.".into()) }
+        let (Some(plan), Some(status)) = (k.plan.filter(|p| superci_core::catalog::plan(word, p).is_some()), status_soon(plane.url(), &self.status_key)) else { return };
+        let was: Routing = serde_json::from_value(status["routing"].clone()).unwrap_or_default();
+        if was.account_plan.get(word) == Some(&plan) { return }
+        let mut routing = was.clone();
+        routing.account_plan.insert(word.into(), plan);
+        if let Err(e) = self.put_as_said(plane, &status, settings_doc(Some(&was), None), settings_doc(Some(&routing), None)) {
+            self.flash = Some(format!("Gaara Sandboxes is connected, but its plan could not be kept ({}). Until you choose it here, its jobs get 2 CPU, as on Gaara's Free plan.", e.trim_end_matches('.')));
+        }
     }
 
     /// A provider's key forgotten: out of the order first, so no job goes there, then this control plane's machines there
@@ -109,7 +139,7 @@ impl Dashboard {
         self.drop_secret(plane, &s.secret())?;
         wait_for(plane.url(), &self.status_key, |st| !provider_connected(st, word));
         self.views = None;
-        self.flash = Some(format!("Removed {}.{left} Delete its key at {} too.", s.name(), s.name()));
+        self.flash = Some(format!("Removed {}.{left} Delete its key at {} too.", s.name(), s.provider_name()));
         Ok(Response::redirect("/?p=routing"))
     }
 }

@@ -112,7 +112,7 @@ You choose the order, and how many jobs or dollars each one may take.
 
 ### Route jobs
 
-`runs-on: superci` sends a job to your own computers, AWS, Cloudflare, Modal, Daytona, E2B, Freestyle or Blaxel. To send jobs to GitHub's runners, Blacksmith and all the others too, add a route job:
+`runs-on: superci` sends a job to your own computers, AWS, Cloudflare, Modal, Daytona, E2B, Freestyle, Blaxel or Gaara. To send jobs to GitHub's runners, Blacksmith and all the others too, add a route job:
 
 ```yaml
 jobs:
@@ -175,6 +175,20 @@ superci join https://ci.acme.dev
 ```
 
 **[Set one up →](https://superci.dev/docs/team)**
+
+## On your own server
+
+The control plane runs in your AWS, Cloudflare or Modal account, or on a server of yours, with no cloud account at all:
+
+```sh
+curl -fO https://raw.githubusercontent.com/supercorp-ai/superci/main/control-plane/compose.yaml
+printf 'SUPERCI_ADDRESS=https://ci.acme.dev\nCOMPOSE_PROFILES=caddy\n' > .env
+docker compose up -d && docker compose logs control-plane
+```
+
+Its log gives the command that connects your computer. Everything is kept in one file on that server, with a copy made each day.
+
+**[Set one up →](https://superci.dev/docs/your-own-server)**
 
 ## Pick a machine
 

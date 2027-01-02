@@ -241,6 +241,9 @@ pub enum Work {
     /// queue with rules: GitHub hands a runner any job with its label, see `plane::Allow`); None: any job may.
     GitHub { jit: String, check: Option<String> },
     GitLab { url: String, token: String },
+    /// Gitea's runner for one job: `runner`, the file of its registration, and `check`, where the machine asks whether the
+    /// job it took may run, before that reaches Docker (see `gitea::GATE`); none: any job with its label may.
+    Gitea { runner: String, check: Option<String> },
     /// A runner that takes a job and fails it at once, before any of its steps: `why` is the line it prints (base64,
     /// so any text is safe on a command line), a GitHub `::error::` saying why SuperCI could not run it.
     Fail { jit: String, why: String },
@@ -260,6 +263,7 @@ impl Work {
                 Err(e) => { use base64::Engine; serde_json::json!({ "jit": jit, "fail": base64::engine::general_purpose::STANDARD.encode(format!("::error title=SuperCI did not run this job::{e}")) }) }
             },
             Work::GitLab { url, token } => serde_json::json!({ "gitlab": { "url": url, "token": token } }),
+            Work::Gitea { runner, check } => serde_json::json!({ "gitea": { "runner": runner, "check": check } }),
             Work::Fail { jit, why } => serde_json::json!({ "jit": jit, "fail": why }),
             Work::Image { order, start, from } => serde_json::json!({ "order": order, "start": start, "from": from }),
         }
@@ -345,7 +349,7 @@ pub fn local_test_address(url: &str) -> bool { url.starts_with("http://127.0.0.1
 pub fn local_test_address(_: &str) -> bool { false }
 
 /// An outside address, or, in a debug build with `SUPERCI_STAND_IN=URL`, the stand-in's for it (`superci_testkit`'s,
-/// as `URL/<the host>/<path>`): AWS, GitHub's API (and GitHub Enterprise Cloud's, `*.ghe.com`), what a sign-in with GitHub is asked by, people's pictures, where GitHub keeps logs, gitlab.com, Cloudflare's API, Daytona, E2B, Freestyle and Modal's launchers (Modal's own API,
+/// as `URL/<the host>/<path>`): AWS, GitHub's API (and GitHub Enterprise Cloud's, `*.ghe.com`), what a sign-in with GitHub is asked by, people's pictures, where GitHub keeps logs, gitlab.com, gitea.com, Cloudflare's API, Daytona, E2B, Freestyle, Gaara and Modal's launchers (Modal's own API,
 /// gRPC, is reached at the stand-in itself).
 /// What tests run (the CLI, the dashboard, the AWS control plane's program) reaches no cloud.
 pub fn stand_in(url: &str) -> String {
@@ -357,7 +361,7 @@ pub fn stand_in(url: &str) -> String {
 /// An outside address as the stand-in at `at` has it, or as it is when the stand-in has nothing for its host (the
 /// same in any build: what the CLI's live checks use offline, the stand-in given them rather than in the environment).
 pub fn stand_in_at(url: &str, at: &str) -> String {
-    match url.strip_prefix("https://").filter(|u| u.split('/').next().is_some_and(|h| h.ends_with(".amazonaws.com") || h.ends_with(".signin.aws.amazon.com") || h.ends_with(".blob.core.windows.net") || h == "api.github.com" || h.ends_with(".ghe.com") || h == "gitlab.com" || h == "api.cloudflare.com" || h == "dash.cloudflare.com" || h == "registry.cloudflare.com" || h == "ghcr.io" || h.ends_with(".workers.dev") || h.ends_with(".modal.run") || h == "app.daytona.io" || h.ends_with(".app.daytona.io") || h.ends_with(".e2b.app") || h == "api.freestyle.sh" || h == "api.blaxel.ai" || h.ends_with(".bl.run") || h == "avatars.githubusercontent.com" || h == "secure.gravatar.com") || u.starts_with("github.com/login/oauth/")) {
+    match url.strip_prefix("https://").filter(|u| u.split('/').next().is_some_and(|h| h.ends_with(".amazonaws.com") || h.ends_with(".signin.aws.amazon.com") || h.ends_with(".blob.core.windows.net") || h == "api.github.com" || h.ends_with(".ghe.com") || h == "gitlab.com" || h == "gitea.com" || h == "api.cloudflare.com" || h == "dash.cloudflare.com" || h == "registry.cloudflare.com" || h == "ghcr.io" || h.ends_with(".workers.dev") || h.ends_with(".modal.run") || h == "app.daytona.io" || h.ends_with(".app.daytona.io") || h.ends_with(".e2b.app") || h == "api.freestyle.sh" || h == "api.blaxel.ai" || h == "app.gaara.sh" || h.ends_with(".bl.run") || h == "avatars.githubusercontent.com" || h == "secure.gravatar.com") || u.starts_with("github.com/login/oauth/")) {
         Some(rest) => format!("{}/{rest}", at.trim_end_matches('/')),
         None => url.to_string(),
     }

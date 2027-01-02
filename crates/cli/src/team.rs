@@ -18,6 +18,8 @@ use superci_core::crypto::{b64url, random_token, safe_eq};
 use superci_core::github;
 use superci_core::io::Response;
 use superci_core::people::{Person, Role};
+use superci_core::room::{Place, Room};
+use superci_core::wire::{self, Asked};
 
 use crate::aws::Blocking;
 use crate::cloudflare::plane_send;
@@ -27,19 +29,16 @@ use crate::place::{self, Words};
 use crate::plane::Plane;
 use crate::store::Store;
 use crate::view::{self, PlaneView};
-use crate::wire::{self, Asked};
 use crate::{asking, Result};
 
 mod kept;
 mod pages;
 #[cfg(test)]
 mod parts;
-mod room;
 mod upkeep;
 mod ways;
 
 use kept::{GitLab, Setup, State};
-use room::Room;
 use pages::Ci;
 use ways::Came;
 
@@ -61,9 +60,13 @@ const LOOKS_MS: u64 = MINUTE;
 const DOES_MS: u64 = 1_500;
 const STANDS_MS: u64 = 24 * 60 * MINUTE;
 /// How long a request may take to arrive, and how much somebody who is not signed in may send (so that strangers hold little
-/// of its memory). How many are answered at once: `room`.
+/// of its memory).
 const ARRIVES: Duration = Duration::from_secs(15);
 const STRANGERS_MOST: usize = 64 * 1024;
+/// How many it answers at once: in all, and of one network. (Whoever is signed in and comes through a proxy is not
+/// counted by network.)
+const AT_ONCE: usize = 256;
+const OF_ONE: usize = 32;
 
 /// Why the CI's control plane does not go along.
 enum Trouble {
@@ -197,18 +200,18 @@ thread_local!(/// What the sign-in whoever asks came with is called (`kept::id_o
 fn network_at(peer: IpAddr) -> String { superci_core::io::network(&peer.to_string()) }
 
 /// A place for one of that network; where that is not known, only all of them together are counted.
-fn takes<'a>(room: &'a Room, from: &str) -> Option<Option<room::Place<'a>>> { if from.is_empty() { Some(None) } else { room.takes(from).map(Some) } }
+fn takes<'a>(room: &'a Room, from: &str) -> Option<Option<Place<'a>>> { if from.is_empty() { Some(None) } else { room.takes(from).map(Some) } }
 
 /// The place a request takes that something passed on, once it says from where (`from`, empty until then): none is needed
 /// by one who is signed in, nor where the connection has its network's already.
-fn passes<'a>(room: &'a Room, from: &mut String, asked: &Asked, signed_in: bool) -> Option<Option<room::Place<'a>>> {
+fn passes<'a>(room: &'a Room, from: &mut String, asked: &Asked, signed_in: bool) -> Option<Option<Place<'a>>> {
     if !from.is_empty() { return Some(None) }
     *from = asked.network();
     if signed_in { Some(None) } else { takes(room, from) }
 }
 
 /// The places a new connection takes: one of all, and one of its network's.
-fn comes<'a>(room: &'a Room, from: &str) -> Option<(room::Place<'a>, Option<room::Place<'a>>)> { room.takes("").zip(takes(room, from)) }
+fn comes<'a>(room: &'a Room, from: &str) -> Option<(Place<'a>, Option<Place<'a>>)> { room.takes("").zip(takes(room, from)) }
 
 /// Where someone goes on to: a page of this server's own, else its first.
 fn on_to(next: &str) -> String {
@@ -412,7 +415,7 @@ impl Team {
     // ---- A request
 
     fn listens(&'static self, listener: &TcpListener) -> ! {
-        static ROOM: Room = Room::new();
+        static ROOM: Room = Room::of(AT_ONCE, OF_ONE);
         loop {
             // (One that broke before it was taken is none.)
             std::iter::repeat_with(|| listener.accept()).flatten().for_each(|(stream, peer)| {

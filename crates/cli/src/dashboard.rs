@@ -32,6 +32,7 @@ use crate::logos::{icon, logo};
 use crate::modal;
 use crate::place;
 use crate::plane::Plane;
+use crate::server_plane;
 use crate::store::{Kept, Key, Store};
 use crate::used;
 use crate::view::{self, PlaneView, DASHBOARD_VERSION};
@@ -267,10 +268,13 @@ impl Update {
 
 const UPDATE_CLOUDFLARE: [&str; 3] = ["Uploading the new version", "Giving it its address", "Waiting for the new version"];
 const UPDATE_AWS: [&str; 6] = ["Updating its role", "Checking its table", "Uploading the new functions (the control plane and its Docker image converter)", "Checking its address", "Checking its schedule", "Waiting for the new version"];
+const UPDATE_SERVER: [&str; 2] = ["Updating what it has with providers", "Checking that it answers"];
 const UPDATE_MODAL: [&str; 3] = ["Building the new version", "Deploying it", "Waiting for the new version"];
 
 /// What an update deploys, with the sign-in of the cloud its control plane runs in.
 enum Deploying {
+    /// (Its program is updated on its server: what it has with providers is, from here.)
+    Server { url: String },
     Cloudflare { account_id: String, script: String, label: String },
     Aws { creds: superci_core::aws::Credentials, account_id: String, region: String, plane_id: String, label: String },
     /// `recreate`: its old container stopped as the new one starts, where it can be (see `modal::deploy_plane`).
@@ -280,7 +284,7 @@ enum Deploying {
 /// A move: to which control plane, the step it is at, and how it ended (with what did not come along).
 struct Move { to: String, at: usize, result: Option<Result<Vec<String>>>, ended_ms: u64 }
 
-const MOVE_STEPS: [&str; 4] = ["Copying your settings and history", "Bringing your runner providers", "Switching GitHub and GitLab over", "Checking it answers"];
+const MOVE_STEPS: [&str; 4] = ["Copying your settings and history", "Bringing your runner providers", "Switching your code hosts over", "Checking it answers"];
 
 /// Writes control planes' secrets from a background thread, with the sign-ins it was given.
 /// A control plane found in a signed-in cloud, as it says of itself to that cloud's sign-in (its name and whose jobs
@@ -304,7 +308,9 @@ fn owners_said(owners: &str) -> String {
     owners.split(',').filter_map(|o| o.split_once(':')).map(|(kind, name)| format!("{} {name}", if kind == "gitlab" { "GitLab" } else { "GitHub" })).collect::<Vec<_>>().join(", ")
 }
 
-struct Writer { cf: Option<cloudflare::Cloudflare>, aws: Option<superci_core::aws::Credentials>, modal: Option<modal::Session>, modals: Vec<modal::Session>, aws_all: Vec<(String, superci_core::aws::Credentials)>, own: Own }
+struct Writer { cf: Option<cloudflare::Cloudflare>, aws: Option<superci_core::aws::Credentials>, modal: Option<modal::Session>, modals: Vec<modal::Session>, aws_all: Vec<(String, superci_core::aws::Credentials)>, own: Own,
+    /// What a control plane on a server is asked with.
+    key: Asks }
 
 /// Whose the sign-ins kept are: every AWS account signed in to, the Cloudflare accounts the login reaches (none: not
 /// asked yet), every Modal workspace signed in to.
@@ -330,6 +336,13 @@ impl Own {
     }
 }
 
+impl Dashboard {
+    /// With every sign-in there is now, and what a control plane on a server is asked with.
+    fn writer(&mut self) -> Writer {
+        Writer { cf: if self.cf.is_some() { self.cf_client().ok() } else { None }, aws: self.aws.as_mut().and_then(|s| s.credentials().ok()), modal: self.modal.clone(), modals: self.modal_accounts(), aws_all: self.aws_all(), own: self.own(), key: self.status_key.clone() }
+    }
+}
+
 impl Writer {
     fn put(&self, plane: &Plane, name: &str, value: &str) -> Result<()> {
         self.own.check(plane)?;
@@ -337,6 +350,7 @@ impl Writer {
             Plane::Cloudflare { account_id, script, .. } => self.cf.as_ref().ok_or("Sign in with Cloudflare first.")?.put_secret(account_id, script, name, value),
             Plane::Aws { account_id, region, plane_id, .. } => aws_plane::put_secret(self.aws_of(account_id)?, region, plane_id, name, value),
             Plane::Modal { workspace, plane_id, .. } => modal::put_setting(self.modal_of(workspace)?, plane_id, name, value),
+            Plane::Server { url, .. } => server_plane::set(url, &self.key, name, Some(value)),
             Plane::Given { .. } => place::here().put_setting(plane, name, Some(value)),
             Plane::Seen { .. } => Err("Sign in where this control plane runs first.".into()),
         }
@@ -358,7 +372,8 @@ impl Writer {
             .ok_or_else(|| if self.own.modal_ended.iter().any(|w| w == workspace) { modal_ended_in(workspace) } else { format!("Sign in with Modal to the workspace {workspace} first: {}.", sign_in("modal --add")) })
     }
 
-    /// The names of a control plane's settings, where its cloud lists them (Modal's Dict is not listed: none).
+    /// The names of a control plane's settings, where its cloud lists them (Modal's Dict is not listed: none). Asked for
+    /// what older versions called otherwise, which none on a server ever did.
     fn names(&self, plane: &Plane) -> Vec<String> {
         match plane {
             Plane::Cloudflare { account_id, script, .. } => self.cf.as_ref().and_then(|c| c.secret_names(account_id, script).ok()).unwrap_or_default(),
@@ -374,6 +389,7 @@ impl Writer {
             Plane::Cloudflare { account_id, script, .. } => self.cf.as_ref().ok_or("Sign in with Cloudflare first.")?.delete_secret(account_id, script, name),
             Plane::Aws { account_id, region, plane_id, .. } => aws_plane::delete_secret(self.aws_of(account_id)?, region, plane_id, name),
             Plane::Modal { workspace, plane_id, .. } => modal::put_setting(self.modal_of(workspace)?, plane_id, name, ""),
+            Plane::Server { url, .. } => server_plane::set(url, &self.key, name, None),
             Plane::Given { .. } => place::here().put_setting(plane, name, None),
             Plane::Seen { .. } => Err("Sign in where this control plane runs first.".into()),
         }
@@ -507,7 +523,7 @@ pub struct Req { method: String, path: String, query: Vec<(String, String)>, coo
 
 impl Req {
     /// One as it came from a browser at this computer. None: not an address of a dashboard's.
-    fn of(asked: crate::wire::Asked) -> Option<Req> {
+    fn of(asked: superci_core::wire::Asked) -> Option<Req> {
         let url = asked.url()?;
         let lower = |n: &str| asked.header(n).map(str::to_ascii_lowercase);
         let host = lower("host").unwrap_or_default();
@@ -521,7 +537,7 @@ impl Req {
 
 /// A request on a connection (`Err`: one longer than is taken, never read cut short); none: nothing that is one.
 fn read_request(stream: &mut TcpStream) -> Option<std::result::Result<Req, ()>> {
-    match crate::wire::read(stream, Duration::from_secs(10), |_| Some(crate::wire::BODY_MOST)) { crate::wire::Came::Asked(asked) => Req::of(asked).map(Ok), crate::wire::Came::TooLong => Some(Err(())), _ => None }
+    match superci_core::wire::read(stream, Duration::from_secs(10), |_| Some(superci_core::wire::BODY_MOST)) { superci_core::wire::Came::Asked(asked) => Req::of(asked).map(Ok), superci_core::wire::Came::TooLong => Some(Err(())), _ => None }
 }
 
 /// The name of the cookie that holds a dashboard's key: `superci_local` on the usual port, with the port after it
@@ -542,7 +558,7 @@ fn listen_on(p: u16) -> Vec<TcpListener> {
 /// A port the system says is free now (none: 0, which `listen_on` finds nothing on).
 fn system_port() -> u16 { TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_or(0, |a| a.port()) }
 
-fn write_response(stream: &mut TcpStream, r: &Response) { crate::wire::write(stream, r, false) }
+fn write_response(stream: &mut TcpStream, r: &Response) { superci_core::wire::write(stream, r, false) }
 
 /// With SUPERCI_TIMING set: how long a step of reading the clouds took, in the terminal.
 fn timed<T>(what: &str, f: impl FnOnce() -> T) -> T {
@@ -609,7 +625,7 @@ pub fn job_words(j: &serde_json::Value) -> serde_json::Value {
 /// name alone (`rows.yml`: its path's start is the same for all, and on a narrow screen would be all that shows).
 fn workflow_said(v: &serde_json::Value) -> Option<String> {
     let w = v["workflow_name"].as_str().filter(|w| !w.is_empty()).or_else(|| v["workflow"].as_str().filter(|w| !w.is_empty()))?;
-    Some(if w.starts_with(".github/") || w.starts_with(".gitlab") { w.rsplit('/').next().unwrap_or(w).to_string() } else { w.to_string() })
+    Some(if w.starts_with(".github/") || w.starts_with(".gitlab") || w.starts_with(".gitea/") { w.rsplit('/').next().unwrap_or(w).to_string() } else { w.to_string() })
 }
 
 /// A workflow as commands say it: its file's whole path, as GitHub has it (what scripts read from `superci runs` and
@@ -639,7 +655,7 @@ pub fn run_words(r: &serde_json::Value) -> serde_json::Value {
 /// A control plane as commands say it.
 pub fn plane_json(v: &PlaneView) -> serde_json::Value {
     serde_json::json!({ "id": v.plane.plane_id(), "cloud": v.plane.cloud(), "where": v.plane.place(), "url": v.plane.url(), "label": v.label(),
-        "online": v.online, "version": v.version, "update_to": if v.outdated() { Some(DASHBOARD_VERSION) } else { None }, "ready": v.ready(), "repositories": (v.github && v.installed) || v.gitlab, "runners": v.runners })
+        "online": v.online, "version": v.version, "update_to": if v.outdated() { Some(DASHBOARD_VERSION) } else { None }, "ready": v.ready(), "repositories": v.has_code_host(), "runners": v.runners })
 }
 
 /// A page's words without its markup: tags gone (a list's items one after another), entities as their characters.
@@ -923,7 +939,7 @@ fn job_table(jobs: &[serde_json::Value]) -> String {
         let name = j["name"].as_str().filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| job_names(j).0);
         let repo = j["repo"].as_str().unwrap_or_default();
         let workflow = workflow_said(j).unwrap_or_else(|| repo.rsplit('/').next().unwrap_or(repo).to_string());
-        let host = if j["provider"] == "local" { superci_core::icons::icon("TerminalWindow", false) } else if j["provider"] == "gitlab" { logo("gitlab", 12) } else { logo("github", 12) };
+        let host = if j["provider"] == "local" { superci_core::icons::icon("TerminalWindow", false) } else { logo(code_host(j).0, 12) };
         let (cloud, prov) = runs_view::ran_on(j);
         // (Its machine, on hover.)
         let provider = if cloud.is_empty() { format!(r#"<span class="faint">{}</span>"#, if state == "waiting" { "Pending" } else { "—" }) } else { format!(r#"<span class="pm">{}</span><span title="{}">{}</span>"#, logo(&runs_view::logo_key(j), 18), esc(&runner_text(j).1), esc(&prov)) };
@@ -1787,6 +1803,7 @@ impl Dashboard {
     }
     pub fn current(&mut self) -> Result<Option<PlaneView>> {
         if let Some(j) = &self.joined { return self.current_joined(j) }
+        self.renews_at_servers();
         // Signed in nowhere: the control plane kept here is still reached with this computer's key (a sign-in that
         // ended, or was made elsewhere, leaves it as it was).
         let only_reading = self.signed_in_as().is_none();
@@ -1842,6 +1859,7 @@ impl Dashboard {
     fn key_refused(&self, v: &PlaneView) -> Option<String> {
         if !v.online || v.status.is_some() { return None }
         let said = cloudflare::refused(v.plane.url(), &self.status_key)?;
+        if let Plane::Server { url, .. } = &v.plane { return Some(server_plane::key_over(url)) }
         // (Online, it said a version: one from before versions were said reads as the first.)
         if view::older(v.version.as_deref(), NAMES_SINCE) {
             return Some(format!("The control plane runs SuperCI {}, which reads this computer's key under its old name. Sign in again where it runs ({}) so it is handed that way, or update the control plane (`superci planes update`).", v.version.as_deref().unwrap_or("of an older version"), self.login_said(v)))
@@ -1903,7 +1921,7 @@ impl Dashboard {
         if let Some(j) = &self.joined { return Some(j.said()) }
         let mut at = vec![];
         // (One known by its address is read and changed with a key: with no cloud signed in to, that is a sign-in.)
-        if let Some(p @ Plane::Given { .. }) = self.planes.first() { at.push(p.place()) }
+        at.extend(self.planes.iter().enumerate().filter(|(i, p)| matches!(p, Plane::Server { .. }) || (*i == 0 && matches!(p, Plane::Given { .. }))).map(|(_, p)| p.place()));
         for a in self.aws_accounts() { at.push(format!("AWS account {}", a.account_id)) }
         if self.cf.is_some() { at.push(if self.cf_given { "Cloudflare (a token given for this run)".to_string() } else { "Cloudflare".to_string() }) }
         for m in self.modal_accounts() { at.push(format!("Modal workspace {}", m.workspace)) }
@@ -2034,12 +2052,13 @@ impl Dashboard {
             // From every control plane that has it: the ones listed, and the kept one if it is not among them.
             let mut have: Vec<Plane> = self.planes.iter().filter(|p| !matches!(p, Plane::Seen { .. })).cloned().collect();
             if let Some(k) = self.kept_plane.clone().filter(|k| !have.iter().any(|p| p.plane_id() == k.plane_id())) { have.push(k) }
-            have.retain(|p| self.keyed.contains(p.plane_id()));
-            let writer = Writer { cf: if self.cf.is_some() { self.cf_client().ok() } else { None }, aws: self.aws.as_mut().and_then(|s| s.credentials().ok()), modal: self.modal.clone(), modals: self.modal_accounts(), aws_all: self.aws_all(), own: self.own() };
+            // (One on a server took it with a code: it is given back there even where it did not answer a moment ago.)
+            have.retain(|p| matches!(p, Plane::Server { .. }) || self.keyed.contains(p.plane_id()));
+            let writer = self.writer();
             for p in have {
                 if before_names(p.url()) { let _ = writer.drop(&p, &old_key_name(&self.status_secret)); }
                 match writer.drop(&p, &self.status_secret) {
-                    Ok(()) => said.push(format!("The control plane ({}) no longer takes this machine's key.", p.place())),
+                    Ok(()) => said.push(format!("The control plane ({}) no longer takes this machine's key.{}", p.place(), if matches!(p, Plane::Server { .. }) { format!(" To come back, `{}` on its server prints a code.", server_plane::CODE) } else { String::new() })),
                     Err(_) => said.push(format!("The control plane ({}) still has this machine's key; it ends by itself by {}.", p.place(), day(key_until(&self.status_secret)))),
                 }
             }
@@ -2087,7 +2106,7 @@ impl Dashboard {
     /// a control plane's queues, as last read. What to do first, or none.
     fn sign_in_holds(&self, cloud: &str, id: &str) -> Option<String> {
         for p in &self.planes {
-            let there = match p { Plane::Aws { account_id, .. } => cloud == "aws" && account_id == id, Plane::Cloudflare { .. } => cloud == "cloudflare", Plane::Modal { workspace, .. } => cloud == "modal" && workspace == id, Plane::Seen { .. } | Plane::Given { .. } => false };
+            let there = match p { Plane::Aws { account_id, .. } => cloud == "aws" && account_id == id, Plane::Cloudflare { .. } => cloud == "cloudflare", Plane::Modal { workspace, .. } => cloud == "modal" && workspace == id, Plane::Server { .. } | Plane::Seen { .. } | Plane::Given { .. } => false };
             if there { return Some(format!("the control plane ({}) runs there: move it first (`superci planes move`), or delete it", p.place())) }
         }
         for v in self.views.iter().flat_map(|(views, _)| views) {
@@ -2184,6 +2203,7 @@ impl Dashboard {
         let mut about = self.about.clone();
         about.hosts = apps.iter().filter_map(|a| a["owner"].as_str().map(|o| ("github".to_string(), o.to_string()))).collect();
         about.hosts.extend(v.gitlabs().into_iter().map(|(_, url, _)| ("gitlab".to_string(), url.trim_start_matches("https://").to_string())));
+        about.hosts.extend(v.giteas().into_iter().flatten().map(|(_, url)| ("gitea".to_string(), url.trim_start_matches("https://").to_string())));
         // A control plane that has not been named says "SuperCI": the name the workspace was given stands until
         // the control plane has it (see `adopt_deploy`).
         if v.name() != "SuperCI" || about.name.is_empty() { about.name = v.name() }
@@ -2198,8 +2218,9 @@ impl Dashboard {
         // Whose jobs it runs, kept in it where its account's sign-in reads it (before anything of this computer's
         // is in it: what a workspace picking among an account's CIs shows), once it changes.
         let owners = about.hosts.iter().map(|(kind, name)| format!("{kind}:{name}")).collect::<Vec<_>>().join(",");
-        if !owners.is_empty() && self.owners_written.get(v.plane.plane_id()) != Some(&owners) {
-            let writer = Writer { cf: if self.cf.is_some() { self.cf_client().ok() } else { None }, aws: self.aws.as_mut().and_then(|s| s.credentials().ok()), modal: self.modal.clone(), modals: self.modal_accounts(), aws_all: self.aws_all(), own: self.own() };
+        // (One on a server has no such account.)
+        if !owners.is_empty() && !matches!(v.plane, Plane::Server { .. }) && self.owners_written.get(v.plane.plane_id()) != Some(&owners) {
+            let writer = self.writer();
             // (Tried once a session: without its cloud's sign-in here, the next session that has it writes it.)
             let _ = writer.put(&v.plane, "OWNERS", &owners);
             self.owners_written.insert(v.plane.plane_id().to_string(), owners);
@@ -2537,7 +2558,7 @@ impl Dashboard {
             Plane::Modal { .. } => self.modal.is_some() || !self.modal_others.is_empty(),
             Plane::Seen { .. } => false,
             // (Its key is all there is to sign in with.)
-            Plane::Given { .. } => true,
+            Plane::Given { .. } | Plane::Server { .. } => true,
         }
     }
 
@@ -2895,6 +2916,7 @@ impl Dashboard {
             Plane::Cloudflare { account_id, script, .. } => self.cloudflare()?.put_secret(account_id, script, name, value),
             Plane::Aws { account_id, region, plane_id, .. } => aws_plane::put_secret(&self.aws_creds_of(account_id)?, region, plane_id, name, value),
             Plane::Modal { workspace, plane_id, .. } => modal::put_setting(self.modal_session_of(workspace)?, plane_id, name, value),
+            Plane::Server { url, .. } => server_plane::set(url, &self.status_key, name, Some(value)),
             Plane::Given { .. } => place::here().put_setting(plane, name, Some(value)),
             Plane::Seen { .. } => Err("This control plane is known only from AWS: sign in where it runs to change it.".into()),
         }
@@ -2907,6 +2929,7 @@ impl Dashboard {
             Plane::Cloudflare { account_id, script, .. } => self.cloudflare()?.delete_secret(account_id, script, name),
             Plane::Aws { account_id, region, plane_id, .. } => aws_plane::delete_secret(&self.aws_creds_of(account_id)?, region, plane_id, name),
             Plane::Modal { workspace, plane_id, .. } => modal::put_setting(self.modal_session_of(workspace)?, plane_id, name, ""),
+            Plane::Server { url, .. } => server_plane::set(url, &self.status_key, name, None),
             Plane::Given { .. } => place::here().put_setting(plane, name, None),
             Plane::Seen { .. } => Err("This control plane is known only from AWS: sign in where it runs to change it.".into()),
         }
@@ -3151,7 +3174,7 @@ impl Dashboard {
             Plane::Cloudflare { account_id, .. } => format!("cloudflare:{account_id}"),
             Plane::Aws { account_id, .. } => format!("aws:{account_id}"),
             Plane::Modal { workspace, .. } => format!("modal:{workspace}"),
-            Plane::Seen { .. } | Plane::Given { .. } => String::new(),
+            Plane::Server { .. } | Plane::Seen { .. } | Plane::Given { .. } => String::new(),
         };
         let gone: Vec<String> = self.planes.iter().filter(|p| looked.contains(&home(p)) && !there.iter().any(|id| id == p.plane_id())).map(|p| p.plane_id().to_string()).collect();
         if !gone.is_empty() {
@@ -3215,9 +3238,7 @@ impl Dashboard {
         let learnt: Vec<(String, FoundAbout)> = thread::scope(|s| {
             let hs: Vec<_> = asked.iter().map(|p| { let creds = &creds; s.spawn(move || {
                 let health = cloudflare::health(p.url()).unwrap_or_default();
-                // (One not answering is taken as a CI: nothing of it is taken in by guess.)
-                // (One standing by for a move is not in use yet, whatever it was given: a place, as `serves_its_own` has it.)
-                let serves = health.is_null() || (health["standby"] != true && (health["github"] == true || health["gitlab"] == true || health["moved_to"].is_string()));
+                let serves = view::a_ci(&health);
                 let mut a = FoundAbout { label: health["label"].as_str().map(str::to_string), version: health["version"].as_str().map(str::to_string), serves, ..Default::default() };
                 if let Plane::Aws { account_id, region, plane_id, .. } = p {
                     if let Some((_, c)) = creds.iter().find(|(id, _)| id == account_id) { if let Ok((name, owners)) = aws_plane::about(c, region, plane_id) { (a.name, a.owners) = (name, owners) } }
@@ -3275,7 +3296,7 @@ impl Dashboard {
             return;
         }
         let (new, name) = (folder_key(), format!("DEVICE_KEY_{}_{}", now_ms() / 1000 + 30 * 86_400, superci_core::crypto::random_id(6).to_uppercase()));
-        let writer = Writer { cf: if self.cf.is_some() { self.cf_client().ok() } else { None }, aws: self.aws.as_mut().and_then(|s| s.credentials().ok()), modal: self.modal.clone(), modals: self.modal_accounts(), aws_all: self.aws_all(), own: self.own() };
+        let writer = self.writer();
         let before: Vec<bool> = planes.iter().map(|p| before_names(p.url())).collect();
         if !planes.iter().zip(&before).all(|(p, b)| writer.put(p, &name, &cloudflare::plane_key(&new, p.url())).is_ok() && (!b || writer.put(p, &old_key_name(&name), &cloudflare::plane_key(&new, p.url())).is_ok())) { return }
         planes.iter().for_each(|p| say_device(p.url(), &new));
@@ -3289,10 +3310,11 @@ impl Dashboard {
     /// have expired are removed afterwards, in the background: the page does not wait for that.
     fn key_planes(&mut self) {
         self.renew_folder_key();
+        self.renews_at_servers();
         let unkeyed = |d: &Dashboard| -> Vec<Plane> { d.planes.iter().filter(|p| !matches!(p, Plane::Seen { .. }) && !d.keyed.contains(p.plane_id())).cloned().collect() };
         if unkeyed(self).is_empty() { return }
         // (Its sign-ins renewed first: that takes the lock below too.)
-        let writer = Writer { cf: if self.cf.is_some() { self.cf_client().ok() } else { None }, aws: self.aws.as_mut().and_then(|s| s.credentials().ok()), modal: self.modal.clone(), modals: self.modal_accounts(), aws_all: self.aws_all(), own: self.own() };
+        let writer = self.writer();
         // One SuperCI at a time on this computer (commands run side by side): a key made meanwhile by another one, and
         // written, is taken instead of handing one more; this one's is written before the next goes on.
         let held = self.store.clone().and_then(|s| s.renewing());
@@ -3466,7 +3488,7 @@ impl Dashboard {
                 let (id, gl) = (q("id"), q("gl"));
                 if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) || !gl.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') { return Ok(message(400, "Which job?", "")) }
                 let Some(v) = self.current()? else { return Ok(message(404, "No control plane", "")) };
-                let Some(job) = v.jobs().into_iter().find(|j| j["job_id"].as_u64().is_some_and(|n| n.to_string() == id) && (gl.is_empty() || j["gitlab"].as_str() == Some(gl))) else { return Ok(Response::new(200, "text/html; charset=utf-8", tests_html(&serde_json::json!({ "error": "not among the latest jobs" })))) };
+                let Some(job) = v.jobs().into_iter().find(|j| j["job_id"].as_u64().is_some_and(|n| n.to_string() == id) && (gl.is_empty() || job_which(j) == gl)) else { return Ok(Response::new(200, "text/html; charset=utf-8", tests_html(&serde_json::json!({ "error": "not among the latest jobs" })))) };
                 return Ok(Response::new(200, "text/html; charset=utf-8", tests_html(&crate::commands::job_tests(&v, &self.status_key, &job))))
             }
 
@@ -3475,9 +3497,9 @@ impl Dashboard {
                 let (id, gl) = (q("id"), q("gl"));
                 if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) || !gl.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') { return Ok(message(400, "Which job?", "")) }
                 let Some(v) = self.current()? else { return Ok(message(404, "No control plane", "")) };
-                let job = v.jobs().into_iter().find(|j| j["job_id"].as_u64().is_some_and(|n| n.to_string() == id) && (gl.is_empty() || j["gitlab"].as_str() == Some(gl)));
+                let job = v.jobs().into_iter().find(|j| j["job_id"].as_u64().is_some_and(|n| n.to_string() == id) && (gl.is_empty() || job_which(j) == gl));
                 let mut path = format!("/job/log?id={id}&bytes={}&steps=1", if req.path == "/job/raw" { 4_000_000 } else { 1_000_000 });
-                if !gl.is_empty() || job.as_ref().is_some_and(|j| j["provider"] == "gitlab") { path += &format!("&gl={gl}") }
+                path += &match &job { Some(j) => log_which(j), None if gl.is_empty() => String::new(), None => format!("&gl={gl}") };
                 // A GitHub job's whole log, from GitHub itself (any size).
                 if req.path == "/job/raw" && job.as_ref().is_some_and(|j| j["provider"].as_str().unwrap_or_default().is_empty()) {
                     if let Ok(url) = cloudflare::plane_get(v.plane.url(), &self.status_key, &format!("/job/log?id={id}&link=1")).map(|g| g["url"].as_str().unwrap_or_default().to_string()) {
@@ -3556,6 +3578,11 @@ impl Dashboard {
                 self.modal_pending = Some(pending);
                 self.return_to.clear();
                 Ok(leave(&link, "Modal").with_header("set-cookie", &last_used_cookie("modal")))
+            }
+            ("POST", "/plane/server") => {
+                let plane = match server_view::address(&field("at")).and_then(|at| self.lets_in(&at, &field("code"))) { Ok(p) => p, Err(why) => return Ok(message(400, "That server was not connected", &esc(&why))) };
+                self.flash = Some(format!("This computer is let in at {}.", plane.url()));
+                Ok(Response::redirect(if self.planes.len() == 1 { "/" } else { DEPLOYMENTS }))
             }
             ("POST", "/plane/modal") => {
                 if self.deploy_running() { return Ok(Response::redirect("/?p=plane")) }
@@ -3825,6 +3852,40 @@ impl Dashboard {
                 self.views = None;
                 Ok(Response::redirect("/?p=repos"))
             }
+            // Gitea: its address and a token, checked here and kept in the control plane's secrets. One at an address connected
+            // already takes that connection's place (a new token); any other is a further connection.
+            ("POST", "/gitea/connect") => {
+                let plane = self.plane()?;
+                let Some(url) = superci_core::gitea::address(&field("url")) else { return Ok(message(400, "Gitea's address starts with https://", "")) };
+                let Some(have) = view::plane_view(&plane, Some(&self.status_key)).giteas() else { return Ok(message(409, "Update the control plane first", "This one is from before Gitea could be connected (Control plane → Update).")) };
+                let g = superci_core::gitea::Gitea { url: url.clone(), token: field("token"), hook_secret: random_token(24),
+                    id: match have.iter().find(|(_, at)| *at == url) { Some((id, _)) => id.clone(), None if have.is_empty() => String::new(), None => format!("g{}", superci_core::crypto::random_id(5).to_lowercase()) } };
+                let me = match gitea_check(&g) { Ok(me) => me, Err(e) => return Ok(message(400, "That Gitea cannot be connected", &esc(&e))) };
+                self.put_secret(&plane, &if g.id.is_empty() { "GITEA".to_string() } else { format!("GITEA_{}", g.id) }, &serde_json::to_string(&g).unwrap_or_default())?;
+                let (id, at) = (g.id.clone(), url.clone());
+                self.shown(&plane, move |s| s["giteas"].as_array().is_some_and(|l| l.iter().any(|g| g["id"] == id.as_str() && g["url"] == at.as_str())))?;
+                // Connected again: its webhooks get the new secret.
+                if have.iter().any(|(id, _)| *id == g.id) { cloudflare::plane_post(plane.url(), &self.status_key, "/gitea/repos", &serde_json::json!({ "refresh": true, "gitea": g.id }))?; }
+                eprintln!("Gitea connected as {me}");
+                self.views = None;
+                // (Its repositories are next.)
+                Ok(Response::redirect(&format!("/?p=gitea&g={}", g.id)))
+            }
+            ("POST", "/gitea/repo") => {
+                let plane = self.plane()?;
+                cloudflare::plane_post(plane.url(), &self.status_key, "/gitea/repos", &serde_json::json!({ "gitea": field("gitea"), "repo": field("repo"), "enabled": field("enabled") == "true" }))?;
+                Ok(Response::redirect(&format!("/?p=gitea&g={}", safe_id(&field("gitea")))))
+            }
+            // Its repositories stop sending jobs here (their webhooks go), then its token is forgotten.
+            ("POST", "/gitea/disconnect") => {
+                let plane = self.plane()?;
+                let which = safe_id(&field("gitea"));
+                let _ = cloudflare::plane_post(plane.url(), &self.status_key, "/gitea/repos", &serde_json::json!({ "all_off": true, "gitea": which }));
+                if which.is_empty() { self.put_secret(&plane, "GITEA", "off")? } else { self.drop_secret(&plane, &format!("GITEA_{which}"))? }
+                wait_for(plane.url(), &self.status_key, move |s| !s["giteas"].as_array().is_some_and(|l| l.iter().any(|g| g["id"] == which.as_str())));
+                self.views = None;
+                Ok(Response::redirect("/?p=repos"))
+            }
             ("POST", "/cloudflare/signin") => {
                 self.return_to = safe_return(&field("next"));
                 let (link, pending) = cloudflare::authorize();
@@ -4033,6 +4094,10 @@ impl Dashboard {
                 }
                 let from = self.plane()?;
                 if to.plane_id() == from.plane_id() { return Ok(Response::redirect(DEPLOYMENTS)) }
+                let leave = field("token");
+                if leave.is_empty() && matches!(from, Plane::Server { .. }) {
+                    return Ok(message(409, "Its server lets it go", &format!("Everything it keeps is handed over, keys too, so that begins on its server: <code>{}</code> prints a token, which goes with the move (`superci planes move {} --token=TOKEN`). Nothing has changed.", server_plane::LEAVE, esc(to.plane_id()))))
+                }
                 let (from_view, to_view) = (view::plane_view(&from, Some(&key)), view::plane_view(&to, Some(&key)));
                 // Only to a control plane that serves nothing yet, or back to the one this one moved from: a move
                 // replaces the target's GitHub App and settings, and one that has its own is another CI.
@@ -4057,7 +4122,7 @@ impl Dashboard {
                     (true, false, Some(account)) => { let creds = self.aws_creds_of(&account)?; Some((account, creds)) }
                     _ => None,
                 };
-                let writer = Writer { cf: if self.cf.is_some() { Some(self.cf_client()?) } else { None }, aws: self.aws.as_mut().and_then(|s| s.credentials().ok()), modal: self.modal.clone(), modals: self.modal_accounts(), aws_all: self.aws_all(), own: self.own() };
+                let writer = { if self.cf.is_some() { self.cf_client()?; } self.writer() };
                 // (The Cloudflare account its Cloudflare runners are in, never another the sign-in reaches in its place.)
                 let cf_account = cf_runners_account(&from, from_view.status.as_ref().unwrap_or(&serde_json::Value::Null), &self.cf_accounts, |a| writer.cf.as_ref().and_then(|cf| cf.subdomain(a).ok()));
                 if plan.contains(&Carry::Comes("cloudflare")) && cf_account.is_none() {
@@ -4068,7 +4133,7 @@ impl Dashboard {
                 thread::spawn(move || {
                     // (Its state is set before this thread starts, and nothing takes it away.)
                     let step = |n: usize| lock(&state).as_mut().expect("a move under way").at = n;
-                    let result = move_plane(&writer, &key, &from, &to, from_view.status.unwrap_or_default(), &plan, cf_account, aws_runners, &step);
+                    let result = move_plane(&writer, &key, &leave, &from, &to, from_view.status.unwrap_or_default(), &plan, cf_account, aws_runners, &step);
                     let mut m = lock(&state);
                     let m = m.as_mut().expect("a move under way");
                     (m.result, m.ended_ms) = (Some(result), now_ms());
@@ -4086,7 +4151,7 @@ impl Dashboard {
                 // One that GitHub or GitLab sends jobs to is a CI of its own (another team's, reached with the same
                 // sign-ins): never deleted from beside it. One that moved away, or stands by for a move, is not.
                 if view::plane_view(&plane, None).serves_its_own() {
-                    return Ok(message(409, "This control plane serves a code host", &format!("GitHub or GitLab sends jobs to it. `superci leave --plane={} --confirm` stops it and deletes it. Nothing was deleted.", esc(plane.plane_id()))))
+                    return Ok(message(409, "This control plane serves a code host", &format!("A code host sends jobs to it. `superci leave --plane={} --confirm` stops it and deletes it. Nothing was deleted.", esc(plane.plane_id()))))
                 }
                 let status = cloudflare::status(plane.url(), &key).unwrap_or_default();
                 let running = status["jobs"].as_array().into_iter().flatten().filter(|j| ["launching", "launched", "running"].contains(&j["state"].as_str().unwrap_or_default())).count();
@@ -4119,7 +4184,7 @@ impl Dashboard {
                 let another_ci = others.iter().any(|o| o.serves_its_own());
                 let status = cloudflare::status(used.url(), &key).unwrap_or_default();
                 let app = status["app"].clone();
-                let let_go = cloudflare::plane_post(used.url(), &key, "/leave", &serde_json::json!({})).map_err(|e| format!("GitHub and GitLab could not be let go of yet ({e}); nothing was deleted."))?;
+                let let_go = cloudflare::plane_post(used.url(), &key, "/leave", &serde_json::json!({})).map_err(|e| format!("Your code hosts could not be let go of yet ({e}); nothing was deleted."))?;
                 // (A repository's SUPERCI variable it could not delete: said, to delete by hand.)
                 let mut left: Vec<String> = let_go["github_failed"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).filter(|f| f.contains("SUPERCI variables"))
                     .map(|f| format!("{f} (delete them in each repository's Settings → Variables)")).collect();
@@ -4141,11 +4206,12 @@ impl Dashboard {
                     _ => String::new(),
                 };
                 let more = left.iter().map(|l| format!("<li>{}</li>", esc(l))).collect::<String>();
-                let (heading, said) = if another_ci { ("That control plane is stopped", format!("{} and what was made for it are deleted.", esc(&used.place()))) }
+                let (heading, said) = if matches!(used, Plane::Server { .. }) { (if another_ci { "That control plane takes no more jobs" } else { "SuperCI is stopped" }, "It takes no more jobs, and what was made for it at providers is deleted. Its program is yours to end:".to_string()) }
+                    else if another_ci { ("That control plane is stopped", format!("{} and what was made for it are deleted.", esc(&used.place()))) }
                     else { ("SuperCI is stopped", "Its control planes and what was made for them are deleted from your clouds.".to_string()) };
                 // Workflows change back only where it served any: all of them when SuperCI is stopped, those of its
                 // own repositories when another control plane goes on.
-                let served = !app.is_null() || !status["gitlab"].is_null() || status["gitlabs"].as_array().is_some_and(|g| !g.is_empty());
+                let served = !app.is_null() || !status["gitlab"].is_null() || ["gitlabs", "giteas"].iter().any(|all| status[all].as_array().is_some_and(|g| !g.is_empty()));
                 let back = if !served { "" }
                     else if another_ci { "<li>Change <code>runs-on</code> back in the workflows of the repositories it served, taking out any route job (and <code>tags:</code> in GitLab).</li>" }
                     else { "<li>Change <code>runs-on</code> back in your workflows, taking out any route job (and <code>tags:</code> in GitLab).</li>" };
@@ -4183,6 +4249,10 @@ impl Dashboard {
                 if let Some(v) = plane_version.as_ref().filter(|v| view::older(Some(DASHBOARD_VERSION), v)) {
                     return Ok(message(409, "The control plane is newer than this SuperCI", &esc(&crate::commands::newer_plane(v))))
                 }
+                // (One on a server is updated there, by whoever runs it.)
+                if matches!(plane, Plane::Server { .. }) && view::older(plane_version.as_deref(), DASHBOARD_VERSION) {
+                    return Ok(message(409, "Update it on its server first", &format!("It runs {}. Beside its Compose file there: <code>{}</code>. Then update once more here, for what it has with providers.", esc(plane_version.as_deref().unwrap_or("an older version")), server_plane::UPDATE)))
+                }
                 let running = status["jobs"].as_array().into_iter().flatten().filter(|j| j["cloud"] == "cloudflare" && ["launching", "launched", "running"].contains(&j["state"].as_str().unwrap_or_default())).count();
                 if running > 0 {
                     return Ok(message(409, &format!("{running} job{} running on Cloudflare", if running == 1 { " is" } else { "s are" }), "Update when they finish: the update gives Cloudflare's containers a new setup, which would stop them."))
@@ -4203,6 +4273,7 @@ impl Dashboard {
                 // (Each with its own account's or workspace's sign-in, whichever is in hand.)
                 let modal_session = match &plane { Plane::Modal { workspace, .. } => self.modal_for(workspace).cloned(), _ => None };
                 let (steps, deploying): (&'static [&'static str], Deploying) = match (plane.clone(), modal_session) {
+                    (Plane::Server { url, .. }, _) => (&UPDATE_SERVER, Deploying::Server { url }),
                     (Plane::Cloudflare { account_id, script, label, .. }, _) => (&UPDATE_CLOUDFLARE, Deploying::Cloudflare { account_id, script, label }),
                     (Plane::Aws { account_id, region, plane_id, label, .. }, _) => (&UPDATE_AWS, Deploying::Aws { creds: self.aws_creds_of(&account_id)?, account_id, region, plane_id, label }),
                     // (Its old container stopped as the new one starts, where no job runs in its own app: see
@@ -4267,7 +4338,7 @@ impl Dashboard {
                 // An AWS control plane whose AWS runners were removed keeps them off.
                 let aws_runners = !status["aws"].is_null();
                 let (aws_missing, key) = (self.aws_missing.clone(), self.status_key.clone());
-                let writer = Writer { cf: if self.cf.is_some() { self.cf_client().ok() } else { None }, aws: self.aws.as_mut().and_then(|s| s.credentials().ok()), modal: self.modal.clone(), modals: self.modal_accounts(), aws_all: self.aws_all(), own: self.own() };
+                let writer = self.writer();
                 let (puts, drops) = if before {
                     // (Modal's settings are not listed: its old names are taken out by name.)
                     let names = if matches!(plane, Plane::Modal { .. }) { vec!["AGENTS".to_string(), old_key_name(&self.status_secret)] } else { writer.names(&plane) };
@@ -4279,6 +4350,7 @@ impl Dashboard {
                     let result = (|| -> Result<()> {
                         for (name, value) in &puts { writer.put(&plane, name, value)? }
                         let url = match &deploying {
+                            Deploying::Server { url } => url.clone(),
                             Deploying::Cloudflare { account_id, script, label } => cf.as_ref().ok_or("Sign in with Cloudflare first.")?.deploy_with(account_id, script, label, containers, Some(plane.plane_id()), &step)?.url,
                             Deploying::Aws { creds, account_id, region, plane_id, label } => aws_plane::deploy_with(creds, account_id, region, plane_id, label, aws_runners, &step)?.url,
                             Deploying::Modal { session, plane_id, label, recreate } => modal::deploy_plane(session, plane_id, label, *recreate, &step)?,
@@ -5585,6 +5657,12 @@ mark();load()})();</script>"#;
 
     fn render_page(&self, section: &str, views: &[PlaneView], last: Option<&str>) -> String {
         let section = section_name(section);
+        // (Asked for before there is any control plane, or while the one there is takes this computer no more.)
+        if section == "server" && place::here().looks_after_planes() {
+            lock(side()).clear();
+            lock(called()).clone_from(&self.called_as(views.get(view::in_use(views))));
+            return self.server_page(views)
+        }
         // No cloud signed in to: whether (and where) SuperCI runs is not known yet.
         if self.cf.is_none() && self.aws.is_none() && self.modal.is_none() && views.is_empty() {
             lock(side()).clear();
@@ -5684,6 +5762,7 @@ mark();load()})();</script>"#;
             "runs" => (format!(r#"<div class="bar"><h1 class="page-title">Runs</h1><span class="pick-end">{}</span></div><div class="cards list-page">{}</div>"#, list_period("runs", &self.list_shown.0), with_tabs(&self.listed_card("runs", current), true)), false),
             "planes" => (self.planes_page(views), self.deploy_running()),
             "move" => (self.move_page(views), false),
+            "update" => (match current.filter(|v| matches!(v.plane, Plane::Server { .. })) { Some(v) => self.server_update_page(v), None => self.planes_page(views) }, false),
             "changes" => (changes_page(views, &views.get(view::in_use(views)).map(|v| self.aws_lacks(v)).unwrap_or_default()), false),
             "workflows" => (self.workflows_page(current), false),
             "images" => (match current { Some(v) => images_view::page(v, &cloudflare::plane_get(v.plane.url(), &self.status_key, "/images"), &self.aws_image_regions(v)), None => self.overview_page(current).0 }, false),
@@ -5692,6 +5771,7 @@ mark();load()})();</script>"#;
             "share" if place::here().workspaces() => (share_view::page(current), false),
             "repos" => (self.repos_page(current), false),
             "gitlab" => (self.gitlab_page(current), false),
+            "gitea" => (gitea_view::page(current, &self.gitlab_shown, &self.status_key), false),
             _ => self.overview_page(current),
         };
         let updating = lock(&self.updating);
@@ -5723,7 +5803,7 @@ mark();load()})();</script>"#;
 
     fn sidebar_with(section: &str, search: &str) -> String {
         use superci_core::icons::icon;
-        let current = match section { "plane" | "move" => "planes", "queue" => "routing", "provider" => "providers", "gitlab" => "repos", "share" | "label" => "settings", "jobs" | "job" | "run" => "runs", s => s };
+        let current = match section { "plane" | "move" | "server" | "update" => "planes", "queue" => "routing", "provider" => "providers", "gitlab" | "gitea" => "repos", "share" | "label" => "settings", "jobs" | "job" | "run" => "runs", s => s };
         // (Named also as a label: in the narrow rail only the mark shows, its name on hover.)
         // (A dot beside it while something there needs somebody: the page's live part says where, see `marks`.)
         let link = |id: &str, label: &str, glyph: &str, after: &str| format!(r#"<a href="/?p={id}" aria-current="{}" aria-label="{label}">{}<span>{label}</span>{after}<i class="nav-dot" hidden></i></a>"#, current == id, icon(glyph, current == id));
@@ -5764,7 +5844,7 @@ mark();load()})();</script>"#;
             (0, _) => r#"<a class="solo-other" href="/?p=overview&amp;new=0">Use one you already have</a>"#.to_string(),
             (n, _) => format!(r#"<a class="solo-other" href="/?p=overview&amp;new=0">{} Use {}</a>"#, if n == 1 { "There is one in your accounts already.".to_string() } else { format!("There are {n} in your accounts already.") }, if n == 1 { "it" } else { "one of them" }),
         };
-        solo(0, &format!(r#"{copying}<div><h1>Where should your control plane run?</h1><p class="lede">The always-on part GitHub and GitLab send jobs to. The jobs themselves can run anywhere.</p></div><div class="picks">{}</div>{}{there}{}"#, self.plane_rows(), place::here().before_it_is_there(), if stuck || !copying.is_empty() { self.aws_account_section() } else { String::new() }))
+        solo(0, &format!(r#"{copying}<div><h1>Where should your control plane run?</h1><p class="lede">The always-on part your code hosts send jobs to. The jobs themselves can run anywhere.</p></div><div class="picks">{}</div>{}{there}{}"#, self.plane_rows(), place::here().before_it_is_there(), if stuck || !copying.is_empty() { self.aws_account_section() } else { String::new() }))
     }
 
     /// Whether a control plane is set up anew here, as far as is known: what was chosen, or, where it was not, what
@@ -5784,7 +5864,7 @@ mark();load()})();</script>"#;
         let taken: Vec<Plane> = self.planes.iter().chain(self.found.iter().filter(|p| matches!(p, Plane::Cloudflare { .. }))).cloned().collect();
         let mut rows = self.setup_actions(&taken);
         // (Signed in to one: that is the likely place, first.)
-        rows.sort_by_key(|(cloud, _, _)| !match *cloud { "aws" => self.aws.is_some(), "cloudflare" => self.cf.is_some(), _ => self.modal.is_some() });
+        rows.sort_by_key(|(cloud, _, _)| !match *cloud { "server" => false, "aws" => self.aws.is_some(), "cloudflare" => self.cf.is_some(), _ => self.modal.is_some() });
         rows.into_iter().map(|(cloud, what, action)| provider_row(cloud, &what, &action.unwrap_or_else(|| pill("good", "Has your control plane")))).collect()
     }
 
@@ -5833,6 +5913,7 @@ mark();load()})();</script>"#;
             None => Some(connect_action("modal")),
         };
         vec![
+            ("server", HERE_IS.to_string(), Some(r#"<a class="button secondary sm" href="/?p=server">Connect</a>"#.to_string())),
             ("cloudflare", signed("A Worker with its own storage", self.cf.as_ref().map(|_| cf_free.iter().map(|a| a.1.as_str()).collect::<Vec<_>>().join(", ")).filter(|s| !s.is_empty())), cloudflare),
             ("aws", signed("A Lambda function with a table", aws_free.first().cloned().or_else(|| self.aws.as_ref().map(|a| a.account_id.clone())).map(|a| match self.aws_look().map(|l| l.settable_regions()) { Some(usable) if !usable.is_empty() && !usable.contains(&"us-east-1") => format!("Account {a} · {}", region_name(usable[0])), Some(usable) if usable.is_empty() => format!("Account {a}"), _ => format!("Account {a} · US East (N. Virginia)") })), aws),
             ("modal", signed("A web endpoint with a Dict", self.modal.as_ref().map(|m| format!("Workspace {}", m.workspace))), modal),
@@ -5850,13 +5931,14 @@ mark();load()})();</script>"#;
         // (Either is as near as the other: whoever comes first sets one up, whoever comes after has one.)
         let which = |to: u8, says: &str, on: bool| format!(r#"<a href="/?p=overview&amp;new={to}"{}>{says}</a>"#, if on { r#" class="on" aria-current="true""# } else { "" });
         let which = format!(r#"<nav class="seg-links gate-which" aria-label="Your control plane">{}{}</nav>"#, which(1, "Set up a new one", new), which(0, "Use one I have", !new));
+        let server = if place::here().looks_after_planes() { format!(r#"<a class="pick" href="/?p=server">{}<span><strong>My own server</strong><small>{}</small></span><span class="pick-end">{}</span></a>"#, logo("server", 36), if new { "In Docker. No cloud account needed" } else { "Its address, and a code from it" }, icon("arrow")) } else { String::new() };
         let panel = if new {
-            format!(r#"{which}<div><h2>Where should your control plane run?</h2><p class="lede">The always-on part GitHub and GitLab send jobs to. The jobs themselves can run anywhere.</p></div>
-<div class="picks">{}{}{}</div>{}<p class="gate-foot">You sign in there first. Nothing is made until you press Set up; it takes about 5 minutes in all.</p>"#,
+            format!(r#"{which}<div><h2>Where should your control plane run?</h2><p class="lede">The always-on part your code hosts send jobs to. The jobs themselves can run anywhere.</p></div>
+<div class="picks">{}{}{}{server}</div>{}<p class="gate-foot">You sign in there first. Nothing is made until you press Set up; it takes about 5 minutes in all.</p>"#,
                 pick("cloudflare", "A Worker with its own storage"), pick("aws", "A Lambda function with a table"), pick("modal", "A web endpoint with a Dict"), place::here().before_it_is_there())
         } else {
             format!(r#"{which}<div><h2>Where is your control plane?</h2><p class="lede">Connect the account it runs in, and it is found there.</p></div>
-<div class="picks">{}{}{}</div>"#,
+<div class="picks">{}{}{}{server}</div>"#,
                 pick("cloudflare", "Approve “Wrangler”, Cloudflare's login"), pick("aws", "Approve in AWS sign-in"), pick("modal", "Approve in Modal's sign-in"))
         };
         if place::here().sets_up() { return solo(0, &format!(r#"<div class="gate-panel">{panel}</div>"#)) }
@@ -5886,7 +5968,7 @@ mark();load()})();</script>"#;
             format!(r#"<div class="deploy-do"><form method="post" action="/plane/{}">{}<button class="button primary">Try again</button></form><form method="post" action="/plane/start-over"><button class="button secondary">Choose another place</button></form><span class="note">Anything already created is reused.</span></div>"#,
                 d.cloud, d.form.iter().map(|(k, v)| format!(r#"<input type="hidden" name="{k}" value="{}">"#, esc(v))).collect::<String>())
         };
-        let after = if running { format!(r#"<p class="gate-foot">This is the always-on part GitHub and GitLab send jobs to, made in your own account. Next: {}. It goes on by itself if you close the page.</p>"#, if place::here().sets_up() { "how your team signs in" } else { "GitHub or GitLab" }) } else { retry };
+        let after = if running { format!(r#"<p class="gate-foot">This is the always-on part your code hosts send jobs to, made in your own account. Next: {}. It goes on by itself if you close the page.</p>"#, if place::here().sets_up() { "how your team signs in" } else { "GitHub or GitLab" }) } else { retry };
         Some(format!(r#"{}<section class="card deploy{}"><div class="deploy-head">{}<div><h1>{}</h1><p class="note">{sub}</p></div></div><div class="deploy-bar"><i style="width:{}%"></i></div><ol class="progress">{steps}</ol>{after}</section>"#,
             if running { r#"<div data-refresh="1"></div>"# } else { "" }, if running { "" } else { " stopped" }, logo(d.cloud, 40), esc(&title), (d.at * 100 + 50) / d.steps.len()))
     }
@@ -5912,7 +5994,7 @@ mark();load()})();</script>"#;
             // One button: where it goes is chosen on "Set up a control plane" (a row per cloud).
             None => {
                 let names = connected.iter().map(|c| provider_name(c)).collect::<Vec<_>>().join(" or ");
-                format!(r#"<h3>Set up a control plane</h3><p>No SuperCI in your {names} account yet, and nothing was created. Its control plane is the always-on part GitHub and GitLab send jobs to; runners can come from other providers too.</p><div class="do"><a class="button primary" href="/?p=plane">Set up control plane</a></div>"#)
+                format!(r#"<h3>Set up a control plane</h3><p>No SuperCI in your {names} account yet, and nothing was created. Its control plane is the always-on part your code hosts send jobs to; runners can come from other providers too.</p><div class="do"><a class="button primary" href="/?p=plane">Set up control plane</a></div>"#)
             }
         };
         SetUp { done: 0, repos: None, plane: None, runners: None, now: first }.card()
@@ -5952,24 +6034,28 @@ mark();load()})();</script>"#;
         // What is there is on the way a job takes, lit as far as it is joined up; under it, what is next, with one button
         // to the page where it is done.
         let gh_done = v.github && v.installed;
-        let connected: Vec<String> = [v.app_owner().filter(|_| gh_done).map(|o| format!("GitHub · {o}")), v.gitlab_url().map(|u| format!("GitLab · {}", u.trim_start_matches("https://")))].into_iter().flatten().collect();
-        let from = gh_done || v.gitlab;
+        let connected: Vec<String> = [v.app_owner().filter(|_| gh_done).map(|o| format!("GitHub · {o}")), v.gitlab_url().map(|u| format!("GitLab · {}", u.trim_start_matches("https://")))].into_iter().flatten()
+            .chain(v.giteas().into_iter().flatten().map(|(_, u)| format!("Gitea · {}", u.trim_start_matches("https://")))).collect();
+        let from = v.has_code_host();
         let runners: Vec<(String, String)> = v.order().iter().filter(|p| !p.off).map(|p| { let (key, name, _) = pool_text(v, p); (key, name) }).collect();
         let now = if !from {
-            format!("<h3>Connect GitHub or GitLab</h3>{}", if self.github_on_its_way(now_ms()) {
+            let (either, gitea) = ("<h3>Connect GitHub or GitLab</h3>", r#"<a class="button secondary" href="/?p=repos&open=gt-add">Connect Gitea</a>"#);
+            if self.github_on_its_way(now_ms()) {
                 // Just back from GitHub: the control plane has not said it yet. The page looks again by itself.
-                format!("<p>Where your jobs come from.</p>{GITHUB_ON_ITS_WAY}")
+                format!("{either}<p>Where your jobs come from.</p>{GITHUB_ON_ITS_WAY}")
             } else if v.github {
                 // The App exists and is installed nowhere yet: that is done on GitHub, from Repositories.
-                r#"<p>Your GitHub App is made; it still has to be installed where your runners should take jobs.</p><div class="do"><a class="button primary" href="/?p=repos">Finish on Repositories</a></div>"#.to_string()
+                format!(r#"{either}<p>Your GitHub App is made; it still has to be installed where your runners should take jobs.</p><div class="do"><a class="button primary" href="/?p=repos">Finish on Repositories</a></div>"#)
             } else {
-                r#"<p>Where your jobs come from; one is enough, both work.</p><div class="do"><a class="button primary" href="/?p=repos&open=gh-add">Connect GitHub</a><a class="button secondary" href="/?p=repos&open=gl-add">Connect GitLab</a></div>"#.to_string()
-            })
+                // (Gitea, where the control plane knows it.)
+                let (title, gitea) = if v.giteas().is_some() { ("<h3>Connect GitHub, GitLab or Gitea</h3>", gitea) } else { (either, "") };
+                format!(r#"{title}<p>Where your jobs come from; one is enough, and several work.</p><div class="do"><a class="button primary" href="/?p=repos&open=gh-add">Connect GitHub</a><a class="button secondary" href="/?p=repos&open=gl-add">Connect GitLab</a>{gitea}</div>"#)
+            }
         } else if !v.runners {
             format!(r#"<h3>Add runners</h3><p>Where jobs run. Add one or more providers; the control plane picks per job.</p>{}<div class="do"><a class="button primary" href="/?p=providers">Add runners</a></div>"#, runner_kinds())
         } else { format!("<h3>Run your first job</h3>{}", first_job(v, default_arm_only(v, &self.status_key))) };
         let now = format!("{now}{}", if gh_done { place::here().after_github() } else { String::new() });
-        let card = SetUp { done: 1 + usize::from(from) + usize::from(v.runners), repos: from.then(|| (if gh_done { "github" } else { "gitlab" }.to_string(), connected.join(", "))), plane: Some(v.plane.place()),
+        let card = SetUp { done: 1 + usize::from(from) + usize::from(v.runners), repos: from.then(|| (if gh_done { "github" } else if v.gitlab { "gitlab" } else { "gitea" }.to_string(), connected.join(", "))), plane: Some(v.plane.place()),
             runners: v.runners.then(|| (runners.first().map(|r| r.0.clone()).unwrap_or_default(), runners.into_iter().map(|r| r.1).collect::<Vec<_>>().join(", "))), now }.card();
         (card, v.github && !v.installed)
     }
@@ -6205,7 +6291,7 @@ impl Dashboard {
             let running = jobs.iter().filter(on_it).filter(|j| j["started_ms"].is_u64() && !j["ended_ms"].is_u64()).count();
             let day = prov_figs(v, |c| c == p.cloud).1;
             // (Unset: the provider's own number at once, where SuperCI knows it.)
-            let most = p.max_jobs.or_else(|| v.default_jobs_at_once(&provider));
+            let most = p.max_jobs.or_else(|| v.default_jobs_at_once(&p.cloud));
             let queues: Vec<String> = queues.iter().filter(|q| if q.name == default_q { !p.off } else { q.order.contains(&p.cloud) }).map(|q| q.name.clone()).collect();
             let held = match vendor { Some(x) => vendor_held(v, x, p), None => no_spot(p, look).map(|_| ("open", "Not allowed")) };
             let id = vendor.map(|x| x.word.to_string()).unwrap_or(account);
@@ -6392,7 +6478,7 @@ impl Dashboard {
         let day: Vec<&&serde_json::Value> = mine.iter().filter(|j| j["at_ms"].as_u64().is_some_and(|a| a >= since)).collect();
         let running = mine.iter().filter(|j| j["started_ms"].is_u64() && !j["ended_ms"].is_u64()).count();
         // (Each runner's own limit, else its provider's at once; one with neither: no limit in all.)
-        let at_once = |p: &Pool| p.max_jobs.or_else(|| v.default_jobs_at_once(v.records().provider_of(&p.cloud)));
+        let at_once = |p: &Pool| p.max_jobs.or_else(|| v.default_jobs_at_once(&p.cloud));
         let max: Option<u32> = runners.iter().filter(|(_, p)| !p.off).map(|(_, p)| at_once(p)).sum();
         let machine = mine.iter().filter(|j| j["started_ms"].is_u64()).max_by_key(|j| j["at_ms"].as_u64().unwrap_or_default()).map(|j| runs_view::machine_said(j)).filter(|m| !m.is_empty()).unwrap_or_else(|| "—".into());
         let location = match provider.as_str() { "aws" => regions_text(&v.pool_regions(&Pool::of(&word))).replace(", then", ","), "cloudflare" => "Containers".into(), _ => "Sandboxes".into() };
@@ -6433,8 +6519,10 @@ impl Dashboard {
         let account = format!(r#"<section class="prov-acct"><div class="sec-head"><h2>{}</h2></div>{facts}<div class="qsecs">{settings}</div></section>"#, esc(&title));
         let mut runs: Vec<serde_json::Value> = runs_of(&jobs).into_iter().filter(|r| r["job_ids"].as_array().is_some_and(|ids| mine.iter().any(|j| ids.contains(&j["job_id"]) && j["repo"] == r["repo"] && j["run_id"] == r["id"]))).collect();
         runs.truncate(5);
+        // (What connecting it said, once.)
+        let note = match &self.flash { Some(f) => format!(r#"<div class="notice">{}<span>{}</span></div>"#, icon("check"), esc(f)), None => String::new() };
         let recent = if runs.is_empty() { String::new() } else { format!(r#"<section class="ov-runs prov-runs"><div class="sec-head"><h2>Recent runs</h2><a class="button secondary sm" href="/?p=jobs&filter=runner:{}">View runs{}</a></div>{}</section>"#, esc(&word), ph("ArrowRight"), runs_view::run_list(&runs, &jobs)) };
-        format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar prov-bar">{}<h1 class="page-title">{}</h1><span class="pick-end">{state}</span></div>{strip}{cols}{account}{recent}{dialogs}{account_dialogs}"#,
+        format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar prov-bar">{}<h1 class="page-title">{}</h1><span class="pick-end">{state}</span></div>{note}{strip}{cols}{account}{recent}{dialogs}{account_dialogs}"#,
             logo(&provider, 28), esc(&title))
     }
 
@@ -6534,7 +6622,7 @@ impl Dashboard {
     fn repos_page(&self, v: Option<&PlaneView>) -> String {
         let bar = r#"<div class="bar"><h1 class="page-title">Repositories</h1></div>"#;
         let Some(v) = v else {
-            return format!(r#"{bar}<div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("lock"), "Set up a control plane first", "GitHub and GitLab send their jobs to your control plane.", r#"<a class="button primary" href="/?p=plane">Set up a control plane</a>"#))
+            return format!(r#"{bar}<div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("lock"), "Set up a control plane first", "Your code hosts send their jobs to your control plane.", r#"<a class="button primary" href="/?p=plane">Set up a control plane</a>"#))
         };
         // GitHub: create the App, install it, then where it is. One App per organization (a private App belongs to one
         // account): the first, then any added; each a card, and one button to connect another.
@@ -6546,11 +6634,14 @@ impl Dashboard {
         // GitHub: an App of the organization's own, made in a dialog; or what this place connects with one button.
         let (github_is, github_button) = (place::here().github_is(), place::here().github_button());
         // Nothing connected yet: the code hosts to pick from, each opening its dialog.
-        if !v.github && !on_its_way && gls.is_empty() {
+        let gts = v.giteas().unwrap_or_default();
+        if !v.github && !on_its_way && gls.is_empty() && gts.is_empty() {
             let row = |key: &str, title: &str, what: &str, end: &str| format!(r#"<div class="pick act">{}<span><strong>{}</strong><small>{}</small></span><span class="pick-end">{end}</span></div>"#, logo(key, 36), esc(title), esc(what));
-            let sources = format!(r#"<section class="card"><div class="card-head"><h2>Where jobs come from</h2></div><p class="note">Your code hosts send their jobs to your control plane; the ones that ask for your label run on your runners (<a href="/?p=workflows">in your workflows</a>).</p><div class="picks">{}{}<span id="gitlab"></span>{}{}{}</div></section>"#,
+            let sources = format!(r#"<section class="card"><div class="card-head"><h2>Where jobs come from</h2></div><p class="note">Your code hosts send their jobs to your control plane; the ones that ask for your label run on your runners (<a href="/?p=workflows">in your workflows</a>).</p><div class="picks">{}{}<span id="gitlab"></span>{}{}{}{}</div></section>"#,
                 row("github", "GitHub", github_is, &github_button.clone().unwrap_or_else(|| opens("gh-add", "Connect"))), if github_button.is_none() { github_dialog(false, &v.plane.place()) } else { String::new() },
-                row("gitlab", "GitLab", "gitlab.com or your own GitLab: jobs from the projects you turn on", &opens("gl-add", "Connect")), gitlab_dialog(false), more_rows("More code hosts", &soon(|c| c.code_host)));
+                row("gitlab", "GitLab", "gitlab.com or your own GitLab: jobs from the projects you turn on", &opens("gl-add", "Connect")), gitlab_dialog(false),
+                // (A control plane from before there could be one offers none.)
+                if v.giteas().is_some() { format!("{}{}", row("gitea", "Gitea", gitea_view::IS, &opens("gt-add", "Connect")), gitea_view::dialog(false)) } else { String::new() }, more_rows("More code hosts", &soon(|c| c.code_host)));
             return format!(r#"{bar}{note}<div class="cards">{sources}</div>"#)
         }
         // Connected: a card for each App and each GitLab, as Providers shows its accounts; one button to connect another.
@@ -6605,6 +6696,7 @@ impl Dashboard {
             };
             card("gitlab", &title, &what, &format!("{state}{chev}"), "", Some(format!("/?p=gitlab&g={id}")), if n == 0 { r#" id="gitlab""# } else { "" })
         }).collect::<String>();
+        let gitea = gts.iter().map(|(id, url)| card("gitea", &gitea_view::title(url, gts.len() > 1), &gitea_view::what(url), &format!("{}{chev}", pill("good", "Connected")), "", Some(format!("/?p=gitea&g={id}")), "")).collect::<String>();
         // Connect another: GitHub (the first, or another organization's App) or GitLab (the first, or another), in one dialog.
         let gh_old = v.github && view::older(v.version.as_deref(), "0.9.31");
         let gl_old = !gls.is_empty() && view::older(v.version.as_deref(), "0.9.37");
@@ -6623,14 +6715,18 @@ impl Dashboard {
             if gls.is_empty() { pick("gitlab", "GitLab", "gitlab.com or your own GitLab: jobs from the projects you turn on", Some("gl-add")) }
             else if gl_old { pick("gitlab", "Another GitLab", "Update the control plane first: several GitLabs need 0.9.37 or newer", None) }
             else { pick("gitlab", "Another GitLab", "Another server, or another account's token: its jobs run on the same runners", Some("gl-add")) },
+            if v.giteas().is_none() { pick("gitea", "Gitea", "Update the control plane first: this one is from before Gitea could be connected", None) }
+            else if gts.is_empty() { pick("gitea", "Gitea", gitea_view::IS, Some("gt-add")) }
+            else { pick("gitea", "Another Gitea", "Another server: its jobs run on the same runners", Some("gt-add")) },
         ].concat();
         let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
-        let dialog = format!(r#"<dialog class="dlg" id="connect-host" style="width:min(620px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Connect a code host</strong><small>Its jobs that ask for your label run on your runners</small></span>{close}</div><div class="picks">{picks}{}</div></div></dialog>{}{}"#,
-            more_rows("More code hosts", &soon(|c| c.code_host)), if gh_old || github_button.is_some() { String::new() } else { github_dialog(v.github, &v.plane.place()) }, if gl_old { String::new() } else { gitlab_dialog(!gls.is_empty()) });
+        let dialog = format!(r#"<dialog class="dlg" id="connect-host" style="width:min(620px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Connect a code host</strong><small>Its jobs that ask for your label run on your runners</small></span>{close}</div><div class="picks">{picks}{}</div></div></dialog>{}{}{}"#,
+            more_rows("More code hosts", &soon(|c| c.code_host)), if gh_old || github_button.is_some() { String::new() } else { github_dialog(v.github, &v.plane.place()) }, if gl_old { String::new() } else { gitlab_dialog(!gls.is_empty()) }, if v.giteas().is_none() { String::new() } else { gitea_view::dialog(!gts.is_empty()) });
         if !*lock(repos_manage()) { return format!("{note}{}{dialog}", repos_overview(v)) }
-        format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=repos">{}Repositories</a></div><div class="bar"><h1 class="page-title">Code hosts</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-host').showModal()">{ICON_PLUS} Connect a code host</button></span></div>{note}<div class="set-page hosts">{}{}{}</div>{dialog}"#, superci_core::icons::icon("ArrowLeft", false),
+        format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=repos">{}Repositories</a></div><div class="bar"><h1 class="page-title">Code hosts</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-host').showModal()">{ICON_PLUS} Connect a code host</button></span></div>{note}<div class="set-page hosts">{}{}{}{}</div>{dialog}"#, superci_core::icons::icon("ArrowLeft", false),
             if github.is_empty() { String::new() } else { format!(r#"<h2 class="list-title set-h top">GitHub App</h2><div class="set-rows">{github}</div>"#) },
-            if gitlab.is_empty() { String::new() } else { format!(r#"<h2 class="list-title set-h">GitLab</h2><div class="set-rows">{gitlab}</div>"#) }, self.repo_rows(v))
+            if gitlab.is_empty() { String::new() } else { format!(r#"<h2 class="list-title set-h">GitLab</h2><div class="set-rows">{gitlab}</div>"#) },
+            if gitea.is_empty() { String::new() } else { format!(r#"<h2 class="list-title set-h">Gitea</h2><div class="set-rows">{gitea}</div>"#) }, self.repo_rows(v))
     }
 
     /// GitHub's repositories as rows: each one whose jobs came here (how many, the last when), and each public one
@@ -6641,7 +6737,7 @@ impl Dashboard {
         let routing = v.routing();
         let public: Vec<String> = cloudflare::plane_get(v.plane.url(), &self.status_key, "/github/public-repos").ok().and_then(|r| r["repos"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())).unwrap_or_default();
         let mut seen: Vec<(String, usize, u64)> = vec![];
-        for j in v.jobs().iter().filter(|j| j["provider"] != "gitlab") {
+        for j in v.jobs().iter().filter(|j| !["gitlab", "gitea"].contains(&code_host(j).0)) {
             let Some(r) = j["repo"].as_str().filter(|r| !r.is_empty()) else { continue };
             let at = j["at_ms"].as_u64().unwrap_or_default();
             match seen.iter_mut().find(|s| s.0 == r) { Some(s) => { s.1 += 1; s.2 = s.2.max(at) } None => seen.push((r.to_string(), 1, at)) }
@@ -6943,11 +7039,11 @@ jobs:
             && j["attempt"].as_u64().filter(|a| *a > 0) == r["attempt"].as_u64()).collect();
         its.sort_by_key(|j| j["at_ms"].as_u64().unwrap_or_default());
         let link = r["link"].as_str().unwrap_or_default().to_string();
-        let at = if link.is_empty() { r#"<small class="faint">Run from a computer: it has no page at GitHub.</small>"#.to_string() }
-            else { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">{}{} run</a>"#, esc(&link), crate::logos::bare(if r["code_host"] == "gitlab" { "gitlab" } else { "github" }, 15), if r["code_host"] == "gitlab" { "GitLab" } else { "GitHub" }) };
+        let at = if link.is_empty() { r#"<small class="faint">{}</small>"#.replace("{}", if r["code_host"] == "gitea" { "Gitea did not say where its page is." } else { "Run from a computer: it has no page at GitHub." }) }
+            else { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">{}{} run</a>"#, esc(&link), crate::logos::bare(code_host_of(&r["code_host"]).0, 15), code_host_of(&r["code_host"]).1) };
         let going = kind == "accent";
         // While it runs: Cancel, as GitHub's does (a run of GitHub's, cancelled by GitHub; one from a computer, here).
-        let at = if going && r["code_host"] != "gitlab" {
+        let at = if going && !["gitlab", "gitea"].contains(&code_host_of(&r["code_host"]).0) {
             format!(r#"{at}<form method="post" action="/run/cancel"><input type="hidden" name="id" value="{}"><input type="hidden" name="repo" value="{}"><input type="hidden" name="attempt" value="{}"><button class="button secondary sm">Cancel run</button></form>"#,
                 r["id"], esc(r["repo"].as_str().unwrap_or_default()), r["attempt"].as_u64().unwrap_or(0))
         } else { at };
@@ -6966,7 +7062,7 @@ jobs:
         let machine_ms: u64 = its.iter().filter_map(|j| Some(j["ended_ms"].as_u64().unwrap_or(now_ms()).saturating_sub(j["started_ms"].as_u64()?))).sum();
         let last = r["last"]["job"].as_str().map(|l| format!(r#"{}<span>{}</span>"#, superci_core::icons::icon("FlagCheckered", false), esc(l))).unwrap_or_else(|| "—".into());
         let repo = r["repo"].as_str().unwrap_or_default();
-        let host = if r["code_host"] == "local" { format!(r#"<span class="host-mark">{}</span>"#, superci_core::icons::icon("TerminalWindow", false)) } else if r["code_host"] == "gitlab" { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("gitlab", 14)) } else { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("github", 14)) };
+        let host = if r["code_host"] == "local" { format!(r#"<span class="host-mark">{}</span>"#, superci_core::icons::icon("TerminalWindow", false)) } else { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare(code_host_of(&r["code_host"]).0, 14)) };
         let again = r["attempt"].as_u64().filter(|a| *a > 1).map(|a| format!(r#"<span>Attempt {a}</span>"#)).unwrap_or_default();
         let branch = r["branch"].as_str().map(|b| format!(r#"<span>{}{}</span>"#, superci_core::icons::icon("GitBranch", false), esc(b))).unwrap_or_default();
         let crumb = format!(r#"<a class="crumb" href="/?p=runs">{}Runs</a>"#, superci_core::icons::icon("ArrowLeft", false));
@@ -6984,7 +7080,7 @@ jobs:
         let back = &format!(r#"<a class="crumb" href="/?p=jobs">{}Runs</a>"#, superci_core::icons::icon("ArrowLeft", false));
         let Some(v) = v else { return format!(r#"<div class="bar crumbs">{back}</div><div class="bar"><h1 class="page-title">Job</h1></div>"#) };
         let (id, gl) = self.job_shown.clone();
-        let found = v.jobs().into_iter().find(|j| j["job_id"].as_u64().is_some_and(|n| n.to_string() == id) && (gl.is_empty() || j["gitlab"].as_str() == Some(gl.as_str())));
+        let found = v.jobs().into_iter().find(|j| j["job_id"].as_u64().is_some_and(|n| n.to_string() == id) && (gl.is_empty() || job_which(j) == gl));
         let Some(j) = found.map(|j| with_hosts(v, &j)) else {
             return format!(r#"<div class="bar crumbs">{back}</div><div class="bar"><h1 class="page-title">Job</h1></div><div class="cards">{}</div>"#, empty_state(&icon("jobs"), "Not among the latest jobs", "The control plane keeps the latest jobs; this one is not among them.", ""))
         };
@@ -6993,8 +7089,8 @@ jobs:
         let going = ["launching", "launched", "running", "waiting"].contains(&j["state"].as_str().unwrap_or_default());
         let row = |label: &str, value: String| if value.is_empty() { String::new() } else { format!(r#"<div><dt>{label}</dt><dd>{value}</dd></div>"#) };
         let link = job_link(&j);
-        let at = if link.is_empty() { r#"<small class="faint">Run from a computer: it has no page at GitHub.</small>"#.to_string() }
-            else { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">{}{} job</a>"#, esc(&link), crate::logos::bare(if j["provider"] == "gitlab" { "gitlab" } else { "github" }, 15), if j["provider"] == "gitlab" { "GitLab" } else { "GitHub" }) };
+        let at = if link.is_empty() { r#"<small class="faint">{}</small>"#.replace("{}", if j["provider"] == "gitea" { "Gitea did not say where its page is." } else { "Run from a computer: it has no page at GitHub." }) }
+            else { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">{}{} job</a>"#, esc(&link), crate::logos::bare(code_host(&j).0, 15), code_host(&j).1) };
         let why = { let w = plain_reason(&j); if (kind == "bad" || j["state"] == "waiting") && !w.is_empty() { format!(r#"<small class="jt-why {kind}">{}</small>"#, runs_view::linked(&w)) } else { String::new() } };
         // A job refused for being in a public repository not allowed here: allowing it is one press, back to this page.
         let allow = match (j["error"].as_str() == Some(superci_core::plane::PUBLIC_REFUSED), j["repo"].as_str()) {
@@ -7028,8 +7124,8 @@ jobs:
         let start = if start.is_empty() { String::new() } else { format!(r#"<section class="card"><div class="card-head"><h2>Its start</h2></div><ul class="steps">{start}</ul></section>"#) };
         // Its log: a part of the page of its own, kept as it is when the page is read again (its scroll, the steps
         // opened), that reads its log itself while the job goes on (see `log_view` and `superciLog`).
-        let gl = if j["provider"] == "gitlab" { j["gitlab"].as_str().unwrap_or_default().to_string() } else { String::new() };
-        let host = match j["provider"].as_str().unwrap_or_default() { "gitlab" => "gitlab", "local" => "local", _ => "github" };
+        let gl = job_which(&j);
+        let host = if j["provider"] == "local" { "local" } else { code_host(&j).0 };
         // (Its tests, as its whole log says them, once it is over: a press away, in the log's place.)
         let over = !["launching", "launched", "running", "waiting", "starting"].contains(&j["state"].as_str().unwrap_or_default());
         let (tests, tests_part) = if over { (format!(r#"<button type="button" class="button secondary sm" data-log-tests aria-pressed="false"><span class="ic-tests">{}</span><span class="ic-log" hidden>{}</span><span>Tests</span></button>"#, superci_core::icons::icon("TestTube", false), superci_core::icons::icon("TerminalWindow", false)),
@@ -7042,7 +7138,7 @@ jobs:
         let crumb = match &its_run { Some(r) => format!(r#"<a class="crumb" href="{}">{}{}</a>"#, esc(&run_page_link(r)), ico("ArrowLeft", false), esc(&run_names(r).0)), None => format!(r#"<a class="crumb" href="/?p=runs">{}Runs</a>"#, ico("ArrowLeft", false)) };
         let copy = format!(r#"<button type="button" class="button secondary sm" onclick="var u=new URL(location.href);u.searchParams.delete('k');navigator.clipboard.writeText(u.href);this.lastChild.textContent='Copied'">{}<span>Copy link</span></button>"#, ico("LinkSimple", false));
         // (A run from a computer's: no code host, the terminal it came from, as its run's row has.)
-        let host_logo = if j["provider"] == "local" { format!(r#"<span class="host-mark">{}</span>"#, superci_core::icons::icon("TerminalWindow", false)) } else if j["provider"] == "gitlab" { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("gitlab", 14)) } else { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("github", 14)) };
+        let host_logo = if j["provider"] == "local" { format!(r#"<span class="host-mark">{}</span>"#, superci_core::icons::icon("TerminalWindow", false)) } else { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare(code_host(&j).0, 14)) };
         let branch = j["branch"].as_str().filter(|b| !b.is_empty()).map(|b| format!(r#"<span>{}{}</span>"#, ico("GitBranch", false), esc(b))).unwrap_or_default();
         let (cloud, prov) = runs_view::ran_on(&j);
         let machine = runs_view::machine_said(&j);
@@ -7079,8 +7175,9 @@ jobs:
         };
         let why = if why.is_empty() || waiting { String::new() } else { format!(r#"<div class="job-why">{why}</div>"#) } + &not_chosen(v, &j) + &skips_view::job_went(v, &j);
         // Its run's other jobs, a menu away (Switch job); and its id, for `superci jobs retrieve`.
-        // (Of its own GitLab connection: another's project may have the same path, run and job ids.)
-        let same_host = |x: &serde_json::Value| x["gitlab"].as_str().unwrap_or_default() == j["gitlab"].as_str().unwrap_or_default();
+        // (Of its own GitLab or Gitea connection: another's project may have the same path, run and job ids.)
+        let of = |x: &serde_json::Value| (code_host(x).0, x["gitlab"].as_str().unwrap_or_default().to_string(), x["gitea"].as_str().unwrap_or_default().to_string());
+        let same_host = |x: &serde_json::Value| of(x) == of(&j);
         let siblings: Vec<&serde_json::Value> = its_run.as_ref().map(|r| jobs.iter().filter(|x| same_host(x) && x["repo"] == r["repo"] && x["run_id"] == r["id"] && r["job_ids"].as_array().is_some_and(|ids| ids.contains(&x["job_id"]))).collect()).unwrap_or_default();
         let switch = if siblings.len() < 2 { String::new() } else {
             let rows = siblings.iter().map(|x| format!(r#"<a href="{}"{}>{}<span>{}</span></a>"#, esc(&job_page_link(x)), if x["job_id"] == j["job_id"] { r#" aria-current="true""# } else { "" }, runs_view::state_icon(job_ended(x).0), esc(&job_names(x).0))).collect::<String>();
@@ -7290,6 +7387,11 @@ jobs:
                 if let Err(e) = aws::delete_networks(&creds, plane_id, &REGIONS) { left.push(format!("Its machines' network in AWS ({e}).")) }
             }
             Plane::Modal { workspace, plane_id, .. } => modal::delete_plane(self.modal_session_of(workspace)?, plane_id)?,
+            // (Its program and its data are its server's to end: what it has with providers goes, and this computer's key.)
+            Plane::Server { url, .. } => {
+                let _ = server_plane::set(url, &self.status_key.folder, &self.status_secret, None);
+                left.push(format!("Its program and its data are on its server: `{}` there ends both.", server_plane::END));
+            }
             Plane::Seen { .. } | Plane::Given { .. } => return Err("Sign in where this control plane runs to delete it.".into()),
         }
         let records = view::records_in(&status);
@@ -7495,7 +7597,7 @@ jobs:
         // Signed in to the account it lives in (another account of the same cloud is no sign-in to this one).
         let own = self.own();
         // (Its own account's or workspace's sign-in, whichever is in hand.)
-        let signed_in = |v: &PlaneView| own.check(&v.plane).is_ok() && match &v.plane { Plane::Cloudflare { .. } => self.cf.is_some(), Plane::Aws { account_id, .. } => self.aws_accounts().iter().any(|a| &a.account_id == account_id), Plane::Modal { workspace, .. } => self.modal_for(workspace).is_some(), Plane::Seen { .. } => false, Plane::Given { .. } => true };
+        let signed_in = |v: &PlaneView| own.check(&v.plane).is_ok() && match &v.plane { Plane::Cloudflare { .. } => self.cf.is_some(), Plane::Aws { account_id, .. } => self.aws_accounts().iter().any(|a| &a.account_id == account_id), Plane::Modal { workspace, .. } => self.modal_for(workspace).is_some(), Plane::Seen { .. } => false, Plane::Given { .. } | Plane::Server { .. } => true };
         let provider = |v: &PlaneView| v.plane.cloud();
         let updating = lock(&self.updating);
         // (An update under way shows in the row's second line instead.)
@@ -7503,7 +7605,9 @@ jobs:
             // Updated, the old version still answering: said, and looked at again until the new one does.
             else if updating.as_ref().is_some_and(|u| u.restarting(v)) { r#"<span class="note upd-step"><span class="mini-spin"></span>Restarting…</span><div data-refresh="3"></div>"#.to_string() }
             // (Behind is said only of one that answers.)
-            else if !v.outdated() { String::new() } else if signed_in(v) {
+            else if !v.outdated() { String::new() } else if matches!(v.plane, Plane::Server { .. }) {
+                if i == used { format!(r#"<a class="button primary sm" href="/?p=update">Update to {DASHBOARD_VERSION}</a>"#) } else { r#"<span class="note">Older than this dashboard</span>"#.to_string() }
+            } else if signed_in(v) {
             format!(r#"<form method="post" action="/plane/update" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Updating…'"><input type="hidden" name="plane" value="{}"><input type="hidden" name="next"><button class="button {} sm">Update to {DASHBOARD_VERSION}</button></form>"#, esc(v.plane.plane_id()), if i == used { "primary" } else { "secondary" })
         } else { String::new() };
         // Not signed in to a control plane's cloud: one button for that (the rest follows once signed in).
@@ -7524,7 +7628,7 @@ jobs:
             }
         });
         let row = |class: &str, v: &PlaneView, end: String| {
-            let address = format!(r#"<a class="addr" href="{}/health" target="_blank" rel="noopener" title="Its address: GitHub and GitLab send jobs here">{}</a>"#, esc(v.plane.url()), esc(v.plane.url().trim_start_matches("https://")));
+            let address = format!(r#"<a class="addr" href="{}/health" target="_blank" rel="noopener" title="Its address: your code hosts send jobs here">{}</a>"#, esc(v.plane.url()), esc(v.plane.url().trim_start_matches("https://")));
             let (sub, end) = match busy(v) { Some((sub, spin)) => (sub, format!("{spin}{end}")), None => (address, end) };
             // (An AWS region by its name, as every other page says it.)
             let place = match &v.plane { Plane::Aws { account_id, region, .. } => format!("AWS · {account_id} · {}", superci_core::page::region_said(region, "\u{1}").split('\u{1}').next().unwrap_or(region)), _ => v.plane.place() };
@@ -7553,7 +7657,7 @@ jobs:
         // The one in use, as the page's head: the CI's name, where it runs and its address, how it stands.
         let hero = {
             let place = match &v.plane { Plane::Aws { account_id, region, .. } => format!("AWS · {account_id} · {}", superci_core::page::region_said(region, "\u{1}").split('\u{1}').next().unwrap_or(region)), _ => v.plane.place() };
-            let sub = busy(v).map(|(sub, _)| sub).unwrap_or_else(|| format!(r#"<a class="addr" href="{}/health" target="_blank" rel="noopener" title="Its address: GitHub and GitLab send jobs here">{}</a>"#, esc(v.plane.url()), esc(v.plane.url().trim_start_matches("https://"))));
+            let sub = busy(v).map(|(sub, _)| sub).unwrap_or_else(|| format!(r#"<a class="addr" href="{}/health" target="_blank" rel="noopener" title="Its address: your code hosts send jobs here">{}</a>"#, esc(v.plane.url()), esc(v.plane.url().trim_start_matches("https://"))));
             let health = if !v.online { String::new() } else { format!(r#"<span class="hero-ok">{}Operational</span>"#, superci_core::icons::icon("CheckCircle", true)) };
             let checks = format!(r#"<button type="button" class="button secondary sm" onclick="this.disabled=true;location.reload()">{}Run checks</button>"#, superci_core::icons::icon("ArrowsClockwise", false));
             format!(r#"<section class="plane-hero"><span class="plane-mark">{MARK}</span><span class="plane-main"><strong>{}</strong><small>{}{}</small><small>{sub}</small></span><span class="pick-end">{health}{state}{checks}{leave}</span></section>"#,
@@ -7589,9 +7693,10 @@ jobs:
             let before = "";
             let items = if signed_in(o) && !o.serves_its_own() { vec![("Delete…", format!("delete-{i}"))] } else { vec![] };
             let what = match o.plane { Plane::Cloudflare { .. } => "its Worker, its storage and its containers", Plane::Aws { .. } => "its function, table, schedule, parameters and role", _ => "its app and its Dicts" };
+            let what = if matches!(o.plane, Plane::Server { .. }) { format!("This takes it out of this workspace. Its program goes on until it is ended on its server: <code>{}</code>.", server_plane::END) } else { format!("This deletes {what} from {}, and the launchers made for it.", provider_name(provider(o))) };
             if !o.serves_its_own() {
-                dialogs.push_str(&format!(r#"<dialog class="dlg" id="delete-{i}" onclick="if(event.target===this)this.close()"><form method="post" action="/plane/delete" class="dlg-body" onsubmit="var b=this.querySelector('.danger');b.disabled=true;b.textContent='Deleting…'"><input type="hidden" name="plane" value="{}"><div class="dlg-head">{}<span><strong>Delete {}?</strong><small>{}</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div><p class="note">This deletes {what} from {}, and the launchers made for it. The control plane in use, your jobs and your history are not touched.</p><div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button danger sm">Delete</button></div></form></dialog>"#,
-                esc(o.plane.plane_id()), logo(provider(o), 36), esc(&o.plane.place()), esc(o.plane.url().trim_start_matches("https://")), provider_name(provider(o))));
+                dialogs.push_str(&format!(r#"<dialog class="dlg" id="delete-{i}" onclick="if(event.target===this)this.close()"><form method="post" action="/plane/delete" class="dlg-body" onsubmit="var b=this.querySelector('.danger');b.disabled=true;b.textContent='Deleting…'"><input type="hidden" name="plane" value="{}"><div class="dlg-head">{}<span><strong>Delete {}?</strong><small>{}</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div><p class="note">{what} The control plane in use, your jobs and your history are not touched.</p><div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button danger sm">Delete</button></div></form></dialog>"#,
+                esc(o.plane.plane_id()), logo(provider(o), 36), esc(&o.plane.place()), esc(o.plane.url().trim_start_matches("https://"))));
             }
             let end = if upd.is_empty() || end == upd { end } else { format!("{upd}{end}") };
             rows.push_str(&row("", o, format!("{before}{end}{}", menu(&items))));
@@ -7614,17 +7719,17 @@ jobs:
         }).unwrap_or_default();
         let listed: Vec<Plane> = views.iter().map(|v| v.plane.clone()).collect();
         // (Not signed in, and a control plane there is listed already (with its own sign-in): no second row.)
-        let signed = |cloud: &str| match cloud { "cloudflare" => self.cf.is_some(), "aws" => self.aws.is_some(), _ => self.modal.is_some() };
+        let signed = |cloud: &str| match cloud { "cloudflare" => self.cf.is_some(), "aws" => self.aws.is_some(), "server" => true, _ => self.modal.is_some() };
         // (Folded under one line: the page is the one in use, unless one means to move it.)
         let mut setup = String::new();
         let setting_up = deploying.is_some();
-        for (cloud, what, action) in self.setup_actions(&listed).into_iter().filter(|(cloud, ..)| signed(cloud) || !listed.iter().any(|p| p.cloud() == *cloud)) {
+        self.setup_actions(&listed).into_iter().filter(|(cloud, ..)| signed(cloud) || !listed.iter().any(|p| p.cloud() == *cloud)).for_each(|(cloud, what, action)| {
             match (&deploying, action) {
                 (Some((c, html)), _) if *c == cloud => setup.push_str(html),
                 (_, Some(action)) => setup.push_str(&format!(r#"<div class="pick act idle">{}<span><strong>{}</strong><small>{}</small></span><span class="pick-end">{action}</span></div>"#, logo(cloud, 36), provider_name(cloud), esc(&what))),
                 _ => {}
             }
-        }
+        });
         setup.push_str(&more_clouds(&soon(|c| c.control_plane)));
         let setup = format!(r#"<div class="picks page wide" style="margin-top:16px"><div class="qsecs"><details class="qsec"{}><summary><span class="qsec-main"><strong>Move it to another provider</strong><small>Set one up with another provider, then Move here: everything comes along</small></span><span class="qsec-open">Show</span></summary><div class="qsec-body"><div class="picks page">{setup}</div></div></details></div></div>"#, if setting_up { " open" } else { "" });
 
@@ -7635,7 +7740,7 @@ jobs:
             let ended = match m.as_ref().map(|m| (m, m.result.as_ref())) {
                 Some((m, Some(Ok(left)))) => {
                     let to = views.iter().find(|v| v.plane.plane_id() == m.to).map(|v| provider_name(v.plane.cloud())).unwrap_or("the new control plane");
-                    format!(r#"<div class="notice">{}<span>Moved to {to}: GitHub and GitLab send their jobs there now.{}</span></div>"#, icon("check"), esc(&left.iter().map(|l| format!(" {l}")).collect::<String>()))
+                    format!(r#"<div class="notice">{}<span>Moved to {to}: your code hosts send their jobs there now.{}</span></div>"#, icon("check"), esc(&left.iter().map(|l| format!(" {l}")).collect::<String>()))
                 }
                 _ => String::new(),
             };
@@ -7658,7 +7763,7 @@ jobs:
         // permissions, its deployments.
         let (queues, _) = view_queues(v);
         let jobs = v.jobs();
-        let repos = { let mut r: Vec<&str> = jobs.iter().filter(|j| j["provider"] != "gitlab").filter_map(|j| j["repo"].as_str()).collect(); r.sort_unstable(); r.dedup(); r.len() };
+        let repos = { let mut r: Vec<&str> = jobs.iter().filter(|j| !["gitlab", "gitea"].contains(&code_host(j).0)).filter_map(|j| j["repo"].as_str()).collect(); r.sort_unstable(); r.dedup(); r.len() };
         let order = v.order();
         let not_ready = order.iter().filter(|p| !p.off && !pool_state(v, p, String::new(), self.aws_look()).1.is_empty()).count();
         let healthy = |ok: bool, word: &str| if ok { format!(r#"<span class="svc-ok">{}Healthy</span>"#, superci_core::icons::icon("CheckCircle", true)) } else { format!(r#"<span class="svc-warn">{}{word}</span>"#, superci_core::icons::icon("WarningCircle", true)) };
@@ -7666,6 +7771,7 @@ jobs:
         let mut services = String::new();
         if v.github { services.push_str(&svc(logo("github", 18), "GitHub App", format!("{repos} {}", if repos == 1 { "repository" } else { "repositories" }), healthy(v.online, "Not answering"), "/?p=repos&manage=1")) }
         if v.gitlab_url().is_some() { services.push_str(&svc(logo("gitlab", 18), "GitLab", format!("{} {}", v.gitlabs().len(), if v.gitlabs().len() == 1 { "connection" } else { "connections" }), healthy(v.online, "Not answering"), "/?p=repos&manage=1")) }
+        if v.gitea { let n = v.giteas().unwrap_or_default().len(); services.push_str(&svc(logo("gitea", 18), "Gitea", format!("{n} {}", if n == 1 { "connection" } else { "connections" }), healthy(v.online, "Not answering"), "/?p=repos&manage=1")) }
         services.push_str(&svc(ph("Stack"), "Routing", format!("{} {}", queues.len(), if queues.len() == 1 { "queue" } else { "queues" }), healthy(v.online, "Not answering"), "/?p=routing"));
         services.push_str(&svc(ph("Cloud"), "Runner connections", format!("{} {}", order.len(), if order.len() == 1 { "runner" } else { "runners" }), healthy(not_ready == 0, &format!("{not_ready} not ready")), "/?p=providers"));
         if v.aws { services.push_str(&svc(ph("Database"), "Workflow cache", "GitHub's cache, in your AWS".into(), healthy(v.online, "Not answering"), "/?p=settings&tab=cache")) }
@@ -7754,7 +7860,7 @@ jobs:
         let running = from.jobs().iter().filter(|j| ["launching", "launched", "running"].contains(&j["state"].as_str().unwrap_or_default())).count();
         let ok = |t: &str| format!(r#"<span class="mv-ok">{}{t}</span>"#, superci_core::icons::icon("CheckCircle", true));
         let row = |title: &str, sub: &str, end: String| format!(r#"<div class="mv-row"><span><strong>{}</strong><small>{}</small></span><span class="pick-end">{end}</span></div>"#, esc(title), esc(sub), );
-        let mut rows = vec![row("Code hosts and routing", &format!("{}{} · queues, runner order, limits and the default machine{}", "GitHub App", if from.gitlab { ", GitLab and its webhooks" } else { "" }, if jobs > 0 { format!(" · {jobs} job records") } else { String::new() }), ok("Transfer"))];
+        let mut rows = vec![row("Code hosts and routing", &format!("{}queues, runner order, limits and the default machine{}", hosts_said(from), if jobs > 0 { format!(" · {jobs} job records") } else { String::new() }), ok("Transfer"))];
         let mut needs = vec![];
         for c in &plan {
             match c {
@@ -7767,21 +7873,25 @@ jobs:
             }
         }
         rows.push(row("Jobs in progress", "They finish where they are: the old control plane stays as it is", if running > 0 { format!(r#"<a class="button secondary sm" href="/?p=jobs">{running} {}</a>"#, if running == 1 { "job" } else { "jobs" }) } else { r#"<span class="faint">None now</span>"#.to_string() }));
-        let go = if needs.is_empty() { format!(r#"<form method="post" action="/plane/move" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Moving…'"><input type="hidden" name="plane" value="{}"><button class="button primary">Move{}</button></form>"#, esc(to.plane.plane_id()), superci_core::icons::icon("ArrowRight", false)) }
+        let go = if needs.is_empty() { format!(r#"<form method="post" action="/plane/move" id="move" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Moving…'"><input type="hidden" name="plane" value="{}"><button class="button primary">Move{}</button></form>"#, esc(to.plane.plane_id()), superci_core::icons::icon("ArrowRight", false)) }
             else { r#"<button class="button primary" disabled title="Sign in first">Move</button>"#.to_string() };
         let side = |label: &str, v: &PlaneView| {
-            let cloud = match v.plane { Plane::Cloudflare { .. } => "cloudflare", Plane::Modal { .. } => "modal", _ => "aws" };
-            format!(r#"<div class="mv-end">{}<span><small>{label}</small><strong>{}</strong><code>{}</code></span></div>"#, logo(cloud, 40), esc(&v.plane.place()), esc(v.plane.url().trim_start_matches("https://").split('.').next().unwrap_or_default()))
+            let cloud = v.plane.cloud();
+            format!(r#"<div class="mv-end">{}<span><small>{label}</small><strong>{}</strong><code>{}</code></span></div>"#, logo(cloud, 40), esc(&v.plane.place()), esc(if matches!(v.plane, Plane::Server { .. }) { v.plane.plane_id() } else { v.plane.url().trim_start_matches("https://").split('.').next().unwrap_or_default() }))
         };
-        format!(r#"{crumb}<div class="bar"><h1 class="page-title">Move to {}</h1></div><section class="mv-route">{}<span class="mv-arrow">{}</span>{}</section><h2 class="list-title">What moves</h2><div class="mv-rows">{}</div><p class="note">Nothing is removed from the one in use: you can move back.</p><div class="mv-foot"><a class="button secondary" href="/?p=planes">Cancel</a>{go}</div>"#,
-            provider_name(to.plane.cloud()), side("From", from), superci_core::icons::icon("ArrowRight", false), side("To", to), rows.concat())
+        // (One on a server is let go of there.)
+        let leave = if needs.is_empty() && matches!(from.plane, Plane::Server { .. }) { server_view::leaves_its_server() } else { String::new() };
+        format!(r#"{crumb}<div class="bar"><h1 class="page-title">Move to {}</h1></div><section class="mv-route">{}<span class="mv-arrow">{}</span>{}</section><h2 class="list-title">What moves</h2><div class="mv-rows">{}</div><p class="note">Nothing is removed from the one in use: you can move back.</p>{leave}<div class="mv-foot"><a class="button secondary" href="/?p=planes">Cancel</a>{go}</div>"#,
+            if matches!(to.plane, Plane::Server { .. }) { "your own server" } else { provider_name(to.plane.cloud()) }, side("From", from), superci_core::icons::icon("ArrowRight", false), side("To", to), rows.concat())
     }
 
     fn move_dialog(&self, i: usize, from: &PlaneView, to: &PlaneView) -> String {
         let plan = self.carry_plan(from, to);
         let jobs = from.status.as_ref().and_then(|s| s["jobs"].as_array().map(|a| a.len())).unwrap_or(0);
-        let mut comes = vec!["Your GitHub App and its installations".to_string()];
+        let mut comes = vec![];
+        if from.github { comes.push("Your GitHub App and its installations".to_string()) }
         if from.gitlab { comes.push("GitLab and its projects' webhooks".into()) }
+        if from.gitea { comes.push("Gitea and its repositories' webhooks".into()) }
         comes.push("The order of your runner providers, their limits and the default machine".into());
         if jobs > 0 { comes.push("Job history".into()) }
         let mut needs = vec![];
@@ -7796,10 +7906,10 @@ jobs:
         let list = |items: &[String], mark: &str| items.iter().map(|t| format!(r#"<li>{mark}<span>{}</span></li>"#, esc(t))).collect::<String>();
         let needs_html = needs.iter().map(|p| format!(r#"<div class="pick act">{}<span><strong>Sign in with {}</strong><small>To bring its runners along</small></span><span class="pick-end">{}</span></div>"#, logo(p, 28), provider_name(p), connect_action(p))).collect::<String>();
         let go = if needs.is_empty() {
-            format!(r#"<form method="post" action="/plane/move"><input type="hidden" name="plane" value="{}"><button class="button primary sm">Move</button></form>"#, esc(to.plane.plane_id()))
+            if matches!(from.plane, Plane::Server { .. }) { format!(r#"<a class="button primary sm" href="/?p=move&to={}">Move…</a>"#, esc(to.plane.plane_id())) } else { format!(r#"<form method="post" action="/plane/move"><input type="hidden" name="plane" value="{}"><button class="button primary sm">Move</button></form>"#, esc(to.plane.plane_id())) }
         } else { r#"<button class="button primary sm" disabled>Move</button>"#.to_string() };
         format!(r#"<dialog class="dlg" id="move-{i}" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head">{}<span><strong>Move to {}</strong><small>{}</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div><div class="move-what"><span class="note">Comes along</span><ul class="checks">{}</ul>{}{}</div>{needs_html}<p class="note">Nothing is removed from the one in use: you can move back. Jobs running now finish where they are.</p><div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button>{go}</div></div></dialog>"#,
-            logo(match to.plane { Plane::Cloudflare { .. } => "cloudflare", Plane::Modal { .. } => "modal", _ => "aws" }, 36), esc(&to.plane.place()), esc(to.plane.url().trim_start_matches("https://")),
+            logo(to.plane.cloud(), 36), esc(&to.plane.place()), esc(to.plane.url().trim_start_matches("https://")),
             list(&comes, &icon("check")), if stays.is_empty() { String::new() } else { format!(r#"<span class="note">Stays behind</span><ul class="checks stays">{}</ul>"#, list(&stays, "–")) },
             if needs.is_empty() { "" } else { r#"<span class="note">First</span>"# })
     }
@@ -7944,13 +8054,21 @@ fn where_choices(name: &str, public: (&str, &str), own: (&str, &str), field: &st
 <div class="perm-field" data-own hidden>{field}</div>"#, public.0, public.1, own.0, own.1)
 }
 
+/// The code hosts a control plane is connected to, as what moves with it begins: "GitHub App, GitLab and its webhooks · ".
+fn hosts_said(v: &PlaneView) -> String {
+    let all: Vec<&str> = [(v.github, "GitHub App"), (v.gitlab, "GitLab"), (v.gitea, "Gitea")].into_iter().filter(|(is, _)| *is).map(|(_, n)| n).collect();
+    let hooks = match (v.gitlab, v.gitea) { (true, true) => " and their webhooks", (false, false) => "", _ => " and its webhooks" };
+    if all.is_empty() { String::new() } else { format!("{}{hooks} · ", all.join(", ")) }
+}
+
 /// The organizations (and GitLabs) whose jobs a control plane runs, in words: "GitHub: acme, GitLab: gitlab.com". (Of
-/// one that serves a code host of its own: GitHub's or GitLab's.)
+/// one that serves a code host of its own: that one's name, where nothing more is said.)
 fn serves(v: &PlaneView) -> String {
     let st = v.status.clone().unwrap_or_default();
     let mut what: Vec<String> = status_apps(&st).iter().filter_map(|a| a["owner"].as_str().map(|o| format!("GitHub: {o}"))).collect();
     what.extend(v.gitlabs().into_iter().map(|(_, url, _)| format!("GitLab: {}", url.trim_start_matches("https://"))));
-    if what.is_empty() { what.push(if v.github { "GitHub" } else { "GitLab" }.into()) }
+    what.extend(v.giteas().into_iter().flatten().map(|(_, url)| format!("Gitea: {}", url.trim_start_matches("https://"))));
+    if what.is_empty() { what.push(if v.github { "GitHub" } else if v.gitlab { "GitLab" } else { "Gitea" }.into()) }
     what.join(", ")
 }
 
@@ -8075,6 +8193,7 @@ fn remove_dialog(v: &PlaneView, cloud: &str, i: usize, signed_in: &[&str]) -> St
         "aws" if cloud != "aws" => vec!["Its machines, and their network in each region".into(), format!("The role superci-plane-{id} and its identity provider in that account")],
         "aws" => vec!["Its machines, and their network in each region".into(), if matches!(v.plane, Plane::Aws { .. }) { format!("The machines' policy on the role superci-plane-{id} (the control plane's own role stays)") } else { format!("The role superci-plane-{id} and its identity provider, in account {account}") }],
         _ if own => vec![],
+        _ if cloud == "gaara-sandboxes" => vec!["The machines SuperCI started, and the snapshot they start from".into()],
         _ if keyed => vec!["The machines SuperCI started".into()],
         "modal" => vec![format!("The app superci-runners-{id} in your Modal workspace, and its sandboxes")],
         _ => vec![format!("The launcher superci-runners-{id} in your Cloudflare account, and its containers")],
@@ -8156,7 +8275,8 @@ fn setup_repos(v: &PlaneView) -> Vec<(String, bool, Vec<String>)> {
     let mut out: Vec<(String, bool, Vec<String>)> = vec![];
     for j in &jobs {
         let (Some(repo), provider) = (j["repo"].as_str().filter(|r| !r.is_empty()), j["provider"].as_str().unwrap_or_default()) else { continue };
-        if provider == "local" { continue }
+        // (A repository of Gitea's is switched on by the command line, and its workflows are not looked at yet.)
+        if ["local", "gitea"].contains(&provider) { continue }
         let at = match out.iter().position(|(r, _, _)| r == repo) { Some(at) => at, None => { out.push((repo.to_string(), provider == "gitlab", vec![])); out.len() - 1 } };
         let key = job_key(j["name"].as_str().unwrap_or_default().split(" (").next().unwrap_or_default());
         if !key.is_empty() && !out[at].2.contains(&key) && out[at].2.len() < 30 { out[at].2.push(key) }
@@ -8214,8 +8334,9 @@ fn needs_text(needs: &[(&str, superci_core::permissions::Need)]) -> String {
 }
 
 /// Each provider and code host the dashboard names, as people call it.
-const PROVIDER_NAMES: [(&str, &str); 10] = [
-    ("daytona", "Daytona"), ("e2b", "E2B"), ("freestyle", "Freestyle"), ("blaxel", "Blaxel"),
+const PROVIDER_NAMES: [(&str, &str); 12] = [
+    ("gaara-sandboxes", "Gaara Sandboxes"),
+    ("server", "Your own server"), ("daytona", "Daytona"), ("e2b", "E2B"), ("freestyle", "Freestyle"), ("blaxel", "Blaxel"),
     ("aws", "AWS"), ("cloudflare", "Cloudflare"), ("modal", "Modal"), ("github", "GitHub"), ("gitlab", "GitLab"), ("machine", "Your own computer"),
 ];
 
@@ -8225,8 +8346,10 @@ mod between;
 pub mod given;
 mod keys_view;
 mod github_view;
+mod gitea_view;
 pub(crate) mod joined;
 pub(crate) mod people_view;
+pub(crate) mod server_view;
 mod share_view;
 pub(crate) use keys_view::read_by as key_read_by;
 mod runs_view;
@@ -8389,6 +8512,9 @@ fn pick(provider: &str, sub: &str, last: bool) -> String {
         if last { " last-used" } else { "" }, logo(provider, 36), esc(provider_name(provider)), if last { r#" <span class="last">Last used</span>"# } else { "" }, esc(sub), icon("arrow"))
 }
 
+/// A control plane on a server of one's own, in a list of where one can run.
+const HERE_IS: &str = "In Docker, reached by its address. No cloud account needed";
+
 /// The clouds a control plane can be in today.
 const CLOUDS: [&str; 3] = ["cloudflare", "aws", "modal"];
 
@@ -8475,7 +8601,7 @@ fn skeleton(section: &str, title: &str) -> String {
         "planes" => format!(r#"<div class="sk hero-sk"></div>{LOADING}{}{}"#, sec(rows(4, 2)), sec(rows(3, 2))),
         "workflows" => format!("{}{}", tools("wide"), rows(6, 4)),
         "images" => format!("{LOADING}{}{}", rows(4, 5), sec(rows(2, 5))),
-        "repos" | "gitlab" => format!("{LOADING}{}{}", sec(rows(2, 2)), sec(rows(4, 2))),
+        "repos" | "gitlab" | "gitea" => format!("{LOADING}{}{}", sec(rows(2, 2)), sec(rows(4, 2))),
         "changes" => format!(r#"<div class="sk hero-sk"></div>{LOADING}{}"#, rows(8, 3)),
         "providers" | "plane" => format!("{LOADING}{}", rows(5, 4)),
         _ => format!("{LOADING}{}", rows(6, 3)),
@@ -8496,7 +8622,7 @@ const DEPLOYMENTS: &str = "/?p=planes&inspect=deployments";
 
 fn section_name(section: &str) -> &str {
     match section {
-        s if ["plane", "planes", "move", "all", "changes", "routing", "providers", "provider", "queue", "workflows", "images", "settings", "share", "label", "jobs", "job", "runs", "run", "usage", "repos", "gitlab"].contains(&s) => s,
+        s if ["plane", "planes", "move", "all", "changes", "routing", "providers", "provider", "queue", "workflows", "images", "settings", "share", "label", "server", "update", "jobs", "job", "runs", "run", "usage", "repos", "gitlab", "gitea"].contains(&s) => s,
         _ => "overview",
     }
 }
@@ -8524,18 +8650,18 @@ fn last_good_ms() -> u64 {
 }
 
 /// Each section's title (any other: the overview).
-const SECTION_TITLES: [(&str, &str); 21] = [
-    ("label", "Change label"),
+const SECTION_TITLES: [(&str, &str); 24] = [
+    ("label", "Change label"), ("server", "Your own server"), ("update", "Update the control plane"),
     ("images", "Images"), ("queue", "Queue"), ("move", "Move the control plane"),
     ("plane", "Set up a control plane"), ("planes", "Control plane"), ("changes", "Changelog"), ("usage", "Usage"), ("providers", "Providers"), ("provider", "Provider"), ("routing", "Routing"),
-    ("workflows", "Workflows"), ("settings", "Settings"), ("share", "Share with your team"), ("all", "Control planes"), ("jobs", "Runs"), ("runs", "Runs"), ("job", "Job"), ("run", "Run"), ("repos", "Repositories"), ("gitlab", "GitLab"),
+    ("workflows", "Workflows"), ("settings", "Settings"), ("share", "Share with your team"), ("all", "Control planes"), ("jobs", "Runs"), ("runs", "Runs"), ("job", "Job"), ("run", "Run"), ("repos", "Repositories"), ("gitlab", "GitLab"), ("gitea", "Gitea"),
 ];
 
 fn section_title(section: &str) -> &'static str { SECTION_TITLES.iter().find(|(k, _)| *k == section).map_or("Overview", |(_, title)| *title) }
 
 
 /// Each place a job can run, as the dashboard names it.
-const CLOUD_NAMES: [(&str, &str); 10] = [("daytona", "Daytona"), ("e2b", "E2B"), ("freestyle", "Freestyle"), ("blaxel", "Blaxel"), ("aws", "AWS"), (AWS_ON_DEMAND, "AWS on-demand"), ("cloudflare", "Cloudflare"), ("modal", "Modal"), (MODAL_FUNCTIONS, "Modal Functions"), ("machine", "Your computer")];
+const CLOUD_NAMES: [(&str, &str); 11] = [("gaara-sandboxes", "Gaara Sandboxes"), ("daytona", "Daytona"), ("e2b", "E2B"), ("freestyle", "Freestyle"), ("blaxel", "Blaxel"), ("aws", "AWS"), (AWS_ON_DEMAND, "AWS on-demand"), ("cloudflare", "Cloudflare"), ("modal", "Modal"), (MODAL_FUNCTIONS, "Modal Functions"), ("machine", "Your computer")];
 
 fn cloud_name(cloud: &str) -> &str { named(&CLOUD_NAMES, cloud) }
 
@@ -8544,6 +8670,7 @@ fn cloud_name(cloud: &str) -> &str { named(&CLOUD_NAMES, cloud) }
 fn side_update(v: &PlaneView, updating: Option<&Update>, aws_lacks: &[&'static superci_core::permissions::Need], signed_in: bool) -> String {
     let action = if let Some(u) = updating.filter(|u| u.plane == v.plane.plane_id() && !matches!(u.result, Some(Ok(())))) { update_progress(u) }
         else if matches!(v.plane, Plane::Seen { .. }) { r#"<small>Sign in where it runs to update it.</small>"#.to_string() }
+        else if matches!(v.plane, Plane::Server { .. }) { format!(r#"<a class="button primary sm" href="/?p=update">Update to {DASHBOARD_VERSION}</a>"#) }
         // Its cloud's sign-in has ended: signing in comes first, and back here.
         else if !signed_in { signin_button(v.plane.cloud(), &format!("Sign in with {} to update", provider_name(v.plane.cloud())), true).replace(r#"class="button primary""#, r#"class="button primary sm""#) }
         else { format!(r#"<form method="post" action="/plane/update" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Updating…'"><input type="hidden" name="next"><button class="button primary sm">Update to {DASHBOARD_VERSION}</button></form>"#) };
@@ -9469,7 +9596,7 @@ fn step_menu(v: &PlaneView, p: &Pool, dialog: Option<usize>, name: &str, remove:
         return format!(r#"<details class="menu step-menu"><summary class="icon-btn" aria-label="{} settings">{ICON_GEAR}</summary><div class="menu-pop"><span class="menu-note">{}<br>{}{past}</span>{settings}{remove}</div></details>"#, esc(name), esc(&spend_said(p)), esc(&vendor_free(x)))
     }
     let spent = v.spend(&p.cloud);
-    let at_once = match p.max_jobs.or_else(|| v.default_jobs_at_once(v.records().provider_of(&p.cloud))) {
+    let at_once = match p.max_jobs.or_else(|| v.default_jobs_at_once(&p.cloud)) {
         Some(n) => format!("Up to {n} jobs at once"), None => capitalized(&as_many_as_allowed(v.records().provider_of(&p.cloud))),
     };
     let month = match (p.free_only(), p.monthly_usd) { (true, _) => format!("{} this month · free only", usd(spent)), (false, Some(c)) => format!("{} of {} this month", usd(spent), usd(c)), (false, None) => format!("{} this month · no budget", usd(spent)) };
@@ -9577,7 +9704,7 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, look: Option
             return
         }
         // Its settings, alike for every row: jobs at once, a monthly budget, and where it starts machines.
-        let default_jobs = v.default_jobs_at_once(v.records().provider_of(&p.cloud)).map(|n| n.to_string()).unwrap_or_else(|| as_many_as_allowed(v.records().provider_of(&p.cloud)));
+        let default_jobs = v.default_jobs_at_once(&p.cloud).map(|n| n.to_string()).unwrap_or_else(|| as_many_as_allowed(v.records().provider_of(&p.cloud)));
         let value = |n: Option<String>| n.map(|n| format!(r#" value="{n}""#)).unwrap_or_default();
         // (Free only where its cloud gives something for free: Cloudflare's included usage, Modal's credits.)
         let provider = v.records().provider_of(&p.cloud).to_string();
@@ -9592,7 +9719,7 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, look: Option
                 format!(r#"<label class="field"><span>Location</span><select name="location">{opts}</select><small>Where its containers start. Cloudflare places each one; this is the area it starts in.</small></label>"#)
             } else { String::new() };
         dialogs.push_str(&format!(r#"<dialog class="dlg" id="pool-{i}" onclick="if(event.target===this)this.close()"><form method="post" action="/routing" class="dlg-body" onsubmit="superciRegions(this)"><input type="hidden" name="action" value="pool"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><div class="dlg-head">{}<span><strong>{}</strong><small>{}</small></span>{close}</div><label class="field"><span>Jobs at once</span><input type="number" name="max" min="1" max="999" placeholder="{}"{}><small>When this many run, the next job goes to the next provider (or waits). Left empty: {}.</small></label>{budget}{place}<div class="dlg-foot">{take_out}<button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Save</button></div></form></dialog>"#,
-            esc(&p.cloud), esc(&current), logo(&logo_key, 36), esc(&name), esc(&what), esc(&v.default_jobs_at_once(v.records().provider_of(&p.cloud)).map_or("No limit".to_string(), |n| n.to_string())), value(p.max_jobs.map(|n| n.to_string())), esc(&default_jobs)));
+            esc(&p.cloud), esc(&current), logo(&logo_key, 36), esc(&name), esc(&what), esc(&v.default_jobs_at_once(&p.cloud).map_or("No limit".to_string(), |n| n.to_string())), value(p.max_jobs.map(|n| n.to_string())), esc(&default_jobs)));
     });
     // (Those of a plain label that wait for a computer as it is set are said under its row.)
     let waiting: Vec<&serde_json::Value> = jobs.iter().filter(|j| j["state"] == "waiting" && !skips_view::said_in_row(j)).collect();
@@ -9876,7 +10003,7 @@ fn queue_cards(v: &PlaneView, pools: impl Fn(Option<AsQueue>) -> String) -> Stri
         let takes = past.and_then(|s| s["to"].as_str()).map(str::to_string);
         let first = if past.is_some() { takes.as_ref() } else { order.iter().find(|c| { let p = routing.pool(c).cloned().unwrap_or_else(|| Pool::of(c)); let (_, _, what) = pool_text(v, &p); state_in(v, Some(q), &p, what, None).1.is_empty() && skips_view::off(v, c).is_none() && skips_view::of(v, &q.name, c).is_none() }) };
         let nobody = match past { Some(s) => ("Nowhere yet", if s["fails"] == true { "Jobs fail" } else { "Jobs wait" }), None => ("Waiting", "No runner is ready") };
-        let host = like.map_or("github", |j| if j["provider"] == "gitlab" { "gitlab" } else { "github" });
+        let host = like.map_or("github", |j| code_host(j).0);
         let job_node = match like {
             // (A run from a computer's: the terminal it came from, in a tile as a waiting step's.)
             Some(j) => format!(r#"<a class="flow-node" href="{}">{}<span><b>{}</b><small>{}</small></span></a>"#, esc(&job_page_link(j)), if j["provider"] == "local" { format!(r#"<span class="flow-core term">{}</span>"#, ph("TerminalWindow")) } else { logo(host, 49) }, esc(&job_names(j).0), esc(j["repo"].as_str().unwrap_or_default())),
@@ -10349,9 +10476,42 @@ fn run_page_link(r: &serde_json::Value) -> String {
 /// A job's page here: what it is, how its start went, and its log (its page at its code host from there).
 fn job_page_link(j: &serde_json::Value) -> String {
     let id = j["job_id"].as_u64().unwrap_or_default();
-    match (j["provider"].as_str(), j["gitlab"].as_str().filter(|g| !g.is_empty())) {
-        (Some("gitlab"), Some(g)) => format!("/?p=job&id={id}&gl={g}"),
-        _ => format!("/?p=job&id={id}"),
+    match job_which(j) { g if g.is_empty() => format!("/?p=job&id={id}"), g => format!("/?p=job&id={id}&gl={g}") }
+}
+
+/// A job's code host: its word and its name (GitHub's unless said).
+fn code_host(j: &serde_json::Value) -> (&'static str, &'static str) { code_host_of(&j["provider"]) }
+
+/// The code hosts whose own runners would have charged for these jobs, in words: GitHub, GitLab or both. A Gitea has
+/// none that charge: nothing where every job came from one. (No jobs: GitHub.)
+pub(crate) fn charging(jobs: &[serde_json::Value]) -> Option<String> {
+    let from = |h: &str| jobs.iter().any(|j| code_host(j).0 == h);
+    match (from("github") || jobs.is_empty(), from("gitlab")) {
+        (true, true) => Some("GitHub and GitLab".into()), (true, false) => Some("GitHub".into()), (false, true) => Some("GitLab".into()), (false, false) => None,
+    }
+}
+
+/// The same by its word alone, as a run says it.
+fn code_host_of(word: &serde_json::Value) -> (&'static str, &'static str) {
+    match word.as_str() { Some("gitlab") => ("gitlab", "GitLab"), Some("gitea") => ("gitea", "Gitea"), _ => ("github", "GitHub") }
+}
+
+/// Which of the jobs with its id a job is, in a page's address (`gl`): its GitLab connection's name (the first has none);
+/// a Gitea job's, its connection's and which time it was queued there, as `gt-NAME-TIME` (no GitLab's name has a dash).
+fn job_which(j: &serde_json::Value) -> String {
+    match code_host(j).0 {
+        "gitlab" => j["gitlab"].as_str().unwrap_or_default().to_string(),
+        "gitea" => format!("gt-{}-{}", j["gitea"].as_str().unwrap_or_default(), j["gitea_again"].as_u64().unwrap_or_default()),
+        _ => String::new(),
+    }
+}
+
+/// The same, as the control plane is asked for the job's log.
+pub fn log_which(j: &serde_json::Value) -> String {
+    match code_host(j).0 {
+        "gitlab" => format!("&gl={}", j["gitlab"].as_str().unwrap_or_default()),
+        "gitea" => format!("&gt={}&again={}", j["gitea"].as_str().unwrap_or_default(), j["gitea_again"].as_u64().unwrap_or_default()),
+        _ => String::new(),
     }
 }
 
@@ -10381,7 +10541,7 @@ pub fn whole_log(plane_url: &str, key: &str, j: &serde_json::Value) -> Result<Ve
             if let Some(url) = got["url"].as_str() { return fetch_all(&[url.to_string()]) }
         }
     }
-    let gl = if provider == "gitlab" { format!("&gl={}", j["gitlab"].as_str().unwrap_or_default()) } else { String::new() };
+    let gl = log_which(j);
     let got = cloudflare::plane_get(plane_url, key, &format!("/job/log?id={id}&bytes=4000000{gl}"))?;
     // (Its end only is not the whole: said, not passed off as it.)
     if got["truncated"] == true {
@@ -10412,6 +10572,8 @@ fn job_link(j: &serde_json::Value) -> String {
     let (repo, job, run) = (j["repo"].as_str().unwrap_or_default(), j["job_id"].as_u64().unwrap_or_default(), j["run_id"].as_u64().unwrap_or_default());
     // (A run from a computer has no page at its code host: GitHub never knew of it.)
     if j["provider"] == "local" { return String::new() }
+    // (A Gitea run is numbered on its page otherwise than by its id: its page is kept with the job.)
+    if j["provider"] == "gitea" { return j["web"].as_str().filter(|w| !w.is_empty()).map(|w| format!("{w}/jobs/{job}")).unwrap_or_default() }
     if j["provider"] == "gitlab" { format!("{}/{repo}/-/jobs/{job}", j["gitlab_url"].as_str().unwrap_or("https://gitlab.com")) } else { format!("{}/{repo}/actions/runs/{run}/job/{job}", j["github_web"].as_str().unwrap_or("https://github.com")) }
 }
 
@@ -10649,10 +10811,12 @@ fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]
     } else { jobs_kpi };
     // Minutes: what the machines ran, and what the code host bills (each job rounded up to a minute).
     let minutes = |m: f64| if m == 0.0 { "0 min".to_string() } else if m >= 6000.0 { format!("{:.0} h", m / 60.0) } else if m >= 100.0 { format!("{:.0} min", m) } else { format!("{:.1} min", m) };
-    let host = if jobs.iter().any(|j| j["provider"] == "gitlab") && jobs.iter().any(|j| j["provider"] != "gitlab") { "GitHub and GitLab" } else if jobs.iter().any(|j| j["provider"] == "gitlab") { "GitLab" } else { "GitHub" };
+    let charges = charging(jobs);
+    let host = charges.as_deref().unwrap_or("Gitea");
     let minutes_spark = spark((0..count).map(|i| (s(i, "minutes"), 0.0, format!("{}: {}", step_name(i), minutes(s(i, "minutes"))))).collect());
     // (Hours from 6,000 minutes on.)
-    let minutes_kpi = kpi(minutes(f("machine_minutes")), "Machine time", minutes_spark, format!("{} billable min on {host}", n("billed_minutes")));
+    let minutes_kpi = kpi(minutes(f("machine_minutes")), "Machine time", minutes_spark,
+        if charges.is_some() { format!("{} billable min on {host}", n("billed_minutes")) } else { "Gitea bills no minutes".into() });
     // The wait for a machine: each step's median.
     let secs = |ms: u64| wait_words(ms).replace(" s", "s");
     let wait_spark = spark((0..count).map(|i| { let m = steps[i]["wait_median_ms"].as_u64(); (m.unwrap_or(0) as f64, 0.0, match m { Some(m) => format!("{}: {} median", step_name(i), secs(m)), None => format!("{}: no jobs", step_name(i)) }) }).collect());
@@ -10660,7 +10824,7 @@ fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]
         match (u["wait_fastest_ms"].as_u64(), u["wait_slowest_ms"].as_u64()) { (Some(a), Some(b)) => format!("{} – {}", secs(a), secs(b)), _ => "From queued to running".into() });
     // What it cost, beside what the code host's runners of the same sizes would have charged: what that saved.
     let (spent, theirs) = (f("usd"), f("host_usd"));
-    let spend_spark = spark((0..count).map(|i| (s(i, "usd"), 0.0, format!("{}: {} (at {host}: {})", step_name(i), usd(s(i, "usd")), usd(s(i, "host_usd"))))).collect());
+    let spend_spark = spark((0..count).map(|i| (s(i, "usd"), 0.0, if charges.is_some() { format!("{}: {} (at {host}: {})", step_name(i), usd(s(i, "usd")), usd(s(i, "host_usd"))) } else { format!("{}: {}", step_name(i), usd(s(i, "usd"))) })).collect());
     let top = spent.max(theirs).max(0.000_001);
     let compare = format!(r#"<div class="vs"><div><span>Yours</span><span class="vs-bar"><i class="you" style="width:{:.0}%"></i></span><span class="mono">{}</span></div><div><span>{host}</span><span class="vs-bar"><i class="them" style="width:{:.0}%"></i></span><span class="mono">{}</span></div></div>"#,
         spent / top * 100.0, usd(spent), theirs / top * 100.0, usd(theirs));
@@ -10669,7 +10833,7 @@ fn usage_figures(u: &serde_json::Value, period: &str, jobs: &[serde_json::Value]
         else if theirs > spent { format!(r#"<span class="good-text">{} below {host}</span>"#, usd(theirs - spent)) } else { format!("{} above {host}", usd(spent - theirs)) };
     let versus = format!(r#"<span class="gh-mark" tabindex="0">{saved}<span class="gh-pop" role="tooltip"><strong>Against {host}'s own runners</strong>{compare}<small>The same jobs on runners of the same size there, each billed by the minute.</small></span></span>"#);
     // (With nothing on either side, nothing to compare: what it will say.)
-    let versus = if spent == 0.0 && theirs == 0.0 { format!("Beside what {host} would charge") } else { versus };
+    let versus = if charges.is_none() { "Across your providers".into() } else if spent == 0.0 && theirs == 0.0 { format!("Beside what {host} would charge") } else { versus };
     let spend_kpi = kpi(usd(spent), "Est. spend", spend_spark, versus);
     let figures = format!(r#"<div class="kpis four">{jobs_kpi}{minutes_kpi}{wait_kpi}{spend_kpi}</div>"#);
     if n("jobs") == 0 { figures.replace(r#"<div class="kpi">"#, r#"<div class="kpi is-empty">"#) } else { figures }
@@ -10762,10 +10926,12 @@ fn first_job(v: &PlaneView, arm: bool) -> String {
     let (label, why) = (if arm { format!("{}/arch=arm64", v.label()) } else { v.label() }, route_why(v));
     let swap = |was: &str, is: String| format!(r#"<div class="swap"><pre class="snippet">{}<span class="add">{is}</span></pre><button type="button" class="button secondary sm" data-copy="{is}" onclick="var b=this;navigator.clipboard.writeText(b.dataset.copy).then(function(){{b.textContent='Copied'}},function(){{}})">Copy</button></div>"#, if was.is_empty() { String::new() } else { format!("<span class=\"del\">{was}</span>\n") });
     let says = if why.is_empty() {
-        format!("<p>Change one line in any workflow, and its jobs run here.{}</p>{}{}", if arm { ARM_ONLY } else { "" }, if v.github { swap("runs-on: ubuntu-latest", format!("runs-on: {}", esc(&label))) } else { String::new() }, if v.gitlab { swap("", format!("tags: [{}]", esc(&label))) } else { String::new() })
+        format!("<p>Change one line in any workflow, and its jobs run here.{}</p>{}{}", if arm { ARM_ONLY } else { "" }, if v.github || v.gitea { swap("runs-on: ubuntu-latest", format!("runs-on: {}", esc(&label))) } else { String::new() }, if v.gitlab { swap("", format!("tags: [{}]", esc(&label))) } else { String::new() })
     } else { format!("<p>{why}</p>") };
     let (switch, prompt) = agent_switch((v, v.github, v.gitlab_url().is_some()), arm, "Use a coding agent");
-    format!(r#"{says}<div class="do"><a class="button primary" href="/?p=workflows&setup=1">Set up workflow</a>{switch}<span class="waiting-for"><span class="mini-spin"></span>Waiting for your first job</span></div>{prompt}"#)
+    // (Gitea's workflows are written there: none is set up from here yet.)
+    let set_up = if v.github || v.gitlab { r#"<a class="button primary" href="/?p=workflows&setup=1">Set up workflow</a>"# } else { "" };
+    format!(r#"{says}<div class="do">{set_up}{switch}<span class="waiting-for"><span class="mini-spin"></span>Waiting for your first job</span></div>{prompt}"#)
 }
 
 /// The button that opens a prompt for a coding agent, which changes the workflows, and the dialog it opens. (Neither
@@ -10938,7 +11104,7 @@ fn repos_overview(v: &PlaneView) -> String {
         wfs.sort_unstable();
         wfs.dedup();
         let latest = &rs[0];
-        let host = if latest["code_host"] == "gitlab" { format!(r#"<span class="host-tile">{}</span>"#, crate::logos::bare("gitlab", 13)) } else if latest["code_host"] == "local" { format!(r#"<span class="host-tile">{}</span>"#, ph("TerminalWindow")) } else { format!(r#"<span class="host-tile">{}</span>"#, crate::logos::bare("github", 13)) };
+        let host = if latest["code_host"] == "local" { format!(r#"<span class="host-tile">{}</span>"#, ph("TerminalWindow")) } else { format!(r#"<span class="host-tile">{}</span>"#, crate::logos::bare(code_host_of(&latest["code_host"]).0, 13)) };
         let bars = rs.iter().take(20).rev().map(|r| format!(r#"<i class="{}" title="{}"></i>"#, run_state(r).0, run_state(r).1)).collect::<String>();
         let to = format!("/?p=runs&filter={}", url::form_urlencoded::byte_serialize(format!("repo:{repo}").as_bytes()).collect::<String>());
         format!(r#"<a class="rp-row" href="{}" data-find="{}"><span class="wf-repo">{host}<span>{}</span></span><span>{}</span><span>{}</span><span class="wf-bars">{bars}</span><span class="faint">{}</span><span class="wf-go">{}</span></a>"#,
@@ -10968,7 +11134,7 @@ fn repos_overview(v: &PlaneView) -> String {
         None => look,
     };
     // (None ran yet: with a code host connected, the next step is a workflow; else connecting one.)
-    let connected = (v.github && v.installed) || v.gitlab;
+    let connected = v.has_code_host();
     let body = if repos.is_empty() && connected { empty_state(&icon("play"), "No repository ran jobs here yet", "Set up a workflow: its runs show here.", r#"<a class="button primary" href="/?p=workflows&setup=1">Set up workflow</a>"#) }
         else if repos.is_empty() { empty_state(&icon("play"), "No repository ran jobs here yet", "Connect a code host, then set up a workflow.", r#"<a class="button primary" href="/?p=repos&manage=1">Code hosts</a>"#) }
         else { format!(r#"<div class="rp-table"><div class="rp-row rp-top"><span>Repository</span><span>Workflows</span><span>Runs</span><span>Recent runs</span><span>Latest</span><span></span></div>{rows}</div>"#) };
@@ -10998,7 +11164,7 @@ fn workflow_inventory(v: &PlaneView, arm: bool) -> String {
         // (A run's jobs always have a queue: theirs, or the default.)
         let queue = if qs.len() > 1 { format!("{} queues", qs.len()) } else { qs.first().map(|q| esc(q)).unwrap_or_default() };
         let bars = rs.iter().take(20).rev().map(|r| format!(r#"<i class="{}" title="{}"></i>"#, run_state(r).0, run_state(r).1)).collect::<String>();
-        let host = if latest["code_host"] == "gitlab" { format!(r#"<span class="host-tile">{}</span>"#, crate::logos::bare("gitlab", 13)) } else if latest["code_host"] == "local" { format!(r#"<span class="host-tile">{}</span>"#, ph("TerminalWindow")) } else { format!(r#"<span class="host-tile">{}</span>"#, crate::logos::bare("github", 13)) };
+        let host = if latest["code_host"] == "local" { format!(r#"<span class="host-tile">{}</span>"#, ph("TerminalWindow")) } else { format!(r#"<span class="host-tile">{}</span>"#, crate::logos::bare(code_host_of(&latest["code_host"]).0, 13)) };
         let to = format!("/?p=runs&filter={}", url::form_urlencoded::byte_serialize(format!(r#"repo:{repo} workflow:"{name}""#).as_bytes()).collect::<String>());
         format!(r#"<a class="wf-row" href="{}" data-find="{}" data-repo="{}" data-queues="{}" title="{word}"><span class="wf-name">{}<strong>{}</strong></span><span class="wf-repo">{host}<span>{}</span></span><span class="wf-queue">{}<span>{queue}</span></span><span class="wf-bars">{bars}</span><span class="faint">{}</span><span class="wf-go">{}</span></a>"#,
             esc(&to), esc(&format!("{name} {repo} {}", qs.join(" ")).to_lowercase()), esc(repo), esc(&qs.join(" ")), runs_view::state_icon(kind), esc(name), esc(repo), ph("Stack"), ago(time_ms(&latest["created_at"])), ph("ArrowRight"))
@@ -11139,6 +11305,14 @@ fn gitlab_check(url: &str, token: &str) -> Result<String> {
     let missing: Vec<&str> = ["api", "create_runner", "manage_runner"].into_iter().filter(|s| !scopes.iter().any(|x| x == s)).collect();
     if !scopes.is_empty() && !missing.is_empty() { return Err(format!("it needs the scopes {}", missing.join(", "))) }
     Ok(format!("@{}", me["username"].as_str().unwrap_or("?")))
+}
+
+/// Whether a Gitea can be connected with its token: one new enough, that takes it. Who the token is.
+fn gitea_check(g: &superci_core::gitea::Gitea) -> Result<String> {
+    use futures::executor::block_on;
+    let http = crate::aws::Blocking::new();
+    if let Some(why) = superci_core::gitea::too_old(&block_on(superci_core::gitea::version(&http, g))?) { return Err(why) }
+    Ok(format!("@{}", block_on(superci_core::gitea::whoami(&http, g))?))
 }
 
 /// Whether a GitHub name is an organization or a person (GitHub's public profile; no sign-in needed).
@@ -11642,7 +11816,7 @@ fn answered(shared: &Arc<Mutex<Dashboard>>, req: &Req) -> Response {
                     *lock(skips_view::takes()) = (q("takes").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(32).collect(), q("job").chars().filter(|c| c.is_ascii_digit()).take(20).collect());
                 }
                 if q("p") == "queue" { d.queue_shown = q("name").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(32).collect() }
-                if q("p") == "job" { d.job_shown = (q("id").chars().filter(|c| c.is_ascii_digit()).take(20).collect(), q("gl").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(24).collect()) }
+                if q("p") == "job" { d.job_shown = (q("id").chars().filter(|c| c.is_ascii_digit()).take(20).collect(), q("gl").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(40).collect()) }
             };
             shown(&mut lock(shared));
             return Response::new(200, "text/html; charset=utf-8", Dashboard::live(shared, q("p"), q("plane").parse().ok(), new_here, req.last.as_deref(), &shown))
@@ -11667,7 +11841,7 @@ fn answered(shared: &Arc<Mutex<Dashboard>>, req: &Req) -> Response {
             None => return message(404, "That control plane is not known here", "Open the dashboard again and pick one from the list. Nothing has changed."),
         },
         None => {
-            let apart = ["/signout", "/aws/signin", "/cloudflare/signin", "/modal/", "/plane/aws", "/plane/cloudflare", "/plane/modal", "/plane/start-over", "/aws/image", "/plane/delete", "/plane/join", "/connect/", "/oauth/", "/github/callback", "/github/installed"];
+            let apart = ["/signout", "/aws/signin", "/cloudflare/signin", "/modal/", "/plane/aws", "/plane/cloudflare", "/plane/modal", "/plane/server", "/plane/start-over", "/aws/image", "/plane/delete", "/plane/join", "/connect/", "/oauth/", "/github/callback", "/github/installed"];
             if !apart.iter().any(|a| req.path.starts_with(a)) && d.planes.len() > 1 {
                 let views = d.views.clone().map(|(v, _)| v).unwrap_or_else(|| d.planes.iter().map(|p| view::plane_view(p, None)).collect());
                 if view::several(&views).is_some() { return message(409, "Which control plane?", "Several control planes are live here. Open one from the list and do this on its pages. Nothing has changed.") }
@@ -11731,7 +11905,7 @@ fn secrets_card(said: Option<&serde_json::Value>) -> String {
     }
     if rows.is_empty() { rows = r#"<div class="limit"><div class="limit-text"><strong>None kept</strong><small>A run from a computer gets the secrets its workflow names. One not kept is empty, as on GitHub.</small></div></div>"#.into() }
     let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
-    let dialog = format!(r#"<dialog class="dlg" id="add-secret" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head"><span class="logo" style="width:36px;height:36px;background:var(--accent-soft);color:var(--accent)">{ICON_LOCK}</span><span><strong>Add a secret</strong><small>Kept with your control plane's provider, never shown again.</small></span>{close}</div><form method="post" action="/secrets/add" class="secret-form"><label>Name<input name="name" required pattern="[A-Za-z_][A-Za-z0-9_]*" title="Letters, digits and _" spellcheck="false" autocomplete="off" autocapitalize="characters" placeholder="NPM_TOKEN"></label><label>Value<textarea name="value" required rows="3" spellcheck="false" autocomplete="off" maxlength="4096"></textarea></label><details><summary>Where it may be used</summary><label>Repository<input name="repo" placeholder="acme/web" spellcheck="false" autocomplete="off"></label><label>Branch<input name="branch" placeholder="main, release/*" spellcheck="false" autocomplete="off"></label><label>Workflow<input name="workflow" placeholder="deploy.yml" spellcheck="false" autocomplete="off"></label><label>Environment<input name="environment" placeholder="production" spellcheck="false" autocomplete="off"></label></details><button class="button primary sm">Add</button></form></div></dialog>"#);
+    let dialog = format!(r#"<dialog class="dlg" id="add-secret" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head"><span class="logo" style="width:36px;height:36px;background:var(--accent-soft);color:var(--accent)">{ICON_LOCK}</span><span><strong>Add a secret</strong><small>Kept in your control plane, never shown again.</small></span>{close}</div><form method="post" action="/secrets/add" class="secret-form"><label>Name<input name="name" required pattern="[A-Za-z_][A-Za-z0-9_]*" title="Letters, digits and _" spellcheck="false" autocomplete="off" autocapitalize="characters" placeholder="NPM_TOKEN"></label><label>Value<textarea name="value" required rows="3" spellcheck="false" autocomplete="off" maxlength="4096"></textarea></label><details><summary>Where it may be used</summary><label>Repository<input name="repo" placeholder="acme/web" spellcheck="false" autocomplete="off"></label><label>Branch<input name="branch" placeholder="main, release/*" spellcheck="false" autocomplete="off"></label><label>Workflow<input name="workflow" placeholder="deploy.yml" spellcheck="false" autocomplete="off"></label><label>Environment<input name="environment" placeholder="production" spellcheck="false" autocomplete="off"></label></details><button class="button primary sm">Add</button></form></div></dialog>"#);
     format!(r#"<section class="card"><div class="card-head"><h2>Secrets</h2><span class="card-sub">For runs from a computer. Jobs GitHub sends get GitHub's own.</span><button type="button" class="button secondary sm" onclick="document.getElementById('add-secret').showModal()">Add</button></div><div class="limits">{rows}</div></section>{dialog}"#)
 }
 
@@ -11774,16 +11948,20 @@ fn pieces(state: &[serde_json::Value], most: usize) -> Vec<Vec<serde_json::Value
 }
 
 /// A move (see `/plane/move`): returns what stayed behind, in words.
-fn move_plane(w: &Writer, key: &str, from: &Plane, to: &Plane, old: serde_json::Value, plan: &[Carry], cf_account: Option<String>, aws_runners: Option<(String, superci_core::aws::Credentials)>, step: &dyn Fn(usize)) -> Result<Vec<String>> {
+fn move_plane(w: &Writer, key: &str, leave: &str, from: &Plane, to: &Plane, old: serde_json::Value, plan: &[Carry], cf_account: Option<String>, aws_runners: Option<(String, superci_core::aws::Credentials)>, step: &dyn Fn(usize)) -> Result<Vec<String>> {
     // 1. Settings and history, copied: the new one is on standby (not in use) until the switch.
     step(0);
     let (out_token, in_token) = (random_token(24), random_token(24));
-    w.put(from, "MOVE_TOKEN", &out_token)?;
-    w.put(to, "MOVE_TOKEN", &in_token)?;
+    // (One on a server is let go of there, with the token its program printed; and it takes what comes with this computer's
+    // key alone.)
+    let out_token = if matches!(from, Plane::Server { .. }) { leave.to_string() } else { w.put(from, "MOVE_TOKEN", &out_token)?; out_token };
+    let takes_one = !matches!(to, Plane::Server { .. });
+    if takes_one { w.put(to, "MOVE_TOKEN", &in_token)? }
     // Each takes its token once it has it (a few seconds after the cloud's API).
     let call = |plane: &Plane, token: &str, path: &str, body: serde_json::Value| -> Result<serde_json::Value> {
         tries(45, 2000, || match cloudflare::plane_move_call(plane.url(), key, token, path, &body) {
             Ok((200, v)) => Some(Ok(v)),
+            Ok((403, _)) if path == "/move/export" && matches!(plane, Plane::Server { .. }) => Some(Err(format!("Its server did not take that token: it is good once, for an hour. `{}` there prints another. Nothing has changed.", server_plane::LEAVE))),
             Ok((403 | 404 | 500..=599, _)) => None,
             Ok((s, v)) => Some(Err(format!("{} answered {s}: {v}", plane.url()))),
             Err(e) => Some(Err(e)),
@@ -11829,6 +12007,12 @@ fn move_plane(w: &Writer, key: &str, from: &Plane, to: &Plane, old: serde_json::
     for stale in cloudflare::status(to.url(), key).unwrap_or_default()["gitlabs"].as_array().into_iter().flatten().filter_map(|g| g["id"].as_str()).filter(|id| !id.is_empty() && !gitlabs.iter().any(|g| g == id)) {
         w.drop(to, &format!("GITLAB_{}", safe_id(stale)))?;
     }
+    // The Gitea connections, the same way (the first is the setting without a name).
+    let giteas: Vec<(String, String)> = out["giteas"].as_array().into_iter().flatten().filter_map(|g| Some((g["id"].as_str().unwrap_or_default().to_string(), g.to_string()))).filter(|(id, _)| id.is_empty() || superci_core::gitlab::valid_id(id)).collect();
+    for (id, g) in &giteas { w.put(to, &if id.is_empty() { "GITEA".to_string() } else { format!("GITEA_{id}") }, g)? }
+    for stale in cloudflare::status(to.url(), key).unwrap_or_default()["giteas"].as_array().into_iter().flatten().filter_map(|g| g["id"].as_str()).filter(|id| !id.is_empty() && !giteas.iter().any(|(g, _)| g == id)) {
+        w.drop(to, &format!("GITEA_{}", safe_id(stale)))?;
+    }
     // The keys of sandbox providers that come along.
     for s in plan.iter().filter_map(|c| match c { Carry::Comes(word) => Sandboxes::of(word), _ => None }) {
         if let Some(k) = out["sandbox_keys"][s.secret()].as_str() { w.put(to, &s.secret(), k)? }
@@ -11851,13 +12035,17 @@ fn move_plane(w: &Writer, key: &str, from: &Plane, to: &Plane, old: serde_json::
     // Where Cloudflare's containers start, when set to other than the default.
     if let Some(l) = old["cloudflare_location"].as_str().filter(|l| *l != "enam") { w.put(to, "CF_LOCATION", l)? }
     // (Each piece with a token of its own: one is taken once.)
-    pieces(out["state"].as_array().map(Vec::as_slice).unwrap_or_default(), match to { Plane::Aws { .. } | Plane::Given { .. } => 3_000_000, _ => usize::MAX }).into_iter().enumerate().try_for_each(|(n, some)| {
+    pieces(out["state"].as_array().map(Vec::as_slice).unwrap_or_default(), match to { Plane::Aws { .. } | Plane::Given { .. } | Plane::Server { .. } => 3_000_000, _ => usize::MAX }).into_iter().enumerate().try_for_each(|(n, some)| {
         let token = if n == 0 { in_token.clone() } else { random_token(24) };
-        (if n > 0 { w.put(to, "MOVE_TOKEN", &token) } else { Ok(()) }).and_then(|()| call(to, &token, "/move/import", serde_json::json!({ "state": some }))).map(|_| ())
+        (if n > 0 && takes_one { w.put(to, "MOVE_TOKEN", &token) } else { Ok(()) }).and_then(|()| call(to, &token, "/move/import", serde_json::json!({ "state": some }))).map(|_| ())
     })?;
     let (has_app, has_gitlab) = (!out["app"].is_null(), !out["gitlab"].is_null());
-    // It has taken them all: the first App, each further one, GitLab.
-    let all_apps = |s: &serde_json::Value| { let have: Vec<u64> = status_apps(s).iter().filter_map(|a| a["id"].as_u64()).collect(); coming.iter().all(|id| have.contains(id)) };
+    // It has taken them all: the first App, each further one, GitLab, each Gitea.
+    let giteas = |s: &serde_json::Value| -> Vec<serde_json::Value> { s["giteas"].as_array().into_iter().flatten().map(|g| g["id"].clone()).collect() };
+    let all_apps = |s: &serde_json::Value| {
+        let (have, at_gitea): (Vec<u64>, _) = (status_apps(s).iter().filter_map(|a| a["id"].as_u64()).collect(), giteas(s));
+        coming.iter().all(|id| have.contains(id)) & giteas(&out).iter().all(|id| at_gitea.contains(id))
+    };
     tries(30, 0, || {
         let taken = cloudflare::status(to.url(), key).is_some_and(|s| (!has_app || !s["app"].is_null()) && all_apps(&s) && (!has_gitlab || !s["gitlab"].is_null()));
         if !taken { move_pause() }
@@ -12625,7 +12813,7 @@ mod tests {
         let plane = Plane::Aws { account_id: "111111111111".into(), region: "us-east-1".into(), url: "https://abc.lambda-url.us-east-1.on.aws".into(), plane_id: "abcdefabcdef".into(), label: "superci".into() };
         let status = serde_json::json!({ "aws": { "account_id": "111111111111", "region": "us-east-1", "connected": true }, "aws_regions": ["us-east-1", "us-east-2"],
             "routing": { "order": [{ "cloud": "aws", "regions": ["us-east-1", "us-east-2"] }, { "cloud": "aws-on-demand", "regions": ["us-east-1"] }] } });
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
         let section = d.aws_account_section_for(Some(&view));
         preview("plane-aws-regions", &section);
         for said in [
@@ -12867,7 +13055,7 @@ mod tests {
     #[test]
     fn what_a_cloud_said_to_the_control_plane_in_use_is_a_line_each_above_the_pages() {
         let plane = |id: &str| Plane::Modal { workspace: "acme".into(), url: format!("https://acme--superci-plane-{id}.modal.run"), plane_id: id.into(), label: "superci".into() };
-        let view = |id: &str, said: serde_json::Value, standby: bool| PlaneView { plane: plane(id), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby,
+        let view = |id: &str, said: serde_json::Value, standby: bool| PlaneView { plane: plane(id), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby,
             version: Some(superci_core::plane::VERSION.into()), status: Some(serde_json::json!({ "cloud_says": said })) };
         // (An entry without its cloud or what it said, as a control plane of another version might keep one: passed over.)
         let says = serde_json::json!([{ "cloud": "modal", "said": "modal 1.6 is <deprecated>" }, { "said": "no cloud" }, { "cloud": "modal" }, { "cloud": "modal", "said": "upgrade by 2027-01-01" }]);
@@ -12885,7 +13073,7 @@ mod tests {
     #[test]
     fn a_runner_group_refusing_public_repositories_is_said_above_the_pages() {
         let plane = Plane::Modal { workspace: "acme".into(), url: "https://acme--superci-plane-p1.modal.run".into(), plane_id: "p1".into(), label: "superci".into() };
-        let view = |blocked: serde_json::Value| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false,
+        let view = |blocked: serde_json::Value| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false,
             version: Some(superci_core::plane::VERSION.into()), status: Some(serde_json::json!({ "public_blocked": blocked })) };
         let notice = public_blocked_notice(&[view(serde_json::json!([{ "owner": "acme", "repos": ["acme/site", "acme/docs"], "page": "https://github.com/organizations/acme/settings/actions/runner-groups/1" }]))]);
         assert_eq!(notice, r#"<div class="notice warn"><span>Jobs from acme/site, acme/docs would wait: acme's runner group does not allow public repositories, so GitHub gives them to none of your runners. Forks' pull requests stay on GitHub's own runners either way.</span><a class="button secondary sm" href="https://github.com/organizations/acme/settings/actions/runner-groups/1" target="_blank" rel="noopener">Allow on GitHub ↗</a></div>"#);
@@ -12898,7 +13086,7 @@ mod tests {
     #[test]
     fn runs_held_up_by_a_route_job_no_runner_got_are_said_above_the_pages() {
         let plane = Plane::Modal { workspace: "acme".into(), url: "https://acme--superci-plane-p1.modal.run".into(), plane_id: "p1".into(), label: "superci".into() };
-        let view = |status: Option<serde_json::Value>| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false,
+        let view = |status: Option<serde_json::Value>| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false,
             version: Some(superci_core::plane::VERSION.into()), status };
         let waits = |runs: serde_json::Value, page: serde_json::Value| view(Some(serde_json::json!({ "routes_waiting": [{ "repo": "acme/app", "runs": runs, "why": "Why.", "page": page, "link": "https://github.com/acme/app/actions/runs/2" }] })));
         let notice = |said: &str, at: &str, open: &str| format!(r#"<div class="notice warn"><span>acme/app: {said} route job. Why.</span><a class="button secondary sm" href="{at}" target="_blank" rel="noopener">{open} ↗</a></div>"#);
@@ -12933,7 +13121,7 @@ mod tests {
         let mut d = with_cloudflare(&[("a1", "Acme Inc.")]);
         let plane = Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme Inc.".into(), script: "superci".into(), url: "https://superci.acme.workers.dev".into(), plane_id: "p1".into(), label: "superci".into() };
         d.planes = vec![plane.clone()];
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(serde_json::json!({ "containers": true, "launchers": [] })) };
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(serde_json::json!({ "containers": true, "launchers": [] })) };
         let html = d.render("providers", &[view.clone()], None);
         preview("providers", &html);
         assert!(html.contains(r#" class="pick act">"#) && html.contains("Added") && html.contains(r#"action="/aws/signin""#) && html.contains(r#"action="/modal/signin""#));
@@ -13000,7 +13188,7 @@ mod tests {
         // wherever it is in the list; one that moved away is never in use.
         d.modal = Some(modal::Session { token_id: "ak-test".into(), token_secret: "as-test".into(), workspace: "acme".into() });
         let other = PlaneView { plane: Plane::Modal { workspace: "acme".into(), url: "https://acme--superci-plane-xyz.modal.run".into(), plane_id: "xyz000000001".into(), label: "superci".into() },
-            online: true, github: false, installed: false, aws: false, runners: false, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: None };
+            online: true, github: false, installed: false, aws: false, runners: false, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: None };
         assert_eq!(view::in_use(&[other.clone(), view.clone()]), 1);
         let html = d.render("planes", &[other.clone(), view.clone()], None);
         preview("planes-move", &html);
@@ -13112,7 +13300,7 @@ mod tests {
                      { "id": 2, "slug": "superci-beta-p1", "owner": "beta", "org": true, "permissions": { "organization_self_hosted_runners": "write", "actions": "read", "metadata": "read" } }],
             "installations": [{ "id": 42, "account": "acme", "repositories": "all", "permissions": perms, "app": 1 }],
             "permissions": { "github_app": perms, "denied": {} } });
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
         let html = d.render("repos", &[view.clone()], None);
         preview("repos-orgs", &html);
         // Each organization a card: the first connected, where it is installed in chips; the second's App made but not
@@ -13244,7 +13432,7 @@ mod tests {
         let plane = Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme Inc.".into(), script: "superci".into(), url: "https://superci.acme.workers.dev".into(), plane_id: "p1".into(), label: "superci".into() };
         d.planes = vec![plane.clone()];
         let status = serde_json::json!({ "containers": true, "own_cloud": "cloudflare", "launchers": [{ "cloud": "modal", "url": "https://acme--superci-runners-p1.modal.run" }], "permissions": {} });
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
         assert!(!d.render("planes", &[view.clone()], None).contains("data-refresh"));
         d.modal_pending = Some(modal::Pending::for_test());
         for page in ["planes", "routing", "jobs", "overview"] { assert!(d.render(page, &[view.clone()], None).contains("data-refresh"), "{page}") }
@@ -13264,7 +13452,7 @@ mod tests {
             "routing": { "order": [{ "cloud": "aws" }, { "cloud": "cloudflare" }, { "cloud": "modal" }] },
             "jobs": [{ "job_id": 7, "run_id": 70, "repo": "acme/app", "state": "running", "cloud": "modal", "at_ms": 1 }],
         });
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status.clone()) };
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status.clone()) };
         let page = |d: &mut Dashboard, word: &str, v: &PlaneView| { d.provider_shown = word.into(); d.render("provider", &[v.clone()], None) };
         let html: String = ["aws", "cloudflare", "modal"].iter().map(|w| page(&mut d, w, &view)).collect();
         preview("provider-remove", &html);
@@ -13307,7 +13495,7 @@ mod tests {
         // Two jobs queued together that ran on each other's machines: each machine's row is the job it ran. The
         // machine AWS took back was started for "E2E (2/2)" and ran "E2E (1/2)": that one is what failed, as on GitHub.
         let plane = Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme".into(), script: "superci".into(), url: "https://superci.acme.workers.dev".into(), plane_id: "p1".into(), label: "superci".into() };
-        let swapped = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: None, status: Some(serde_json::json!({ "jobs": [
+        let swapped = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: None, status: Some(serde_json::json!({ "jobs": [
             { "job_id": 12, "run_id": 5, "repo": "acme/app", "name": "E2E (2/2)", "workflow": "Tests", "state": "failed", "error": "AWS took back its spot machine; the job is run again, off spot machines once its run has finished", "cloud": "aws", "ran": 11 },
             { "job_id": 11, "run_id": 5, "repo": "acme/app", "name": "E2E (1/2)", "workflow": "Tests", "state": "done", "cloud": "aws", "ran": 12, "conclusion": "failure" },
             { "job_id": 12, "run_id": 5, "repo": "acme/app", "name": "E2E (2/2)", "workflow": "Tests", "state": "ignored" } ] })) };
@@ -13332,7 +13520,7 @@ mod tests {
                 row("blacksmith", 2900.0.into(), 60.0, false, true.into()), row("groundbox", 3000.0.into(), 0.0, false, false.into()), row("namespace", serde_json::Value::Null, 0.0, true, true.into()),
                 row("github", 20.0.into(), 60.0, false, serde_json::Value::Null), row("monkci", (-5.0).into(), 0.0, false, true.into())] },
                 { "owner": "beta", "vendors": [row("github", 1500.0.into(), 0.0, false, serde_json::Value::Null)] }] } });
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: None, status: Some(status.clone()) };
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: None, status: Some(status.clone()) };
         let x = |w: &str| vendor(w).unwrap();
         // What each gives, and its machines, in a few words.
         assert_eq!(["blacksmith", "starsling", "github", "namespace", "monkci", "avrea", "celesto"].map(|w| vendor_free(x(w))),
@@ -13441,7 +13629,7 @@ mod tests {
                 { "vendor": "blacksmith", "left": -85.0, "running": 0.0, "stalled": false, "installed": true, "app": "https://github.com/apps/blacksmith-sh", "free": "3000 minutes a month", "usd": 12.34, "past_usd": 0.34 },
                 { "vendor": "avrea", "left": null, "running": 0.0, "stalled": false, "installed": false, "app": "https://github.com/apps/avrea-organizations", "free": "$12 a month", "usd": 0.0, "past_usd": 0.0 },
                 { "vendor": "github", "left": 100.0, "running": 0.0, "stalled": false, "installed": null, "free": "the plan's included minutes", "past_usd": 0.0 }] }] } });
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: None, status: Some(status.clone()) };
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: None, status: Some(status.clone()) };
         // Three ways: free only (where its provider gives something), up to an amount, no limit.
         let field = spend_field(true, true, None, "n");
         assert!(field.contains(r#"value="free" checked"#) && !field.contains(r#"value="cap" checked"#) && !field.contains(r#"value="none" checked"#));
@@ -13545,7 +13733,7 @@ mod tests {
                 { "job_id": 7, "run_id": 70, "repo": "acme/app", "state": "waiting", "error": "waiting: Cloudflare runs 10 at once", "cloud": "", "at_ms": 1 },
             ],
         });
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
         // This month as the clouds bill it: Cloudflare's account within its included usage, Modal's after credits.
         *lock(&d.measured) = Measured { cloudflare: Some((0.9, 0.0)), modal: HashMap::from([("acme".to_string(), modal::Month { metered: 3.0, billed: 1.0, superci: 1.5 })]), ..Measured::default() };
         // In an AWS account whose organization allows no spot machines (as a project of AWS's new sign-up answered),
@@ -13728,7 +13916,7 @@ mod tests {
             // An AWS spot machine is paid from its launch: 10 minutes at $0.06/h.
             job(3, "aws", "done", Some(t + 60_000), Some(t + 600_000), 0.06, 4),
         ] });
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
         let html = d.render("overview", &[view], None);
         preview("overview-spend", &html);
         // $0.013 + $0.040 + $0.01 = $0.06; GitHub: 6 min × $0.012 + 9 min × $0.012 = $0.18 (65% less).
@@ -13739,7 +13927,7 @@ mod tests {
     #[test]
     fn the_cache_card_says_what_is_kept_and_clears_a_repository() {
         let plane = Plane::Aws { account_id: "123456789012".into(), region: "us-east-1".into(), url: "https://abc.lambda-url.us-east-1.on.aws".into(), plane_id: "p1".into(), label: "superci".into() };
-        let view = |st: serde_json::Value| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(st) };
+        let view = |st: serde_json::Value| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(st) };
         let status = |st: serde_json::Value| st;
         let v = view(status(serde_json::json!({})));
         let caches = serde_json::json!({ "repos": [{ "id": "gh77", "name": "acme/app", "entries": 3, "bytes": 3_400_000_000u64, "used_ms": 0 }, { "id": "gh78", "entries": 1, "bytes": 5_000_000, "used_ms": 7_100_000 }], "now_ms": 7_200_000 });
@@ -13773,7 +13961,7 @@ mod tests {
             "installations": [{ "id": 42, "account": "acme", "selection": "all", "permissions": { "organization_self_hosted_runners": "write", "metadata": "read" } }],
             "aws": { "account_id": "123456789012", "region": "us-east-1", "connected": true }, "gitlab": { "url": "https://gitlab.com" },
             "permissions": { "github_app": { "organization_self_hosted_runners": "write", "actions": "write", "metadata": "read" }, "gitlab_scopes": ["api", "create_runner"], "denied": denied } });
-        let view = |st: serde_json::Value| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: true, runners: true, gitlab: true, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(st) };
+        let view = |st: serde_json::Value| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: true, runners: true, gitlab: true, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(st) };
         // Not signed in to AWS: what AWS refused lately, with a sign-in.
         let html = d.render("planes", &[view(status(serde_json::json!({ "aws:MachineTraffic": { "at_ms": 1 } })))], None);
         // Each row: a few words and, when there is something to do, one button that opens its steps.
@@ -13901,7 +14089,7 @@ mod tests {
     #[test]
     fn public_repositories_are_chosen_in_a_dialog() {
         let plane = Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme".into(), script: "superci".into(), url: "https://superci.acme.workers.dev".into(), plane_id: "p1".into(), label: "superci".into() };
-        let v = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()),
+        let v = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()),
             status: Some(serde_json::json!({ "routing": { "public_repos": ["acme/site", "acme/gone"] } })) };
         let list: Vec<String> = ["docs", "site", "a", "b", "c", "d", "e", "f", "g"].iter().map(|n| format!("acme/{n}")).collect();
         let html = limits_card(&v, Some(list.clone()));
@@ -14107,7 +14295,7 @@ mod tests {
     #[test]
     fn another_teams_control_plane_is_never_moved_onto_deleted_or_written_with_the_wrong_sign_in() {
         let aws = |id: &str, account: &str| Plane::Aws { account_id: account.into(), region: "us-east-1".into(), url: format!("https://{id}.lambda-url.us-east-1.on.aws"), plane_id: id.into(), label: "superci".into() };
-        let seen = |plane: Plane, github: bool, moved_to: Option<&str>, standby: bool, online: bool| PlaneView { plane, online, github, installed: github, aws: true, runners: true, gitlab: false,
+        let seen = |plane: Plane, github: bool, moved_to: Option<&str>, standby: bool, online: bool| PlaneView { plane, online, github, installed: github, aws: true, runners: true, gitlab: false, gitea: false,
             moved_to: moved_to.map(str::to_string), standby, version: Some(superci_core::plane::VERSION.into()), status: None };
         let (ours, theirs, spare) = (aws("aaaaaaaaaaaa", "111111111111"), aws("bbbbbbbbbbbb", "222222222222"), aws("cccccccccccc", "111111111111"));
         // Another team's: GitHub sends it jobs. Not a place to move to, not deleted from beside ours, and not deleted
@@ -14141,7 +14329,7 @@ mod tests {
         // Not signed in to that cloud at all: the existing "Sign in with … first" says it, not this check.
         assert!(Own::default().check(&theirs).is_ok());
         // The dashboard's own writers carry it: a setting of another account's control plane is refused before any call.
-        let writer = Writer { cf: None, aws: None, modal: None, modals: vec![], aws_all: vec![], own: own.clone() };
+        let writer = Writer { cf: None, aws: None, modal: None, modals: vec![], aws_all: vec![], own: own.clone(), key: Asks::default() };
         assert!(writer.put(&theirs, "ROUTING", "{}").unwrap_err().starts_with("This control plane is in AWS account 222222222222") && writer.drop(&theirs, "ROUTING").is_err());
         // A move between Modal workspaces writes to both: a further workspace signed in to is written with its own
         // sign-in; one not signed in to is still refused.
@@ -14149,7 +14337,7 @@ mod tests {
         let both = Own { aws: vec!["111111111111".into(), "222222222222".into()], modal: vec!["acme".into(), "other".into()], ..own.clone() };
         let creds = |key: &str| superci_core::aws::Credentials { access_key_id: key.into(), secret_access_key: "s".into(), session_token: None, expires_at_ms: u64::MAX };
         let writer = Writer { cf: None, aws: Some(creds("AKIAONE")), modal: Some(session("acme")), modals: vec![session("acme"), session("other")],
-            aws_all: vec![("111111111111".into(), creds("AKIAONE")), ("222222222222".into(), creds("AKIATWO"))], own: both };
+            aws_all: vec![("111111111111".into(), creds("AKIAONE")), ("222222222222".into(), creds("AKIATWO"))], own: both, key: Asks::default() };
         assert_eq!(writer.modal_of("other").map(|s| s.workspace.as_str()), Ok("other"));
         assert_eq!(writer.modal_of("acme").map(|s| s.workspace.as_str()), Ok("acme"));
         assert!(writer.put(&modal("globex"), "ROUTING", "{}").unwrap_err().contains("the Modal workspace globex, and SuperCI is signed in to acme, other"));
@@ -14233,7 +14421,7 @@ mod tests {
         *lock(repos_manage()) = true;
         let d = with_cloudflare(&[("a1", "Acme Inc.")]);
         let plane = Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme Inc.".into(), script: "superci".into(), url: "https://superci.acme.workers.dev".into(), plane_id: "p1".into(), label: "superci".into() };
-        let mut view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()),
+        let mut view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()),
             status: Some(serde_json::json!({ "containers": true, "launchers": [], "jobs": [], "app": { "slug": "superci-acme", "owner": "acme", "org": true }, "installations": [{ "account": "acme", "repositories": "all" }] })) };
         let html = d.render("repos", &[view.clone()], None);
         preview("repos", &html);
@@ -14374,7 +14562,7 @@ mod tests {
         assert_eq!((words["status"].as_str(), words["duration_ms"].as_u64(), words["jobs"].as_u64(), words["last"]["job"].as_str(), words["job_ids"].to_string(), words["last_said"].as_str()), (Some("failed"), Some(557_000), Some(3), Some("E2E (1/2)"), "[1,2,3]".to_string(), Some("Last to end: E2E (1/2), 6m 12s after 1m 5s waiting for a machine")));
         // The Jobs page has them under Runs, beside the jobs one by one.
         let status = serde_json::json!({ "containers": true, "launchers": [], "aws": { "account_id": "1", "region": "us-east-1" }, "jobs": jobs });
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
         let page = d.render("runs", &[view.clone()], None);
         preview("runs", &page);
         assert!(page.contains(r#"href="/?p=runs" aria-current="true">Runs</a>"#) && page.contains(r#"href="/?p=jobs" aria-current="false">Jobs</a>"#) && plain(&page).contains("4 runs"), "{page}");
@@ -14477,7 +14665,7 @@ mod tests {
             job(1, "done", "cloudflare", Some(8_000), 21_000, None), job(2, "done", "cloudflare", Some(9_000), 30_000, None), job(3, "done", "aws", Some(45_000), 240_000, None),
             job(4, "failed", "cloudflare", None, 0, Some("runner container: 502 the container cannot be kept running: JsValue(Error: Container connection temporarily unavailable)")),
             job(5, "waiting", "", None, 0, Some("waiting: Cloudflare runs 20 at once")), job(6, "failed", "cloudflare", None, 0, Some("runner container: 502 the container cannot be kept running")) ] });
-        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
         let html = d.render("overview", &[view], None);
         preview("overview-new", &html);
         // The control plane is one quiet chip: no address, version or label.
@@ -14542,7 +14730,7 @@ mod tests {
         let steps = |n: usize| (0..n).map(|i| serde_json::json!({ "ran": i % 2, "not_ran": 0, "minutes": i as f64, "usd": if i == 0 { 0.0 } else { i as f64 / 100.0 }, "wait_median_ms": i * 1_000 })).collect::<Vec<_>>();
         let usage = |minutes: f64, usd: f64, host: f64, wait: Option<u64>, n: usize| serde_json::json!({ "since_ms": t - 3_600_000, "step_ms": if n == 24 { 3_600_000 } else { 86_400_000 }, "runs": 9, "jobs": 100,
             "ran": 14, "not_ran": 1, "machine_minutes": minutes, "billed_minutes": 20, "usd": usd, "host_usd": host, "wait_median_ms": wait, "steps": steps(n) });
-        let view = |status: serde_json::Value| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false,
+        let view = |status: serde_json::Value| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false,
             version: Some(superci_core::plane::VERSION.into()), status: Some(status) };
         let v = view(serde_json::json!({ "jobs": jobs, "usage": { "day": usage(30.0, 0.4, 1.0, Some(4_000), 24), "week": usage(7_000.0, 2.0, 1.0, None, 7), "month": usage(0.0, 0.0, 0.0, None, 0) } }));
         // A day: its figures, a bar an hour, the hours under it (the last says now), what GitHub would have charged more.
@@ -14659,7 +14847,7 @@ mod tests {
         let job = |id: u64, run: u64| serde_json::json!({ "job_id": id, "run_id": run, "repo": "acme/app", "state": "done", "conclusion": "success", "at_ms": t, "started_ms": t + 5_000, "ended_ms": t + 65_000,
             "launched_ms": t, "cloud": "cloudflare", "machine_id": "m", "machine_type": "4cpu-12gb", "cpu": 4, "usd_per_hour": 0.4, "name": format!("job{id}"), "workflow": "ci", "installation_id": 1, "runner": null, "runner_id": null, "error": null });
         let usage = |runs: bool| { let mut u = serde_json::json!({ "jobs": 3, "ran": 3, "not_ran": 0, "machine_minutes": 3.0, "billed_minutes": 3, "usd": 0.02, "host_usd": 0.05, "steps": (0..24).map(|i| serde_json::json!({ "ran": if i == 23 { 3 } else { (i == 22) as u64 }, "not_ran": (i == 22) as u64, "runs": if i == 23 { 2 } else { 0 }, "minutes": 0.0, "usd": 0.0, "host_usd": 0.0 })).collect::<Vec<_>>() }); if runs { u["runs"] = 2.into() } u };
-        let view = |runs: bool| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()),
+        let view = |runs: bool| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()),
             status: Some(serde_json::json!({ "containers": true, "launchers": [], "jobs": [job(1, 7), job(2, 7), job(3, 8)], "usage": { "day": usage(runs), "week": usage(runs), "month": usage(runs) } })) };
         let html = d.render("overview", &[view(true)], None);
         preview("overview-runs", &html);
@@ -14682,7 +14870,7 @@ mod tests {
         // A Cloudflare control plane in use: Modal's launcher in acme-two, AWS runners in 222222222222.
         let mut d = with_cloudflare(&[("a1", "Acme Inc.")]);
         let cf = |id: &str| Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme Inc.".into(), script: format!("superci-{id}"), url: format!("https://{id}.acme.workers.dev"), plane_id: id.into(), label: "superci".into() };
-        let view = |plane: Plane, st: serde_json::Value| PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(st) };
+        let view = |plane: Plane, st: serde_json::Value| PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(st) };
         let from = view(cf("p1"), serde_json::json!({ "launchers": [{ "cloud": "modal", "url": "https://acme-two--superci-runners-p1.modal.run" }], "aws": { "account_id": "222222222222", "region": "us-east-1" }, "jobs": [] }));
         let to = view(cf("p2"), serde_json::json!({ "jobs": [] }));
         let session = |w: &str| modal::Session { token_id: format!("ak-{w}"), token_secret: "as".into(), workspace: w.into() };
@@ -14759,7 +14947,7 @@ mod tests {
         assert_eq!(own.check(&modal_plane("acmeorg")).err(), Some(format!("{} Nothing has changed.", modal_ended_in("acmeorg"))));
         assert!(own.check(&modal_plane("acme-two")).is_ok());
         let creds = superci_core::aws::Credentials { access_key_id: "ASIATWO".into(), secret_access_key: "s".into(), session_token: None, expires_at_ms: u64::MAX };
-        let w = Writer { cf: None, aws: None, modal: None, modals: vec![session("acme-two")], aws_all: vec![("222222222222".into(), creds)], own };
+        let w = Writer { cf: None, aws: None, modal: None, modals: vec![session("acme-two")], aws_all: vec![("222222222222".into(), creds)], own, key: Asks::default() };
         assert_eq!(w.aws_of("111111111111").err(), Some(aws_ended_in("111111111111")));
         assert_eq!(w.aws_of("333333333333").err(), Some("Sign in with AWS to account 333333333333 first: `superci login aws --add`.".to_string()));
         assert_eq!(w.aws_of("222222222222").map(|c| c.access_key_id.clone()), Ok("ASIATWO".to_string()));
@@ -14798,9 +14986,9 @@ mod tests {
         let mut d = with_cloudflare(&[("a1", "Acme Inc.")]);
         let cf = Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme Inc.".into(), script: "superci".into(), url: "https://superci.acme.workers.dev".into(), plane_id: "p1".into(), label: "superci".into() };
         let aws_plane = Plane::Aws { account_id: "123456789012".into(), region: "us-east-1".into(), url: "https://x.lambda-url.us-east-1.on.aws".into(), plane_id: "p2".into(), label: "superci".into() };
-        let from = PlaneView { plane: cf, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()),
+        let from = PlaneView { plane: cf, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()),
             status: Some(serde_json::json!({ "containers": true, "own_cloud": "cloudflare", "launchers": [{ "cloud": "modal", "url": "https://m" }], "aws": { "account_id": "123456789012", "region": "us-east-1" }, "jobs": [] })) };
-        let to = PlaneView { plane: aws_plane, online: true, github: false, installed: false, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(serde_json::json!({ "jobs": [] })) };
+        let to = PlaneView { plane: aws_plane, online: true, github: false, installed: false, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(serde_json::json!({ "jobs": [] })) };
         // Cloudflare's containers come (a launcher there for the new one); Modal needs a sign-in first; AWS is the new one's own account.
         assert_eq!(d.carry_plan(&from, &to), vec![Carry::Comes("cloudflare"), Carry::NeedsSignIn("modal"), Carry::Comes("aws")]);
         assert!(d.move_dialog(0, &from, &to).contains(r#"<button class="button primary sm" disabled>Move</button>"#), "not before the sign-in");
@@ -14820,10 +15008,10 @@ mod tests {
         d.modal = Some(modal::Session { token_id: "ak".into(), token_secret: "as".into(), workspace: "acme".into() });
         let aws_url = "https://abc.lambda-url.us-east-1.on.aws";
         let cf = PlaneView { plane: Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme Inc.".into(), script: "superci".into(), url: "https://superci.acme.workers.dev".into(), plane_id: "p1".into(), label: "superci".into() },
-            online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: Some(aws_url.into()), standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(serde_json::json!({ "jobs": [] })) };
+            online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: Some(aws_url.into()), standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(serde_json::json!({ "jobs": [] })) };
         let modal_plane = PlaneView { plane: Plane::Modal { workspace: "acme".into(), url: "https://acme--superci-plane-xyz.modal.run".into(), plane_id: "p2".into(), label: "superci".into() },
-            online: true, github: false, installed: false, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(serde_json::json!({ "jobs": [] })) };
-        let seen = PlaneView { plane: Plane::Seen { url: aws_url.into(), plane_id: "p3".into() }, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: None };
+            online: true, github: false, installed: false, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(serde_json::json!({ "jobs": [] })) };
+        let seen = PlaneView { plane: Plane::Seen { url: aws_url.into(), plane_id: "p3".into() }, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: None };
         let views = [cf, modal_plane, seen];
         assert_eq!(view::in_use(&views), 2, "the one it moved to, though this session cannot read it");
         // Changelog compares with the one in use only (one not in use may be older).
@@ -15027,7 +15215,7 @@ mod tests {
         let left = "Its Cloudflare launcher was not updated: the Cloudflare sign-in has expired. Sign in again (`superci login cloudflare`) and update once more.";
         *lock(&d.updating) = Some(Update { plane: "abcdef123456".into(), steps: &UPDATE_AWS, at: 3, result: Some(Ok(())), ended_ms: now_ms() - 11 * 60_000, note: left.into() });
         assert_eq!(d.wait(Background::Update, &mut |_| {}).unwrap(), format!("Updated to {DASHBOARD_VERSION}. {left}"));
-        let updated = PlaneView { plane: d.plane_in_use().unwrap(), online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(DASHBOARD_VERSION.into()), status: None };
+        let updated = PlaneView { plane: d.plane_in_use().unwrap(), online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(DASHBOARD_VERSION.into()), status: None };
         let card = side_update(&updated, lock(&d.updating).as_ref(), &[], true);
         assert!(card.contains(&format!("Updated to {DASHBOARD_VERSION}")) && card.contains("Its Cloudflare launcher was not updated: the Cloudflare sign-in has expired."), "{card}");
         assert_eq!(d.wait(Background::Move, &mut |_| {}).unwrap_err(), "no move was started");
@@ -15481,7 +15669,7 @@ mod rest_tests {
         for state in ["cancelled", "orphan"] { assert_eq!(job_words(&serde_json::json!({ "state": state }))["status"], "cancelled") }
         assert_eq!(plain_reason(&serde_json::json!({ "state": "waiting" })), "Waiting for a free runner");
         // GitLab's own, alone, is what runners are best near.
-        let gitlab_only = PlaneView { plane: aws_plane("p1", NOWHERE), online: true, github: false, installed: false, aws: false, runners: false, gitlab: true, moved_to: None, standby: false, version: None,
+        let gitlab_only = PlaneView { plane: aws_plane("p1", NOWHERE), online: true, github: false, installed: false, aws: false, runners: false, gitlab: true, gitea: false, moved_to: None, standby: false, version: None,
             status: Some(serde_json::json!({ "gitlab": { "url": "https://gitlab.com" } })) };
         assert_eq!(closest(Some(&gitlab_only)), "closest to GitLab");
         // Refusals by the organization's resource policies, a permissions boundary and the session's policy.
@@ -15579,7 +15767,7 @@ mod rest_tests {
     fn a_control_plane_known_only_from_afar_is_changed_nowhere() {
         // Its settings are written nowhere: by the dashboard, or in the background.
         let seen = seen_plane("p3", NOWHERE);
-        let writer = Writer { cf: None, aws: None, modal: None, modals: vec![], aws_all: vec![], own: Own::default() };
+        let writer = Writer { cf: None, aws: None, modal: None, modals: vec![], aws_all: vec![], own: Own::default(), key: Asks::default() };
         assert_eq!(writer.put(&seen, "NAME", "x").unwrap_err(), "Sign in where this control plane runs first.");
         assert_eq!(writer.drop(&seen, "NAME").unwrap_err(), "Sign in where this control plane runs first.");
         assert!(writer.names(&seen).is_empty() && writer.names(&modal_plane("p2", NOWHERE)).is_empty() && writer.names(&cf_plane("p1", NOWHERE)).is_empty());
@@ -15673,7 +15861,7 @@ mod rest_tests {
         assert!(send(&mut d, "/plane/leave", &[("confirm", "superci")]).unwrap_err().contains("the Modal workspace acme"));
         // With its own: a control plane that cannot let GitHub go yet is not deleted.
         d.modal = Some(modal_session("acme"));
-        assert!(send(&mut d, "/plane/leave", &[("confirm", "superci")]).unwrap_err().starts_with("GitHub and GitLab could not be let go of yet"));
+        assert!(send(&mut d, "/plane/leave", &[("confirm", "superci")]).unwrap_err().starts_with("Your code hosts could not be let go of yet"));
     }
 
     #[test]
@@ -15795,7 +15983,7 @@ mod rest_tests {
 
     /// A control plane's view as a page has it: online at this version, answering with `status`.
     pub(super) fn seen_as(plane: Plane, status: serde_json::Value) -> PlaneView {
-        PlaneView { plane, online: true, github: false, installed: false, aws: false, runners: false, gitlab: false, moved_to: None, standby: false, version: Some(DASHBOARD_VERSION.into()), status: Some(status) }
+        PlaneView { plane, online: true, github: false, installed: false, aws: false, runners: false, gitlab: false, gitea: false, moved_to: None, standby: false, version: Some(DASHBOARD_VERSION.into()), status: Some(status) }
     }
 
     /// A folder for one test, gone when it ends.
@@ -16010,7 +16198,7 @@ mod rest_tests {
     /// A background reading is kept only when whole; a queue's change is shown only once its settings are there too.
     #[test]
     fn a_reading_is_kept_only_whole_and_a_queue_change_only_once_its_settings_show() {
-        let v = |online: bool, status: Option<serde_json::Value>| PlaneView { plane: modal_plane("xyz000000001", "https://a.modal.run"), online, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: None, status };
+        let v = |online: bool, status: Option<serde_json::Value>| PlaneView { plane: modal_plane("xyz000000001", "https://a.modal.run"), online, github: true, installed: true, aws: false, runners: true, gitlab: false, gitea: false, moved_to: None, standby: false, version: None, status };
         let keyed: HashSet<String> = ["xyz000000001".to_string()].into();
         assert!(whole_reading(&[v(false, None)], &keyed) && whole_reading(&[v(true, Some(serde_json::json!({})))], &keyed) && whole_reading(&[v(true, None)], &HashSet::new()));
         assert!(!whole_reading(&[v(true, None)], &keyed));
@@ -16023,8 +16211,14 @@ mod rest_tests {
     /// A control plane whose organizations are not said yet (no status read): said by its code host alone.
     #[test]
     fn a_plane_serving_no_one_said_yet_is_said_by_its_code_host() {
-        let v = |github: bool| PlaneView { plane: modal_plane("xyz000000001", "https://acme--superci-plane-xyz.modal.run"), online: true, github, installed: false, aws: false, runners: false, gitlab: !github, moved_to: None, standby: false, version: None, status: None };
+        let v = |github: bool| PlaneView { plane: modal_plane("xyz000000001", "https://acme--superci-plane-xyz.modal.run"), online: true, github, installed: false, aws: false, runners: false, gitlab: !github, gitea: false, moved_to: None, standby: false, version: None, status: None };
         assert_eq!((serves(&v(true)), serves(&v(false))), ("GitHub".to_string(), "GitLab".to_string()));
+        let gitea = |status: Option<serde_json::Value>| PlaneView { gitlab: false, gitea: true, status, ..v(false) };
+        assert_eq!((serves(&gitea(None)), serves(&gitea(Some(serde_json::json!({ "giteas": [{ "id": "", "url": "https://git.acme.dev" }, { "id": "gtwo" }] }))))), ("Gitea".to_string(), "Gitea: git.acme.dev".to_string()));
+        // What moves with one, by what it is connected to.
+        let moves = |github: bool, gitlab: bool, gitea: bool| hosts_said(&PlaneView { github, gitlab, gitea, ..v(false) });
+        assert_eq!([moves(true, false, false), moves(true, true, false), moves(true, true, true), moves(false, false, true), moves(false, false, false)],
+            ["GitHub App · ", "GitHub App, GitLab and its webhooks · ", "GitHub App, GitLab, Gitea and their webhooks · ", "Gitea and its webhooks · ", ""]);
     }
 
     #[test]
@@ -16052,10 +16246,11 @@ mod rest_tests {
         // Setting a control plane up in one AWS account of two signed in to, none looked at yet.
         d.aws = Some(aws::Session::for_test_until("111111111111", u64::MAX));
         d.aws_others = vec![aws::Session::for_test_until("222222222222", u64::MAX)];
-        let actions = d.setup_actions(&[]);
-        assert!(actions[1].2.as_deref().is_some_and(|a| a.contains(r#"<option value="111111111111">account 111111111111</option><option value="222222222222">"#)), "{actions:?}");
+        let in_aws = |d: &Dashboard, planes: &[Plane]| d.setup_actions(planes).into_iter().find(|(cloud, ..)| *cloud == "aws").unwrap();
+        let actions = in_aws(&d, &[]);
+        assert!(actions.2.as_deref().is_some_and(|a| a.contains(r#"<option value="111111111111">account 111111111111</option><option value="222222222222">"#)), "{actions:?}");
         let in_first = Plane::Aws { account_id: "111111111111".into(), region: "us-east-1".into(), url: NOWHERE.into(), plane_id: "p0".into(), label: "superci".into() };
-        assert!(d.setup_actions(&[in_first])[1].2.as_deref().is_some_and(|a| a.contains(r#"<input type="hidden" name="account" value="222222222222">"#)));
+        assert!(in_aws(&d, &[in_first]).2.as_deref().is_some_and(|a| a.contains(r#"<input type="hidden" name="account" value="222222222222">"#)));
         // Keys: one that ends tomorrow, and no device listed.
         let keys = plain(&d.keys_card(Some(&serde_json::json!({ "read": [{ "name": "AGENT", "until_ms": now_ms() + 86_400_000 + 60_000 }] }))));
         assert!(keys.contains("agentRead key: reads only · 1 more day"), "{keys}");
@@ -16876,7 +17071,7 @@ mod rest_tests {
         *lock(planes_inspect()) = "deployments".into();
         let page = d.planes_page(&[seen_as(modal_plane("p2", NOWHERE), serde_json::json!({}))]);
         let idle: Vec<&str> = page.split(r#"class="pick act idle""#).skip(1).collect();
-        assert!(page.matches("Setting up in AWS").count() == 1 && idle.len() == 1 && idle[0].contains("<strong>Cloudflare</strong>"), "{page}");
+        assert!(page.matches("Setting up in AWS").count() == 1 && idle.len() == 2 && idle[0].contains("<strong>Your own server</strong>") && idle[1].contains("<strong>Cloudflare</strong>"), "{page}");
     }
 
     /// A provider's page: its name as the title, how it is, whether the control plane runs with it; its runners as
@@ -17594,7 +17789,7 @@ mod rest_tests {
     fn each_page_loads_in_its_own_shapes() {
         let body = |section: &str| { let page = skeleton(section, "T"); page[page.find("</h1></div>").unwrap()..].to_string() };
         let plain_rows = body("nowhere");
-        for section in ["routing", "job", "run", "jobs", "runs", "settings", "planes", "workflows", "repos", "gitlab", "changes", "providers", "plane"] {
+        for section in ["routing", "job", "run", "jobs", "runs", "settings", "planes", "workflows", "repos", "gitlab", "gitea", "changes", "providers", "plane"] {
             assert_ne!(body(section), plain_rows, "{section}");
         }
         assert!(body("job").contains(&format!(r#"<div class="log-steps">{}</div>"#, sk_steps())) && !body("run").contains("log-steps"));

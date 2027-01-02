@@ -132,7 +132,7 @@ impl Sandboxes<'_> {
     /// As a preemptible Modal Function in place of a sandbox when `notice` is given: the link it says a preemption with.
     async fn sandbox(&self, name: &str, work: &Work, max_minutes: u32, size: Size, image: Option<&str>, secret: Option<&str>, notice: Option<&str>) -> io::Result<String> {
         // Placement keeps GitLab jobs (Docker) away from Modal's sandboxes.
-        if matches!(work, Work::GitLab { .. }) { return Err("Modal runs no Docker for GitLab jobs".into()) }
+        if matches!(work, Work::GitLab { .. } | Work::Gitea { .. }) { return Err(format!("Modal runs no Docker for {} jobs", if matches!(work, Work::GitLab { .. }) { "GitLab" } else { "Gitea" })) }
         // (As every machine is told it: the runner's configuration, and why it fails or the hook that checks its job.)
         let told = work.json();
         let mut q = json!({ "op": "sandbox_start", "name": name, "jit": told["jit"], "fail": told["fail"], "check": told["check"], "max_minutes": max_minutes, "cpu": size.cpu, "cores": superci_core::plane::modal_cores(if notice.is_some() { "functions" } else { "sandbox" }, size.cpu, now_ms()), "ram_gb": size.ram_gb, "disk_gb": size.disk_gb, "gpu": size.gpu.map(str::to_uppercase), "image": image, "image_secret": secret });
@@ -236,12 +236,13 @@ fn main() {
 mod tests {
     use super::*;
 
-    /// A GitLab job is never placed on Modal (its jobs need Docker), and were one given, nothing is asked of plane.py.
+    /// A job of GitLab's or Gitea's is never placed on Modal (it needs Docker), and were one given, nothing is asked of plane.py.
     #[test]
-    fn a_gitlab_job_is_refused_a_sandbox() {
-        let bridge = Bridge::new();
-        let work = Work::GitLab { url: "https://gitlab.com".into(), token: "glrt-x".into() };
-        let said = block_on(Sandboxes(&bridge).start("superci-1", &work, 10, Size { cpu: 2, ram_gb: 8, disk_gb: 14, gpu: None }));
-        assert_eq!(said, Err("Modal runs no Docker for GitLab jobs".to_string()));
+    fn a_job_that_needs_docker_is_refused_a_sandbox() {
+        for (work, whose) in [(Work::GitLab { url: "https://gitlab.com".into(), token: "glrt-x".into() }, "GitLab"), (Work::Gitea { runner: "{}".into(), check: None }, "Gitea")] {
+            let bridge = Bridge::new();
+            let said = block_on(Sandboxes(&bridge).start("superci-1", &work, 10, Size { cpu: 2, ram_gb: 8, disk_gb: 14, gpu: None }));
+            assert_eq!(said, Err(format!("Modal runs no Docker for {whose} jobs")));
+        }
     }
 }

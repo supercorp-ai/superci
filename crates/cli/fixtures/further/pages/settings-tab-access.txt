@@ -10,5 +10,5 @@ Share Secrets For runs from a computer.
 Jobs GitHub sends get GitHub's own.
 Add None kept A run from a computer gets the secrets its workflow names.
 One not kept is empty, as on GitHub.
-Add a secret Kept with your control plane's provider, never shown again.
+Add a secret Kept in your control plane, never shown again.
 Name Value Where it may be used Repository Branch Workflow Environment Add D default AWS · 111111111111 · us-east-1 New workspace…

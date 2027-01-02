@@ -123,8 +123,8 @@ fn a_ci_moves_to_where_it_is_hosted_and_back_again() {
     ]));
     connected(&b.own);
 
-    let Ok(Came::Can { name, place, running, comes, aws, github, gitlab }) = b.move_it(true, None) else { panic!("it could move") };
-    assert_eq!((name.as_str(), place.as_str(), running, comes, aws, github, gitlab), ("Acme CI", "AWS · 111111111111 · us-east-1", 1, vec!["E2B".to_string()], false, true, true));
+    let Ok(Came::Can { name, place, running, comes, aws, github, gitlab, gitea }) = b.move_it(true, None) else { panic!("it could move") };
+    assert_eq!((name.as_str(), place.as_str(), running, comes, aws, github, gitlab, gitea), ("Acme CI", "AWS · 111111111111 · us-east-1", 1, vec!["E2B".to_string()], false, true, true, false));
     assert!(b.they_say()["app"].is_null() && there().told.is_empty());
 
     assert_eq!(b.own.webhook(b.own.github.start(job)), 202);
@@ -221,7 +221,7 @@ fn a_move_that_cannot_be_says_why_before_anything_is_changed() {
     let accounts = |b: &Both, all: Value| b.own.aws.fail("/client/v4/accounts?", 200, &json!({ "result": all, "success": true, "errors": [], "messages": [] }).to_string(), None);
     let mut b = both();
     // Nobody sends jobs to the one it is to move from; then GitHub does.
-    assert_eq!(b.stops(true), "Your control plane is in use by nobody: neither GitHub nor GitLab sends it jobs. There is nothing to move.");
+    assert_eq!(b.stops(true), "Your control plane is in use by nobody: no code host sends it jobs. There is nothing to move.");
     b.own.connect_github();
     // The one hosted does not answer; does not take the key given any more; and has a code host of its own.
     b.theirs.down.store(true, std::sync::atomic::Ordering::SeqCst);

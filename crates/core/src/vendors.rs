@@ -545,10 +545,24 @@ mod tests {
     }
 
     #[test]
+    fn gaara_is_given_the_sizes_every_paid_plan_of_its_has() {
+        let (gaara, at) = (vendor("gaara").unwrap(), T + 20 * 86_400_000);
+        let given = |label: &str| gaara.machine(&spec(label), false, at).map(|m| m.label);
+        assert_eq!(["superci", "superci/cpu=2", "superci/cpu=4", "superci/cpu=8", "superci/arch=arm64"].map(given), [Some("gaara-2v"), Some("gaara-2v"), Some("gaara-4v"), None, None]);
+        // (Larger ones need its Pro plan: by their own label alone. `gaara` is its 4 CPUs.)
+        let named = |label: &str| of_label(label).map(|(v, m)| (v.word, m.label, m.cpu, m.ram_gb));
+        assert_eq!([named("gaara-8v"), named("gaara"), named("gaara-16v")], [Some(("gaara", "gaara-8v", 8, 16)), Some(("gaara", "gaara-4v", 4, 8)), None]);
+        // By the second: 90 seconds of 4 CPUs are a minute and a half.
+        let m = gaara.machine(&spec("superci/cpu=4"), false, at).unwrap();
+        assert!((gaara.billed_minutes(m, 90_000, at) - 1.5).abs() < 1e-9 && (gaara.usd(m, 90_000, at) - 0.00075).abs() < 1e-9);
+        assert_eq!((gaara.free_words(at), gaara.longest_min(at), gaara.app), ("none".to_string(), 360, Some("gaara-ci")));
+    }
+
+    #[test]
     fn every_vendor_is_whole() {
         assert_eq!(vendor("nobody"), None);
         let words: Vec<&str> = VENDORS.iter().map(|v| v.word).collect();
-        assert_eq!(words, ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto", "avrea", "bead", "berrybox", "blinkvm", "boat", "buildpulse", "checklane", "compilerdev", "coreload", "craci", "depot", "ffxf", "flamewill", "flockvm", "getmac", "homemade", "instabox", "jog", "latchkey", "luxor", "macci", "machinedev", "runloft", "runnersio", "sengi", "starsling", "tempus", "testmu", "ubicloud", "vitko", "warpbuild", "xenobox", "zipline"]);
+        assert_eq!(words, ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto", "avrea", "bead", "berrybox", "blinkvm", "boat", "buildpulse", "checklane", "compilerdev", "coreload", "craci", "depot", "ffxf", "flamewill", "flockvm", "gaara", "getmac", "homemade", "instabox", "jog", "latchkey", "luxor", "macci", "machinedev", "promigence", "runloft", "runnersio", "sengi", "starsling", "tempus", "testmu", "ubicloud", "vitko", "warpbuild", "xenobox", "zipline"]);
         // (Each as its rows are once all of them begin: the later providers' rows start after T.)
         let at = T + 5 * 86_400_000;
         for v in VENDORS {

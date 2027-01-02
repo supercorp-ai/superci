@@ -311,6 +311,13 @@ fn connecting_and_disconnecting_code_hosts_holds_with_each_call_and_store_operat
         &["projects", "list", "--json"], &["projects", "update", &project, "--enabled=true", "--json"], &["projects", "update", "--all", "--enabled=true", "--json"],
         &["connections", "list"], &["connections", "delete", "gitlab", "--confirm", "--json"],
     ]);
+    // Gitea's: one connected, and a second beside it with its repositories.
+    let envs = [("SUPERCI_GITEA_TOKEN", superci_testkit::gitea::TOKEN)];
+    each(plane, &envs, &[], &[&["connections", "create", "gitea", "--url=https://gitea.com", "--json"]]);
+    each(|| { let s = plane(); s.0.connect_gitea(); s }, &envs, &[], &[
+        &["connections", "create", "gitea", "--url=https://gitea.com/two", "--json"], &["connections", "create", "gitea", "--url=https://gitea.com", "--json"], &["repositories", "list", "--json"],
+        &["repositories", "update", "acme/app", "--enabled=true", "--json"], &["connections", "delete", "gitea", "--confirm", "--json"],
+    ]);
 }
 
 #[test]

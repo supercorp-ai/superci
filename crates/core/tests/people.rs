@@ -1,15 +1,18 @@
 //! The people of a CI, asked of a whole control plane: who comes in and as what, what each may ask, the keys they make, a
-//! teammate's computer that joins, and all of it going along when the CI moves; and with
-//! the store failing at each step.
+//! teammate's computer that joins, and all of it going along when the CI moves; what a control plane on a server of
+//! somebody's own takes itself, and its first computer; and with the store failing at each step.
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use futures::executor::block_on;
 use futures::{Future, FutureExt};
 use serde_json::{json, Value};
 use superci_core::io::{self, Clock, Http, Request, Response, Store, Timer};
+use superci_core::keeps::{self, Keeps};
 use superci_core::people::{self, Asker, By, Need, Role};
 use superci_core::plane::{Cache, Config, ControlPlane};
 
@@ -60,6 +63,26 @@ impl Store for Memory {
     }
 }
 
+/// The settings of a control plane that keeps them itself, each with when it was put. While it `fails`, nothing of a change
+/// is kept and nothing is read.
+#[derive(Default)]
+struct Kept { all: Mutex<BTreeMap<String, (String, u64)>>, fails: AtomicBool }
+impl Kept {
+    fn settings(&self) -> Vec<(String, String)> { self.all.lock().unwrap().iter().map(|(n, (v, _))| (n.clone(), v.clone())).collect() }
+    fn has(&self, name: &str) -> bool { self.all.lock().unwrap().contains_key(name) }
+    fn works(&self) -> io::Result<()> { if self.fails.load(SeqCst) { Err("no room for the settings".into()) } else { Ok(()) } }
+}
+#[async_trait(?Send)]
+impl Keeps for Kept {
+    async fn set(&self, changes: &[(String, Option<String>)]) -> io::Result<()> {
+        self.works()?;
+        let mut all = self.all.lock().unwrap();
+        for (name, value) in changes { match value { Some(v) => { all.insert(name.clone(), (v.clone(), T)); } None => { all.remove(name); } } }
+        Ok(())
+    }
+    async fn names(&self) -> io::Result<Vec<(String, u64)>> { self.works().map(|()| self.all.lock().unwrap().iter().map(|(n, (_, at))| (n.clone(), *at)).collect()) }
+}
+
 /// No cloud and no code host: whatever is asked of one, there is none.
 struct Nowhere;
 #[async_trait(?Send)]
@@ -77,8 +100,9 @@ const DEVICE: &str = "the-key-of-a-computer-signed-in";
 const READ: &str = "superci-read-key-of-a-script-0001";
 const RUN: &str = "superci-run-key-of-a-script-00001";
 
-/// A CI with nobody in it yet: a computer signed in to its cloud, and a read and a run key made there.
-struct Ci { store: Memory, now: Now, config: Config, cache: Cache }
+/// A CI with nobody in it yet: a computer signed in to its cloud, and a read and a run key made there. `kept`: its settings,
+/// where it keeps them itself.
+struct Ci { store: Memory, now: Now, config: Config, cache: Cache, kept: Option<Arc<Kept>> }
 
 impl Default for Ci {
     fn default() -> Self {
@@ -87,27 +111,46 @@ impl Default for Ci {
         config.device_key_names = vec![("DEVICE_KEY_LAPTOP".into(), DEVICE.into())];
         let hash = |k: &str| superci_core::crypto::sha256_hex(k.as_bytes());
         config.read_keys = vec![(u64::MAX, "AGENT".into(), hash(READ)), (u64::MAX, "BOT".into(), format!("{}:runs", hash(RUN)))];
-        Ci { store: Memory::default(), now: Now(Cell::new(T)), config, cache: Cache::default() }
+        Ci { store: Memory::default(), now: Now(Cell::new(T)), config, cache: Cache::default(), kept: None }
     }
 }
 
 impl Ci {
+    /// On a server of somebody's own. `standing`: the key they gave it, if they did.
+    fn on_a_server(standing: Option<&str>) -> Ci {
+        let mut ci = Ci { kept: Some(Arc::default()), ..Ci::default() };
+        ci.config.device_keys = standing.iter().map(|k| (u64::MAX, k.to_string())).collect();
+        ci.config.device_key_names = standing.iter().map(|k| ("ADMIN_KEY".into(), k.to_string())).collect();
+        ci
+    }
+    /// Its settings as they are now: a server's own are read for each request, and the key whoever runs it gave is there too.
+    fn settings(&self) -> Config {
+        let Some(kept) = &self.kept else { return self.config.clone() };
+        let mut c = Config { keeps: Some(kept.clone()), ..self.config.clone() };
+        c.read_settings(&kept.settings());
+        c.device_keys.extend(self.config.device_keys.iter().cloned());
+        c.device_key_names.extend(self.config.device_key_names.iter().cloned());
+        c
+    }
     /// (What changes something takes a millisecond: no two changes are of one.)
     fn handle(&self, r: Request) -> Response {
         let changes = r.method != "GET";
-        let answer = block_on(ControlPlane { store: &self.store, http: &Nowhere, clock: &self.now, timer: &Nowhere, config: &self.config, cache: &self.cache, containers: None }.handle(r));
+        let answer = block_on(ControlPlane { store: &self.store, http: &Nowhere, clock: &self.now, timer: &Nowhere, config: &self.settings(), cache: &self.cache, containers: None }.handle(r));
         if changes { self.now.0.set(self.now.0.get() + 1) }
         answer
     }
     /// Asked with a key (none: an empty one), for a person (`KEY|PERSON`: as a team's dashboard asks).
     fn ask(&self, key: &str, method: &str, path: &str, body: Value) -> (u16, Value) { told(self.handle(asks(key, method, path, body))) }
     /// The same CI from here on, by itself.
-    fn again(&self) -> Ci { Ci { store: self.store.clone(), now: Now(Cell::new(self.now.0.get())), config: self.config.clone(), cache: Cache::default() } }
+    fn again(&self) -> Ci {
+        let kept = self.kept.as_ref().map(|k| Arc::new(Kept { all: Mutex::new(k.all.lock().unwrap().clone()), fails: AtomicBool::new(k.fails.load(SeqCst)) }));
+        Ci { store: self.store.clone(), now: Now(Cell::new(self.now.0.get())), config: self.config.clone(), cache: Cache::default(), kept }
+    }
     /// What is asked, while something else is asked by others: right before the store's operation numbered `n` (asked on
     /// another machine of the control plane's: with nothing remembered). Both answers; none to the others, when that is
     /// done before then.
     fn at_once(&self, n: usize, asked: &Asks, others: &Asks) -> ((u16, Value), Option<(u16, Value)>) {
-        let (said, config, now, theirs) = (Rc::new(RefCell::new(None)), self.config.clone(), self.now.0.get(), others.clone());
+        let (said, config, now, theirs) = (Rc::new(RefCell::new(None)), self.settings(), self.now.0.get(), others.clone());
         let answer = said.clone();
         self.store.ops.set(0);
         self.store.meanwhile.replace(Some(Rc::new(move |store: &Memory, at: usize, _: &str| if at == n {
@@ -159,8 +202,8 @@ fn as_person(id: &str) -> String { format!("{DEVICE}|{id}") }
 fn said(answer: &(u16, Value)) -> (u16, &str) { (answer.0, answer.1["error"].as_str().or(answer.1.as_str()).unwrap_or_default()) }
 
 /// Ann owns the organization, Bo is a member of it, Cy an Operator an Admin made.
-fn team() -> Ci {
-    let ci = Ci::default();
+fn team() -> Ci { with_team(Ci::default()) }
+fn with_team(ci: Ci) -> Ci {
     assert_eq!(ci.seen("gh:1", "Ann", "github:acme", true).0, 200);
     assert_eq!(ci.seen("gh:2", "Bo", "github:acme", false).0, 200);
     assert_eq!(ci.post(DEVICE, "/people", json!({ "id": "gh:3", "name": "Cy", "role": "operator" })).0, 200);
@@ -170,15 +213,15 @@ fn team() -> Ci {
 /// Every route there is, as `<method> <path>`, and who may ask it: O open (each with a proof of its own), P anyone
 /// themself, V a Viewer, R an Operator or a run key, M (operates) an Operator, A an Admin.
 const ROUTES: &str = "
-O GET /health | O GET /.well-known/openid-configuration | O GET /.well-known/jwks.json | O POST /webhook | O POST /gitlab/webhook | O POST /aws/callback
+O GET /health | O GET /.well-known/openid-configuration | O GET /.well-known/jwks.json | O POST /webhook | O POST /gitlab/webhook | O POST /gitea/webhook | O POST /gitea/check | O POST /aws/callback
 O POST /interrupted | O POST /hello | O POST /carrier | O POST /runner-check | O POST /hosts/join | O POST /hosts/join/poll | O POST /hosts/leave | O POST /hosts/hello | O POST /hosts/xcodes/again
-O GET /runner/a-token-of-a-runner/x | O PATCH /runner/a-token-of-a-runner/x | O GET /cache/a-token/cache | O POST /cache/a-token/v1 | O POST /join | O POST /join/poll
+O GET /runner/a-token-of-a-runner/x | O PATCH /runner/a-token-of-a-runner/x | O GET /cache/a-token/cache | O POST /cache/a-token/v1 | O POST /join | O POST /join/poll | O POST /join/code
 V GET /me | V GET /status | V GET /job | V GET /job/log | V GET /jobs | V GET /run | V GET /runs | V GET /runs/12 | V GET /runs/12/log | V GET /runs/12/artifacts | V GET /workflows | V GET /labels/check
-V GET /hosts | V GET /caches | V GET /images | V GET /github/deliveries | V GET /gitlab/projects | V GET /people
+V GET /hosts | V GET /caches | V GET /images | V GET /github/deliveries | V GET /gitlab/projects | V GET /gitea/repos | V GET /people
 P GET /keys | P POST /keys | P DELETE /keys/0123456789abcdef | P POST /join/approve
 R POST /runs | R POST /runs/tree | R POST /runs/12/cancel
 M GET /github/default-branch | M POST /caches/delete | M POST /images/forget | M POST /xcodes/again | M POST /hosts/h1/clear | M POST /sandboxes/stop
-A POST /settings | A GET /secrets | A POST /keys/hello | A POST /hosts/approve | A DELETE /hosts/h1 | A POST /gitlab/projects | A GET /github/public-repos | A GET /workflows/past | A POST /github/uninstall | A POST /leave
+A GET /config | A POST /config | A POST /settings | A GET /secrets | A POST /keys/hello | A POST /hosts/approve | A DELETE /hosts/h1 | A POST /gitlab/projects | A POST /gitea/repos | A GET /github/public-repos | A GET /workflows/past | A POST /github/uninstall | A POST /leave
 A POST /move/export | A POST /move/import | A POST /move/claim | A POST /move/away | A POST /aws/accounts | A POST /aws/forget | A POST /permissions/given | A POST /permissions/later | A POST /bills | A POST /costs
 A POST /people | A POST /people/seen | A POST /people/access | A DELETE /people/gh:9";
 
@@ -1232,4 +1275,176 @@ fn a_stranger_does_not_keep_a_teammates_computer_from_joining() {
     assert!(ci.store.under("pjoin:").iter().all(|(_, j)| !j.to_string().contains("203.0.113")), "an address is kept as it is");
     for i in 0..57 { assert_eq!(joins("", &format!("192.0.2.{}", 100 + i), Value::Null), 200, "{i}") }
     assert_eq!(joins("", "192.0.2.200", Value::Null), 429);
+}
+
+/// How a computer names its key (see `keeps`): until so many days from `T`.
+fn key_named(days: u64, word: &str) -> String { format!("DEVICE_KEY_{}_{word}", (T + days * DAY) / 1000) }
+fn long(of: &str) -> String { of.repeat(40) }
+
+/// On a server of somebody's own, what a dashboard writes through a cloud for the others is asked of the control plane: put,
+/// replaced, taken away, gone by from the next request on, and never said again.
+#[test]
+fn a_control_plane_on_a_server_takes_its_settings_itself_and_says_only_their_names() {
+    let ci = Ci::on_a_server(Some(DEVICE));
+    let config = |v: Value| ci.post(DEVICE, "/config", v);
+    let there = || ci.get(DEVICE, "/config").1["settings"].as_array().unwrap().iter().map(|s| { assert_eq!(s["set_ms"], T); s["name"].as_str().unwrap().to_string() }).collect::<Vec<_>>();
+    assert_eq!(ci.get(DEVICE, "/config"), (200, json!({ "settings": [] })));
+    assert_eq!(config(json!({ "LABELS": r#"["acme"]"#, "SANDBOX_KEY_E2B": "a-key-of-theirs-at-e2b", "CF_LOCATION": "weur" })), (200, json!({ "ok": true })));
+    assert_eq!((ci.get("", "/health").1["label"].as_str(), ci.get(DEVICE, "/status").1["sandboxes"].clone()), (Some("acme"), json!(["e2b"])));
+    assert_eq!(there(), ["CF_LOCATION", "LABELS", "SANDBOX_KEY_E2B"]);
+    for path in ["/config", "/status", "/health", "/keys", "/secrets"] { assert!(!ci.get(DEVICE, path).1.to_string().contains("a-key-of-theirs"), "{path}") }
+    assert_eq!(config(json!({ "LABELS": r#"["fast"]"#, "SANDBOX_KEY_E2B": null, "CF_IMAGE": null })).0, 200);
+    assert_eq!((ci.get("", "/health").1["label"].as_str(), there()), (Some("fast"), vec!["CF_LOCATION".to_string(), "LABELS".to_string()]));
+
+    // Of a request with one thing in it that may not be, nothing is done.
+    let too_many: Value = (0..201).map(|n| (format!("SECRET_{n}"), json!("x"))).collect::<serde_json::Map<_, _>>().into();
+    for (asked, status, why) in [
+        (json!({ "NAME": "AcmeCI", "PATH": "/bin" }), 400, "PATH is no setting kept here"), (json!({ "NAME": "AcmeCI", "ROUTING": "{}" }), 400, "ROUTING is no setting kept here"),
+        (json!({ "GITHUB_APP_": "{}" }), 400, "GITHUB_APP_ is no setting"), (json!({ "SECRET_A-B": "{}" }), 400, "SECRET_A-B is no setting"), (json!({ format!("SECRET_{}", "A".repeat(121)): "{}" }), 400, "is no setting"), (json!({ "PATH": null }), 400, "PATH is no setting"),
+        (json!({ "NAME": "AcmeCI", "MOVE_TOKEN": long("mine") }), 403, "is begun on the server this one runs on"), (json!({ "MOVE_TOKEN": null }), 403, "is begun on the server this one runs on"),
+        (json!({ "NAME": "x".repeat(60_000) }), 413, "longer than 60 kB"),
+        (json!({}), 400, "Settings are said as"), (json!([]), 400, "Settings are said as"), (json!({ "NAME": 7 }), 400, "Settings are said as"), (too_many, 400, "200 at most"),
+    ] {
+        let answer = config(asked.clone());
+        assert!(answer.0 == status && said(&answer).1.contains(why), "{:.120}: {answer:?}", asked.to_string());
+        assert_eq!(there(), ["CF_LOCATION", "LABELS"], "{:.120}", asked.to_string());
+    }
+    assert_eq!(config(json!({ format!("SECRET_{}", "A".repeat(120)): "{}", "GITHUB_APP_7": "{}" })).0, 200);
+    let most: Value = (0..200).map(|n| (format!("SECRET_{n}"), Value::Null)).collect::<serde_json::Map<_, _>>().into();
+    assert_eq!(config(most).0, 200);
+
+    // What cannot be kept, or read, is said, and nothing of it is there.
+    let was = there();
+    ci.kept.as_ref().unwrap().fails.store(true, SeqCst);
+    assert_eq!((said(&config(json!({ "NAME": "AcmeCI", "LABELS": null }))), said(&ci.get(DEVICE, "/config"))), ((500, "no room for the settings"), (500, "no room for the settings")));
+    ci.kept.as_ref().unwrap().fails.store(false, SeqCst);
+    assert_eq!(there(), was);
+
+    // In a cloud there is no such place.
+    let ci = Ci::default();
+    for answer in [ci.get(DEVICE, "/config"), ci.post(DEVICE, "/config", json!({ "NAME": "AcmeCI" }))] { assert!(answer.0 == 409 && said(&answer).1.contains("kept by the cloud it runs in"), "{answer:?}") }
+}
+
+/// The keys among them: a computer that looks after the CI puts one as it would in a cloud, with an end and too long to be
+/// guessed. Nobody else does, as such a key is nobody's: it would stay with an Admin who goes.
+#[test]
+fn a_computers_key_is_put_by_one_that_looks_after_the_ci_and_goes_once_it_has_ended() {
+    let ci = with_team(Ci::on_a_server(Some(DEVICE)));
+    let (ann, kept) = (as_person("gh:1"), ci.kept.clone().unwrap());
+    let hash = superci_core::crypto::sha256_hex(long("read").as_bytes());
+    let read = format!("READ_KEY_{}_AGENT", (T + 30 * DAY) / 1000);
+    for (name, key, why) in [
+        ("DEVICE_KEY_soon_A".to_string(), long("k"), "is named DEVICE_KEY_"), ("DEVICE_KEY_1800000000".into(), long("k"), "is named DEVICE_KEY_"), ("DEVICE_KEY_1800000000_".into(), long("k"), "is named DEVICE_KEY_"), (format!("DEVICE_KEY_{}_A", u64::MAX), long("k"), "is named DEVICE_KEY_"),
+        (key_named(0, "A"), long("k"), "at most 90 days from now"), (key_named(91, "A"), long("k"), "at most 90 days from now"), (key_named(30, "A"), "k".repeat(31), "at least 32 characters"),
+        (read.clone(), "the key itself".into(), "kept as its SHA-256"), ("READ_KEY_soon".into(), hash.clone(), "kept as its SHA-256"),
+    ] {
+        let answer = ci.post(DEVICE, "/config", json!({ name.clone(): key }));
+        assert!(answer.0 == 400 && said(&answer).1.contains(why) && !kept.has(&name), "{name}: {answer:?}");
+    }
+    let (one, other) = (key_named(1, "MINI"), key_named(90, "LAPTOP"));
+    assert_eq!(ci.post(DEVICE, "/config", json!({ one.clone(): "1".repeat(32), other.clone(): long("l"), read.clone(): hash })).0, 200);
+    assert_eq!((ci.get(&"1".repeat(32), "/me").1["role"].as_str(), ci.get(&long("l"), "/me").1["id"].as_str(), ci.get(&long("read"), "/me").1["role"].as_str()), (Some("admin"), Some(other.as_str()), Some("viewer")));
+
+    // An Admin puts the rest, and takes any of them away: a computer that was lost, say.
+    assert_eq!(ci.post(&ann, "/config", json!({ "NAME": "AcmeCI", "SANDBOX_KEY_E2B": "a-key" })).0, 200);
+    for name in [key_named(30, "ANNS"), read.replace("AGENT", "ANNS")] { let answer = ci.post(&ann, "/config", json!({ name.clone(): long("a") })); assert!(answer.0 == 403 && said(&answer).1.contains("made as theirs") && !kept.has(&name), "{answer:?}") }
+    assert_eq!((ci.post(&ann, "/config", json!({ read.clone(): null })).0, kept.has(&read)), (200, false));
+
+    // One that has ended goes with the next change, whether that is asked or not.
+    for asked in [json!({ "NAME": "Acme" }), json!({ "NAME": "Acme", one.clone(): null })] {
+        let later = ci.again();
+        later.now.0.set(T + 2 * DAY);
+        assert!(later.kept.as_ref().unwrap().has(&one));
+        assert_eq!(later.post(DEVICE, "/config", asked).0, 200);
+        assert_eq!((later.kept.as_ref().unwrap().has(&one), later.kept.as_ref().unwrap().has(&other)), (false, true));
+    }
+}
+
+/// The first computer, while there is no key yet: let in with the code the control plane's own program prints, once and
+/// within its hour, with a key it made itself.
+#[test]
+fn a_servers_first_computer_is_let_in_with_its_code_once() {
+    let ci = Ci::on_a_server(None);
+    let code = block_on(keeps::new_code(&ci.store, T)).unwrap();
+    assert!(code.len() == 26 && !ci.store.kept.borrow().iter().any(|(k, v)| k.contains(&code) || v.contains(&code)), "a code is kept as itself");
+    assert_eq!(ci.store.until.borrow().values().copied().collect::<Vec<_>>(), [T + 3_600_000]);
+    let (name, key) = (key_named(30, "LAPTOP"), long("l"));
+    let join = |ci: &Ci, code: &str, name: &str, key: &str| ci.post("", "/join/code", json!({ "code": code, "name": name, "key": key }));
+    assert_eq!(ci.get(&key, "/me").0, 401);
+    for (code, name, key, status, why) in [("", name.as_str(), key.as_str(), 404, "This code is over"), ("another", &name, &key, 404, "This code is over"), (&code, "LAPTOP", &key, 400, "is named DEVICE_KEY_"), (&code, &key_named(30, "my laptop"), &key, 400, "letters, digits and _"), (&code, &name, "short", 400, "at least 32")] {
+        let answer = join(&ci, code, name, key);
+        assert!(answer.0 == status && said(&answer).1.contains(why), "{code} {name}: {answer:?}");
+    }
+    // (As it is copied from a terminal.)
+    let there = (200, json!({ "ok": true, "plane": "abc123def456" }));
+    assert_eq!(join(&ci, &format!(" {code}\n"), &name, &key), there);
+    assert_eq!((ci.get(&key, "/me").1["role"].as_str(), ci.get(&key, "/me").1["id"].as_str()), (Some("admin"), Some(name.as_str())));
+    // Another with the same code is not; the same one is there already, should its answer have been lost.
+    assert_eq!(said(&join(&ci, &code, &key_named(30, "OTHER"), &long("o"))), (404, "This code is over, or was used already"));
+    assert_eq!((join(&ci, &code, &name, &key), ci.kept.as_ref().unwrap().settings().len()), (there.clone(), 1));
+    // Codes stand side by side, each for its hour.
+    let (two, three) = (block_on(keeps::new_code(&ci.store, T)).unwrap(), block_on(keeps::new_code(&ci.store, T + 60_000)).unwrap());
+    ci.now.0.set(T + 3_600_000);
+    assert_eq!((join(&ci, &two, &key_named(30, "TWO"), &long("t")).0, join(&ci, &three, &key_named(30, "THREE"), &long("3")).0), (404, 200));
+    // With a key that is taken here already another computer comes in too, as often as it likes: a standing one, say.
+    let standing = long("standing");
+    let ci = Ci::on_a_server(Some(&standing));
+    for word in ["A", "B"] { assert_eq!(join(&ci, &standing, &key_named(30, word), &long(word)).0, 200) }
+    assert_eq!(join(&ci, "k", &key_named(30, "C"), &long("c")).0, 404);
+    // Who asks to join as somebody of a CI that has nobody is told how one comes here; and in a cloud there are no codes.
+    let asks_to_join = |ci: &Ci| ci.post("", "/join", json!({ "name": "mini" }));
+    assert!(said(&asks_to_join(&ci)).1.contains("with the code its control plane prints"));
+    let ci = Ci::default();
+    assert!(!said(&asks_to_join(&ci)).1.contains("code its control plane"));
+    let answer = join(&ci, &code, &name, &key);
+    assert!(answer.0 == 409 && said(&answer).1.contains("superci login"), "{answer:?}");
+}
+
+/// Two with the same code at the same moment: one is let in, whoever it is. And whatever fails on the way, either the
+/// computer is in, or its code is good still.
+#[test]
+fn a_code_lets_one_in_and_is_not_lost_when_that_fails() {
+    let fresh = || { let ci = Ci::on_a_server(None); let code = block_on(keeps::new_code(&ci.store, T)).unwrap(); (ci, code) };
+    let joins = |code: &str, word: &str| Asks::new("", "POST", "/join/code", json!({ "code": code, "name": key_named(30, word), "key": long(word) }));
+    for n in 0.. {
+        let (ci, code) = fresh();
+        let (a, b) = ci.at_once(n, &joins(&code, "ONE"), &joins(&code, "OTHER"));
+        let Some(b) = b else { assert!(n > 2); break };
+        assert_eq!((usize::from(a.0 == 200) + usize::from(b.0 == 200), ci.kept.as_ref().unwrap().settings().len()), (1, 1), "step {n}: {a:?} {b:?}");
+    }
+    for n in 0.. {
+        let (ci, code) = fresh();
+        ci.store.ops.set(0);
+        ci.store.fail_at.set(Some(n));
+        let first = joins(&code, "ONE").of(&ci);
+        let steps = ci.store.ops.get();
+        ci.store.fail_at.set(None);
+        if n >= steps { assert!(first.0 == 200 && n > 2); break }
+        assert!(first.0 == 200 || said(&first).1.contains("failed"), "step {n}: {first:?}");
+        assert_eq!(joins(&code, "ONE").of(&ci).0, 200, "step {n}");
+    }
+    // (Its settings take nothing: the code is put back, and is good once they do.)
+    let (ci, code) = fresh();
+    ci.kept.as_ref().unwrap().fails.store(true, SeqCst);
+    assert_eq!(said(&joins(&code, "ONE").of(&ci)), (500, "no room for the settings"));
+    assert_eq!(ci.store.until.borrow().values().copied().filter(|t| *t == T + 3_600_000).count(), 1);
+    ci.kept.as_ref().unwrap().fails.store(false, SeqCst);
+    assert_eq!((joins(&code, "OTHER").of(&ci).0, joins(&code, "ONE").of(&ci).0), (200, 404));
+    // No code where none can be kept.
+    ci.store.ops.set(0);
+    ci.store.fail_at.set(Some(0));
+    assert!(block_on(keeps::new_code(&ci.store, T)).is_err());
+}
+
+/// A CI that comes to a server of somebody's own: no cloud's owner can write a token there, and a computer that looks after
+/// it needs none. Anybody else does, as everywhere.
+#[test]
+fn a_ci_comes_to_a_server_by_a_computer_that_looks_after_it() {
+    let (ci, state) = (with_team(Ci::on_a_server(Some(DEVICE))), json!({ "state": [["glrunner:5", r#"{"id":5}"#]] }));
+    assert_eq!(said(&ci.post(&as_person("gh:1"), "/move/import", state.clone())), (403, "no move token, or one used already"));
+    assert_eq!(said(&Ci::default().post(DEVICE, "/move/import", state.clone())), (403, "no move token, or one used already"));
+    assert_eq!(ci.post(DEVICE, "/move/import", state), (200, json!({ "taken": 1 })));
+    assert_eq!(ci.get("", "/health").1["standby"], true);
+    // (Leaving it is another matter: all it has goes along.)
+    assert_eq!(said(&ci.post(DEVICE, "/move/export", json!({}))), (403, "no move token, or one used already"));
 }

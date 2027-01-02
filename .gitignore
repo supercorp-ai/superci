@@ -10,3 +10,5 @@ __pycache__/
 crates/cli/embedded/
 crates/core/embedded/
 crates/programs-*/embedded/
+/control-plane/amd64
+/control-plane/arm64

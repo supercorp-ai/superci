@@ -47,16 +47,16 @@ pub enum Need {
 /// Every route, and who may ask it. (`*`: any method, or one step of a path; `**`: all that follows.)
 const NEEDS: &[(&str, &str, Need)] = &[
     ("GET", "/.well-known/openid-configuration", Need::Nobody), ("GET", "/.well-known/jwks.json", Need::Nobody), ("GET", "/health", Need::Nobody),
-    ("POST", "/webhook", Need::Nobody), ("POST", "/gitlab/webhook", Need::Nobody), ("POST", "/aws/callback", Need::Nobody),
+    ("POST", "/webhook", Need::Nobody), ("POST", "/gitlab/webhook", Need::Nobody), ("POST", "/gitea/webhook", Need::Nobody), ("POST", "/gitea/check", Need::Nobody), ("POST", "/aws/callback", Need::Nobody),
     ("POST", "/interrupted", Need::Nobody), ("POST", "/hello", Need::Nobody), ("POST", "/carrier", Need::Nobody), ("POST", "/runner-check", Need::Nobody),
     ("POST", "/hosts/join", Need::Nobody), ("POST", "/hosts/join/poll", Need::Nobody), ("POST", "/hosts/leave", Need::Nobody), ("POST", "/hosts/hello", Need::Nobody), ("POST", "/hosts/xcodes/again", Need::Nobody),
     ("*", "/runner/**", Need::Nobody), ("GET", "/cache/**", Need::Nobody), ("POST", "/cache/**", Need::Nobody),
-    ("POST", "/join", Need::Nobody), ("POST", "/join/poll", Need::Nobody),
+    ("POST", "/join", Need::Nobody), ("POST", "/join/poll", Need::Nobody), ("POST", "/join/code", Need::Nobody),
 
     ("GET", "/me", Need::Viewer), ("GET", "/status", Need::Viewer), ("GET", "/job", Need::Viewer), ("GET", "/job/log", Need::Viewer), ("GET", "/jobs", Need::Viewer),
     ("GET", "/run", Need::Viewer), ("GET", "/runs", Need::Viewer), ("GET", "/runs/*", Need::Viewer), ("GET", "/runs/*/log", Need::Viewer), ("GET", "/runs/*/artifacts", Need::Viewer),
     ("GET", "/workflows", Need::Viewer), ("GET", "/labels/check", Need::Viewer), ("GET", "/hosts", Need::Viewer), ("GET", "/caches", Need::Viewer), ("GET", "/images", Need::Viewer),
-    ("GET", "/github/deliveries", Need::Viewer), ("GET", "/gitlab/projects", Need::Viewer), ("GET", "/people", Need::Viewer),
+    ("GET", "/github/deliveries", Need::Viewer), ("GET", "/gitlab/projects", Need::Viewer), ("GET", "/gitea/repos", Need::Viewer), ("GET", "/people", Need::Viewer),
     // (Each person's own: see `keys_of`, `make_key` and `end_key`.)
     ("GET", "/keys", Need::Person), ("POST", "/keys", Need::Person), ("DELETE", "/keys/*", Need::Person), ("POST", "/join/approve", Need::Person),
 
@@ -65,8 +65,8 @@ const NEEDS: &[(&str, &str, Need)] = &[
     ("GET", "/github/default-branch", Need::Operator), ("POST", "/caches/delete", Need::Operator), ("POST", "/images/forget", Need::Operator),
     ("POST", "/xcodes/again", Need::Operator), ("POST", "/hosts/*/clear", Need::Operator), ("POST", "/sandboxes/stop", Need::Operator),
 
-    ("POST", "/settings", Need::Admin), ("POST", "/labels/ignore", Need::Admin), ("GET", "/secrets", Need::Admin), ("POST", "/keys/hello", Need::Admin), ("POST", "/hosts/approve", Need::Admin), ("DELETE", "/hosts/*", Need::Admin),
-    ("POST", "/gitlab/projects", Need::Admin), ("GET", "/github/public-repos", Need::Admin), ("GET", "/workflows/past", Need::Admin), ("POST", "/github/uninstall", Need::Admin), ("POST", "/leave", Need::Admin),
+    ("GET", "/config", Need::Admin), ("POST", "/config", Need::Admin), ("POST", "/settings", Need::Admin), ("POST", "/labels/ignore", Need::Admin), ("GET", "/secrets", Need::Admin), ("POST", "/keys/hello", Need::Admin), ("POST", "/hosts/approve", Need::Admin), ("DELETE", "/hosts/*", Need::Admin),
+    ("POST", "/gitlab/projects", Need::Admin), ("POST", "/gitea/repos", Need::Admin), ("GET", "/github/public-repos", Need::Admin), ("GET", "/workflows/past", Need::Admin), ("POST", "/github/uninstall", Need::Admin), ("POST", "/leave", Need::Admin),
     ("POST", "/move/export", Need::Admin), ("POST", "/move/import", Need::Admin), ("POST", "/move/claim", Need::Admin), ("POST", "/move/away", Need::Admin),
     ("POST", "/aws/accounts", Need::Admin), ("POST", "/aws/forget", Need::Admin), ("POST", "/permissions/given", Need::Admin), ("POST", "/permissions/later", Need::Admin), ("POST", "/bills", Need::Admin), ("POST", "/costs", Need::Admin),
     ("POST", "/people", Need::Admin), ("POST", "/people/seen", Need::Admin), ("POST", "/people/access", Need::Admin), ("DELETE", "/people/*", Need::Admin),
@@ -231,7 +231,7 @@ const SEEN_MS: u64 = 400 * DAY_MS;
 const KEY_DAYS: (u64, u64) = (365, 90);
 const KEYS_EACH: usize = 50;
 
-fn error(status: u16, said: &str) -> Response { Response::json(&json!({ "error": said })).with_status(status) }
+pub(crate) fn error(status: u16, said: &str) -> Response { Response::json(&json!({ "error": said })).with_status(status) }
 fn ok(v: Value) -> Result<Response> { Ok(Response::json(&v)) }
 fn body(raw: &[u8]) -> Value { serde_json::from_slice(raw).unwrap_or_default() }
 /// Text somebody gave to be read by others: on one line, and so much of it.
@@ -568,11 +568,12 @@ fn pjoin(code: &str) -> String { format!("pjoin:{code}") }
 /// `POST /join`: a teammate's computer asks to work as them: it is given a code to show and a secret to ask with, and,
 /// where the team has a dashboard, the page a person types the code on. `network`: where it asks from, and `given`: the
 /// key it came with, if any. (The team's dashboard passes on what computers ask it, and says where each asks from.)
-pub async fn join(store: &dyn Store, now: u64, raw: &[u8], network: &str, given: &str) -> Result<Response> {
+/// `nobody_yet`: what is said where the CI has no people.
+pub async fn join(store: &dyn Store, now: u64, raw: &[u8], network: &str, given: &str, nobody_yet: &str) -> Result<Response> {
     let name = line(&body(raw)["name"], 60);
     if name.is_empty() { return Ok(error(400, "Say the computer's name")) }
     // (A CI with no people has nobody to join as: nothing waits there.)
-    if !all(store).await?.iter().any(|p| p.role.is_some()) { return Ok(error(404, "This CI has no people yet: whoever looks after it adds them first (superci people create)")) }
+    if !all(store).await?.iter().any(|p| p.role.is_some()) { return Ok(error(404, nobody_yet)) }
     let passed_on = with_key(store, now, given).await?.is_some_and(|(who, _)| who.by == By::Device);
     let from = crate::hosts::mark_of(&if passed_on { line(&body(raw)["from"], 60) } else { network.to_string() });
     let waiting: Vec<Join> = store.list("pjoin:").await?.into_iter().filter_map(|(_, v)| serde_json::from_str::<Join>(&v).ok()).filter(|j| now < j.at_ms + crate::hosts::JOIN_MS).collect();

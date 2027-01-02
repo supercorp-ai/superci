@@ -22,6 +22,7 @@ pub mod modal;
 pub mod people;
 pub mod place;
 pub mod plane;
+mod server_plane;
 #[cfg(debug_assertions)]
 mod runner_local;
 pub mod store;
@@ -29,6 +30,5 @@ pub mod view;
 #[cfg(feature = "computer")]
 pub mod team;
 mod used;
-mod wire;
 
 pub type Result<T> = std::result::Result<T, String>;

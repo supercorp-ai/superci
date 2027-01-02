@@ -1,4 +1,4 @@
-//! Jobs in sandbox providers' machines (Daytona, E2B, Freestyle, Blaxel, Tensorlake): one machine per job, made over the
+//! Jobs in sandbox providers' machines (Daytona, E2B, Freestyle, Blaxel, Gaara, Tensorlake): one machine per job, made over the
 //! provider's HTTP API with a time it ends by whatever happens, GitHub's runner started in it, and the machine deleted
 //! when the job is over. Each provider's part is what it calls a machine and how a command runs there; the rest is one
 //! path. The key is the caller's to hold and give: nothing here keeps it, and no error says it.
@@ -8,7 +8,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sandboxes { Daytona, E2b, Freestyle, Blaxel, Tensorlake }
+pub enum Sandboxes { Daytona, E2b, Freestyle, Blaxel, Gaara, Tensorlake }
 
 /// The machine a job asks for, and what starts its runner there (`start_script`).
 #[derive(Clone, Debug)]
@@ -20,7 +20,7 @@ pub struct Machine { pub id: String, pub name: Option<String> }
 
 /// The ones reached with a key of theirs, kept in the control plane. (Tensorlake can trust the control plane's own
 /// signed tokens instead: not one of these.)
-pub const KEYED: [Sandboxes; 4] = [Sandboxes::Daytona, Sandboxes::E2b, Sandboxes::Freestyle, Sandboxes::Blaxel];
+pub const KEYED: [Sandboxes; 5] = [Sandboxes::Daytona, Sandboxes::E2b, Sandboxes::Freestyle, Sandboxes::Blaxel, Sandboxes::Gaara];
 
 /// The templates E2B's machines start from, made once in the team's account (`e2b_templates`), as Daytona's below: one
 /// a size, as a template's size is its machines'. (E2B's resizable templates are a private beta, 2026-12-23: a team
@@ -34,7 +34,8 @@ const DAYTONA: &[(&str, u32, u32, u32)] = &[("", 2, 4, 8), ("", 4, 8, 10)];
 /// What is put on Ubuntu 24.04 where a provider makes the machine's image for us: what the runner's start needs, Docker,
 /// and what jobs expect to find: ssh for private repositories, time zones, a Python, and the libraries the Pythons of
 /// actions/setup-python load (without them Django's own tests failed on Daytona, 2026-12-25).
-const PACKAGES: &str = "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl sudo git openssh-client gnupg jq xz-utils zstd zip unzip wget rsync file tzdata build-essential pkg-config python3 python3-pip python3-venv libsqlite3-0 libreadline8t64 iptables docker.io docker-buildx docker-compose-v2";
+macro_rules! tools { () => { "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl sudo git openssh-client gnupg jq xz-utils zstd zip unzip wget rsync file tzdata build-essential pkg-config python3 python3-pip python3-venv libsqlite3-0 libreadline8t64" } }
+const PACKAGES: &str = concat!(tools!(), " iptables docker.io docker-buildx docker-compose-v2");
 /// (The runner's newest release fetched into its user's home; made its user's, its version beside it.)
 macro_rules! fetched { () => { r#"v=$(curl -fsSI https://github.com/actions/runner/releases/latest | tr -d '\r' | sed -n 's|^[Ll]ocation: .*/tag/v||p') && arch=$([ "$(uname -m)" = aarch64 ] && echo arm64 || echo x64) && curl -fsSL -o /tmp/runner.tgz "https://github.com/actions/runner/releases/download/v$v/actions-runner-linux-$arch-$v.tar.gz" && tar -xzf /tmp/runner.tgz -C /home/runner && rm /tmp/runner.tgz"# } }
 macro_rules! placed { () => { r#"chown -R runner:runner /home/runner && echo "$v" > /opt/superci-runner"# } }
@@ -54,6 +55,16 @@ const FREESTYLE: &[(&str, u32, u32, u32)] = &[("freestyle/ubuntu-sm", 2, 4, 16),
 /// gives one: what is not on it is written to memory). All of them its own image for GitHub's runner: Ubuntu 24.04, its
 /// Docker started and on that disk.
 const BLAXEL: &[(&str, u32, u32, u32)] = &[("blaxel/github-runner:latest", 2, 4, 10), ("blaxel/github-runner:latest", 4, 8, 10)];
+
+/// Gaara's machines, by the size it is asked for: its disks as its plans page has them for a paid plan (20 GB on its Free
+/// one). Their kernel has no iptables and no bridges, so Docker's networks, and a job's service containers, do not work
+/// there (tried 2027-01-02): none has Docker.
+const GAARA: &[(&str, u32, u32, u32)] = &[("small", 2, 4, 25), ("default", 4, 8, 50), ("large", 8, 16, 100)];
+/// What Gaara's machines start from, kept in the team's account: a small one's files with the runner and the tools in
+/// them (`gaara_kept`), of which one of any size starts as fast as Gaara's own (1.6 s, 2027-01-02; with nothing kept, a
+/// job waits some 15 s more for the same).
+const GAARA_KEPT: &str = "superci-runner";
+const GAARA_SNAPSHOTS: &str = "https://app.gaara.sh/v1/snapshots";
 
 /// Daytona's API, unless its key came with another address: Daytona shows one with each key.
 pub const DAYTONA_API: &str = "https://app.daytona.io/api";
@@ -84,6 +95,7 @@ pub fn start_script(of: Sandboxes, work: &Work, size: Size) -> Result<String> {
         Work::GitHub { jit, check: Some(link) } => (jit, Some(crate::aws::check_hook(link)?)),
         Work::Fail { jit, why } => (jit, Some(b64(&format!("#!/bin/bash\necho {} | base64 -d\nexit 1\n", quoted(why))))),
         Work::GitLab { .. } => return Err(format!("{} runs no GitLab jobs yet", of.name())),
+        Work::Gitea { .. } => return Err(format!("{} runs no Gitea jobs yet", of.name())),
         Work::Image { .. } => return Err(format!("{} runs no images made from a repository's folder", of.name())),
     };
     // (Written where the job's own steps cannot change it: it is root's.)
@@ -94,7 +106,11 @@ pub fn start_script(of: Sandboxes, work: &Work, size: Size) -> Result<String> {
     // (Nothing on Daytona's machines starts Docker's daemon.)
     // (Blaxel's: the runner and its work on the disk, as all else there is written to memory; and a name for the
     // machine, which has none.)
-    let first = match of { Sandboxes::Daytona => DOCKER, Sandboxes::Blaxel => "$sudo mkdir -p /runner/home && $sudo mount --bind /runner/home /home/runner\n$sudo hostname superci && echo '127.0.1.1 superci' | $sudo tee -a /etc/hosts >/dev/null\n", _ => "" };
+    let first = match of { Sandboxes::Daytona => DOCKER, Sandboxes::Blaxel => "$sudo mkdir -p /runner/home && $sudo mount --bind /runner/home /home/runner\n$sudo hostname superci && echo '127.0.1.1 superci' | $sudo tee -a /etc/hosts >/dev/null\n",
+        // (Its own name is none it finds; and a user may open 1,024 files there, where GitHub's own runners have 65,536.)
+        Sandboxes::Gaara => "echo \"127.0.1.1 $(hostname)\" | $sudo tee -a /etc/hosts >/dev/null\necho 'runner - nofile 65536' | $sudo tee /etc/security/limits.d/superci.conf >/dev/null\n", _ => "" };
+    // (What a job's cache is packed with, not in Gaara's own machine: put in beside the runner, where nothing was kept.)
+    let (beside, both) = if of == Sandboxes::Gaara { ("command -v zstd >/dev/null || { $sudo apt-get update && $sudo apt-get install -y --no-install-recommends zstd; } >/dev/null 2>&1 &\n", "wait\n") } else { ("", "") };
     let info = b64(&format!("root=/home/runner\nmachine='{}, {} CPU, {} GB'\n{}", of.name(), size.cpu, size.ram_gb, crate::github::SETUP_INFO));
     Ok(format!(r#"#!/bin/bash
 rm -f "$0"
@@ -104,7 +120,7 @@ command -v sudo >/dev/null && command -v curl >/dev/null || {{ $sudo apt-get upd
 [ ! -c /dev/kvm ] || $sudo chmod 666 /dev/kvm || :
 id runner >/dev/null 2>&1 || $sudo useradd -m -s /bin/bash runner
 echo 'runner ALL=(ALL) NOPASSWD:ALL' | $sudo tee /etc/sudoers.d/superci-runner >/dev/null
-{first}! getent group docker >/dev/null || $sudo usermod -aG docker runner
+{first}{beside}! getent group docker >/dev/null || $sudo usermod -aG docker runner
 v=$(curl -fsSI https://github.com/actions/runner/releases/latest | tr -d '\r' | sed -n 's|^[Ll]ocation: .*/tag/v||p')
 has=$(cat /opt/superci-runner 2>/dev/null || :)
 [ -n "$has" ] && [ "$has" = "${{v:-$has}}" ] || {{
@@ -114,7 +130,7 @@ $sudo chown -R runner:runner /home/runner
 }}
 needs() {{ for l in libicuuc libssl libkrb5 libz; do "$(command -v ldconfig || echo /sbin/ldconfig)" -p | grep "$l\.so" >/dev/null || return 0; done; return 1; }}
 ! needs || $sudo /home/runner/bin/installdependencies.sh >/dev/null 2>&1
-{write}echo {info} | base64 -d | sudo -n -u runner bash || :
+{both}{write}echo {info} | base64 -d | sudo -n -u runner bash || :
 on=
 read -r quota period 2>/dev/null </sys/fs/cgroup/cpu.max || quota=max
 [ "$quota" = max ] || {{ n=$(( (quota + period - 1) / period )); [ "$n" -ge "$(nproc)" ] || on="taskset -c $(seq 0 $(( $(nproc) - 1 )) | shuf -n "$n" | paste -sd,)"; }}
@@ -139,6 +155,12 @@ fn detached(script: &str) -> String {
     format!("umask 077; f=$(mktemp /tmp/superci.XXXXXX) && echo {b} | base64 -d > $f && (setsid nohup bash $f > /tmp/superci.log 2>&1 < /dev/null &)")
 }
 
+/// The command that runs `script` as long as it goes on, where the command is what keeps its machine awake.
+fn attached(script: &str) -> String {
+    let b = base64::engine::general_purpose::STANDARD.encode(script);
+    format!("u=$(umask); umask 077; f=$(mktemp /tmp/superci.XXXXXX) && echo {b} | base64 -d > $f && umask $u && exec bash $f > /tmp/superci.log 2>&1")
+}
+
 fn encoded(s: &str) -> String { url::form_urlencoded::byte_serialize(s.as_bytes()).collect() }
 
 /// `s` as part of an address: what a provider answered goes into the next call's, so only an id's own characters.
@@ -151,7 +173,14 @@ impl Sandboxes {
     pub fn of(word: &str) -> Option<Sandboxes> { KEYED.into_iter().find(|s| s.word() == word) }
 
     /// The secret its key is kept in.
-    pub fn secret(self) -> String { format!("SANDBOX_KEY_{}", self.word().to_uppercase()) }
+    pub fn secret(self) -> String { format!("SANDBOX_KEY_{}", self.account()) }
+
+    /// Its provider's word in capitals, as its key's settings are named: the row's own word, less what tells it from
+    /// another row of the same provider (Gaara's CI is one, its sandboxes another).
+    pub fn account(self) -> String { self.word().trim_end_matches("-sandboxes").to_uppercase() }
+
+    /// Its provider, as people call it: where its key is made.
+    pub fn provider_name(self) -> &'static str { self.name().trim_end_matches(" Sandboxes") }
 
     /// A key and its API's address as the control plane keeps them, in one secret: so neither is ever without the other,
     /// and a key goes nowhere but to the address it was given with. None: not an address a key may go to.
@@ -174,25 +203,29 @@ impl Sandboxes {
             Sandboxes::E2b => (8, 8, 10, 10),
             Sandboxes::Freestyle => (32, 64, 128, 16),
             Sandboxes::Blaxel => (4, 8, 10, 10),
+            Sandboxes::Gaara => (8, 16, 100, 20),
             Sandboxes::Tensorlake => (8, 16, 10, 10),
         };
         Capacity { max_cpu, max_ram_gb, max_disk_gb, arch: vec!["x64".into()], os: vec!["linux".into()], on_demand: true, images: vec!["ubuntu24".into()], own_images: false, folders: vec![], xcodes: vec![],
             std_cpu: 2, std_ram_gb: 4, std_disk_gb, ram_per_cpu: 2, max_unasked_ram_gb: 0, min_ram_per_cpu: 0, disk_per_cpu: 0, usual: None, gpus: vec![], scratch: false, nested_virt: false }
     }
 
-    /// What it runs on `plan` (none said: its first): Freestyle's and Blaxel's machines grow with it.
+    /// What it runs on `plan` (none said: its first): Freestyle's, Blaxel's and Gaara's machines grow with it.
     pub fn capacity_on(self, plan: Option<&str>) -> Capacity {
         let mut c = self.capacity();
         if self == Sandboxes::Freestyle && plan != Some("pro") {
             (c.max_cpu, c.max_ram_gb, c.max_disk_gb) = if plan == Some("hobby") { (8, 16, 64) } else { (4, 8, 32) };
         }
         if self == Sandboxes::Blaxel && plan != Some("tier-1") { (c.max_cpu, c.max_ram_gb) = (2, 4) }
+        if self == Sandboxes::Gaara {
+            (c.max_cpu, c.max_ram_gb, c.max_disk_gb) = match plan { Some("pro" | "scale") => (8, 16, 100), Some("starter") => (4, 8, 50), _ => (2, 4, 20) };
+        }
         c
     }
 
     /// Its machines of set sizes, least first; none: of any size.
     fn machines_of(self) -> &'static [(&'static str, u32, u32, u32)] {
-        match self { Sandboxes::Daytona => DAYTONA, Sandboxes::E2b => E2B, Sandboxes::Freestyle => FREESTYLE, Sandboxes::Blaxel => BLAXEL, Sandboxes::Tensorlake => &[] }
+        match self { Sandboxes::Daytona => DAYTONA, Sandboxes::E2b => E2B, Sandboxes::Freestyle => FREESTYLE, Sandboxes::Blaxel => BLAXEL, Sandboxes::Gaara => GAARA, Sandboxes::Tensorlake => &[] }
     }
 
     /// The machine it starts for a job of `size`: of a provider with machines of set sizes, the least that has it.
@@ -200,11 +233,24 @@ impl Sandboxes {
         self.machines_of().iter().find(|(_, cpu, ram, disk)| *cpu >= size.cpu && *ram >= size.ram_gb && *disk >= size.disk_gb).map_or(size, |(_, cpu, ram, disk)| Size { cpu: *cpu, ram_gb: *ram, disk_gb: *disk, gpu: None })
     }
 
-    /// The longest it lets a machine live, in minutes, on `plan` (none said: its first): E2B an hour, a day on Pro.
-    pub fn longest_minutes(self, plan: Option<&str>) -> u32 { if self == Sandboxes::E2b && plan != Some("pro") { 60 } else { 24 * 60 } }
+    /// The longest it lets a machine live, in minutes, on `plan` (none said: its first): E2B an hour, a day on Pro;
+    /// Gaara the five hours a day its Free plan has.
+    pub fn longest_minutes(self, plan: Option<&str>) -> u32 {
+        match (self, plan) { (Sandboxes::E2b, p) if p != Some("pro") => 60, (Sandboxes::Gaara, None | Some("free")) => 300, _ => 24 * 60 }
+    }
 
-    /// How many jobs run there at once unless set otherwise: what its first plan runs (Daytona's 10 vCPU: 5 machines).
-    pub fn at_once(self) -> u32 { if self == Sandboxes::Daytona { 5 } else { 10 } }
+    /// How many jobs run there at once unless set otherwise: what its first plan runs (Daytona's 10 vCPU: 5 machines), and
+    /// at Gaara, which says an account's plan, what that plan does (of its 4 CPUs; half as many of its largest).
+    pub fn at_once(self, plan: Option<&str>) -> u32 {
+        match (self, plan) {
+            (Sandboxes::Daytona, _) => 5,
+            (Sandboxes::Gaara, Some("free")) => 2,
+            (Sandboxes::Gaara, Some("starter")) => 60,
+            (Sandboxes::Gaara, Some("pro")) => 200,
+            (Sandboxes::Gaara, Some("scale")) => 625,
+            _ => 10,
+        }
+    }
 
     /// What it said when it refused a machine because the account has as much running as it may, not for what was
     /// asked: one that ends makes room. How much that is depends on the account and on the machines' sizes (on their
@@ -212,14 +258,19 @@ impl Sandboxes {
     /// for a month and is used up (Freestyle's data, 429 too): no machine that ends makes room then.
     pub fn full(self, e: &str) -> Option<String> {
         let said = e.strip_prefix(self.name())?.strip_prefix(": ")?;
+        // (Gaara's own word for it says which limit, whatever the status.)
+        if self == Sandboxes::Gaara {
+            let (said, code) = said.split_once(' ')?.1.rsplit_once(" (")?;
+            return matches!(code, "running_limit)" | "too_many_requests)").then(|| said.chars().take(160).collect());
+        }
         let said = said.strip_prefix("429 ").or_else(|| said.strip_prefix("400 ").filter(|s| self == Sandboxes::Daytona && s.contains(" limit exceeded")))?;
         if said.contains(" allowance ") { return None }
         Some(said.split('\n').next().unwrap_or(said).chars().take(160).collect())
     }
 
-    pub fn word(self) -> &'static str { match self { Sandboxes::Daytona => "daytona", Sandboxes::E2b => "e2b", Sandboxes::Freestyle => "freestyle", Sandboxes::Blaxel => "blaxel", Sandboxes::Tensorlake => "tensorlake" } }
+    pub fn word(self) -> &'static str { match self { Sandboxes::Daytona => "daytona", Sandboxes::E2b => "e2b", Sandboxes::Freestyle => "freestyle", Sandboxes::Blaxel => "blaxel", Sandboxes::Gaara => "gaara-sandboxes", Sandboxes::Tensorlake => "tensorlake" } }
 
-    pub fn name(self) -> &'static str { match self { Sandboxes::Daytona => "Daytona", Sandboxes::E2b => "E2B", Sandboxes::Freestyle => "Freestyle", Sandboxes::Blaxel => "Blaxel", Sandboxes::Tensorlake => "Tensorlake" } }
+    pub fn name(self) -> &'static str { match self { Sandboxes::Daytona => "Daytona", Sandboxes::E2b => "E2B", Sandboxes::Freestyle => "Freestyle", Sandboxes::Blaxel => "Blaxel", Sandboxes::Gaara => "Gaara Sandboxes", Sandboxes::Tensorlake => "Tensorlake" } }
 
     /// Where its machines are: all of them, or one.
     fn at(self, key: &str, id: Option<&str>) -> String {
@@ -228,6 +279,7 @@ impl Sandboxes {
             Sandboxes::E2b => "https://api.e2b.app/sandboxes".into(),
             Sandboxes::Freestyle => "https://api.freestyle.sh/v5/vms".into(),
             Sandboxes::Blaxel => "https://api.blaxel.ai/v0/sandboxes".into(),
+            Sandboxes::Gaara => "https://app.gaara.sh/v1/sandboxes".into(),
             Sandboxes::Tensorlake => "https://api.tensorlake.ai/sandboxes".into(),
         };
         match id { Some(i) => format!("{all}/{i}"), None => all }
@@ -248,9 +300,12 @@ impl Sandboxes {
         let key = parts(key).0;
         let a = a.map_err(|e| format!("{}: {}", self.name(), e.replace(key, "…")))?;
         if a.status < 300 { return Ok(a) }
-        let said = serde_json::from_slice::<Value>(&a.body).ok().and_then(|v| ["message", "error", "detail"].iter().find_map(|k| v[k].as_str().or_else(|| v[k]["message"].as_str()).map(str::to_string)))
+        let said = serde_json::from_slice::<Value>(&a.body).ok();
+        // (Gaara's messages may change; its codes are what to go by.)
+        let code = said.as_ref().filter(|_| self == Sandboxes::Gaara).and_then(|v| v["code"].as_str()).map(|c| format!(" ({})", c.chars().take(60).collect::<String>())).unwrap_or_default();
+        let said = said.and_then(|v| ["message", "error", "detail"].iter().find_map(|k| v[k].as_str().or_else(|| v[k]["message"].as_str()).map(str::to_string)))
             .unwrap_or_else(|| a.body_text());
-        Err(format!("{}: {} {}", self.name(), a.status, said.replace(key, "…").chars().take(300).collect::<String>()))
+        Err(format!("{}: {} {}{code}", self.name(), a.status, said.replace(key, "…").chars().take(300).collect::<String>()))
     }
 
     async fn ask(self, http: &dyn Http, method: &str, url: &str, key: &str, body: Option<Value>) -> Result<Value> {
@@ -278,6 +333,7 @@ impl Sandboxes {
             Sandboxes::Blaxel => (self.at(key, None), json!({ "metadata": { "name": a.name[a.name.len().saturating_sub(49)..].trim_start_matches('-'), "labels": { "superci": a.name } }, "spec": {
                 "runtime": { "image": of, "memory": size.ram_gb * 1024, "ttl": format!("{}m", a.minutes.max(5)), "extraArgs": { "iptables": "enabled" } },
                 "volumes": [{ "name": "work", "mountPath": "/runner", "type": "ephemeral", "sizeMb": size.disk_gb * 1024 }] } })),
+            Sandboxes::Gaara => (self.at(key, None), gaara_asked(&a.name, of, seconds)),
             // (Without a name it ends at its time; one with a name would be kept, asleep. The time counts from the
             // last call to it, which is the one that starts the runner.)
             Sandboxes::Tensorlake => (self.at(key, None), json!({ "image": "tensorlake/ubuntu-systemd:24.04", "resources": { "cpus": size.cpu, "memory_mb": size.ram_gb * 1024, "disk_mb": size.disk_gb * 1024 }, "timeout_secs": seconds })),
@@ -297,7 +353,7 @@ impl Sandboxes {
         let state = v["state"].as_str().filter(|_| self != Sandboxes::Blaxel).or_else(|| v["status"].as_str()).unwrap_or("running");
         match state {
             "started" | "running" | "DEPLOYED" => Ok(true),
-            "FAILED" | "DELETING" | "TERMINATED" | "error" | "build_failed" | "destroyed" | "destroying" | "terminated" | "failed" | "stopped" => Err(format!("{}: the machine did not start ({state}{})", self.name(), v["errorReason"].as_str().map(|r| format!(": {r}")).unwrap_or_default())),
+            "FAILED" | "DELETING" | "TERMINATED" | "error" | "build_failed" | "destroyed" | "destroying" | "terminated" | "failed" | "stopped" | "paused" | "deleted" => Err(format!("{}: the machine did not start ({state}{})", self.name(), v["errorReason"].as_str().map(|r| format!(": {r}")).unwrap_or_default())),
             _ => Ok(false),
         }
     }
@@ -328,6 +384,8 @@ impl Sandboxes {
                 let v = self.ask(http, "POST", &at, key, Some(json!({ "command": format!("bash -c {}", quoted(command)), "waitForCompletion": true, "timeout": 60 }))).await?;
                 match v["exitCode"].as_i64().unwrap_or(0) { 0 => Ok(()), c => failed(c, v["stderr"].as_str().unwrap_or_default()) }
             }
+            // (Gaara's for a long one: over, here, once it has begun; the machine is awake as long as it goes on.)
+            Sandboxes::Gaara => self.ask(http, "POST", &format!("{}/commands", self.at(key, Some(id))), key, Some(json!({ "command": ["bash", "-c", command], "command_id": "superci-runner", "root": true, "timeout": seconds.min(86_400) }))).await.map(|_| ()),
             // (Tensorlake answers once the command has begun; it is not waited for.)
             Sandboxes::Tensorlake => {
                 let base = made["ingress_endpoint"].as_str().filter(|u| u.starts_with("https://")).map_or(format!("https://{id}.sandbox.tensorlake.ai"), |u| u.trim_end_matches('/').to_string());
@@ -348,7 +406,17 @@ impl Sandboxes {
     /// The machine asked for: what its provider answered, and what to keep it as once the runner is in it, where it was
     /// not kept yet. (Freestyle's alone: its own images have no runner, and fetching it for each job, some 140 MB, used up
     /// the free data of a month in about 200 jobs, 2026-12-24.) Its 400 is for a kept one that is not there.
+    /// (Gaara's starts from what was kept there when its key was given, `gaara_kept`; with nothing kept, or a key that may
+    /// not read it, from Gaara's own.)
     async fn asked_for(self, http: &dyn Http, key: &str, url: &str, mut body: Value) -> Result<(Value, Option<String>)> {
+        if self == Sandboxes::Gaara {
+            let mut from = body.clone();
+            from["from_snapshot"] = GAARA_KEPT.into();
+            return match self.ask(http, "POST", url, key, Some(from)).await {
+                Err(e) if e.starts_with("Gaara Sandboxes: 404 ") || e.ends_with(NO_RIGHT) => self.ask(http, "POST", url, key, Some(body)).await,
+                answered => answered,
+            }.map(|made| (made, None))
+        }
         if self != Sandboxes::Freestyle { return Ok((self.ask(http, "POST", url, key, Some(body)).await?, None)) }
         let own = body["snapshotId"].take();
         let slug = own.as_str().unwrap_or_default().replace("freestyle/", "superci-");
@@ -375,21 +443,28 @@ impl Sandboxes {
         }
     }
 
+    /// Waits until a machine runs, by its provider's answers about it: the last one left in `made`.
+    async fn up(self, http: &dyn Http, key: &str, made: &mut Value, id: &str, pause: impl AsyncFn(u64)) -> Result<()> {
+        let mut asked = 0;
+        while !self.runs(made)? {
+            if asked == STARTS_WITHIN { return Err(format!("{}: the machine did not start in {STARTS_WITHIN} seconds", self.name())) }
+            asked += 1;
+            pause(1000).await;
+            *made = self.ask(http, "GET", &self.at(key, Some(id)), key, None).await?;
+        }
+        Ok(())
+    }
+
     /// Starts a job's machine and its runner; its id. A machine whose runner could not be started is deleted.
     pub async fn start(self, http: &dyn Http, key: &str, a: &Ask, timer: &dyn Timer) -> Result<String> {
         let (url, body) = self.made(key, a).map_err(|e| format!("{}: {e}", self.name()))?;
         let (mut made, keep_as) = self.asked_for(http, key, &url, body).await?;
         let id = self.id(&made)?;
         let started = async {
-            let mut asked = 0;
-            while !self.runs(&made)? {
-                if asked == STARTS_WITHIN { return Err(format!("{}: the machine did not start in {STARTS_WITHIN} seconds", self.name())) }
-                asked += 1;
-                timer.pause(1000).await;
-                made = self.ask(http, "GET", &self.at(key, Some(&id)), key, None).await?;
-            }
+            self.up(http, key, &mut made, &id, async |ms| timer.pause(ms).await).await?;
             if let Some(slug) = &keep_as { self.keep(http, key, &id, slug).await }
-            self.run(http, key, &made, &id, &detached(&a.script), a.minutes * 60).await
+            let command = if self == Sandboxes::Gaara { attached(&a.script) } else { detached(&a.script) };
+            self.run(http, key, &made, &id, &command, a.minutes * 60).await
         }.await;
         match started {
             Ok(()) => Ok(id),
@@ -419,26 +494,87 @@ impl Sandboxes {
         // (A hundred pages: more than any account's machines at once, and an end if a provider's pages have none.)
         for _ in 0..100 {
             let at = |base: &str, q: &str| format!("{base}?{q}{}", next.as_ref().map(|n| format!("&{}={}", match self { Sandboxes::E2b => "nextToken", Sandboxes::Freestyle => "offset", _ => "cursor" }, encoded(n))).unwrap_or_default());
-            let url = match self { Sandboxes::E2b => at("https://api.e2b.app/v2/sandboxes", "limit=100"), _ => at(&self.at(key, None), "limit=100") };
+            let url = match self { Sandboxes::E2b => at("https://api.e2b.app/v2/sandboxes", "limit=100"), Sandboxes::Gaara => at(&self.at(key, None), "label=superci"), _ => at(&self.at(key, None), "limit=100") };
             let a = self.call(http, self.request("GET", &url, key, None), key).await?;
             let v: Value = serde_json::from_slice(&a.body).map_err(|e| format!("{}: {e}", self.name()))?;
-            let rows = match self { Sandboxes::Daytona => &v["items"], Sandboxes::E2b | Sandboxes::Blaxel => &v, Sandboxes::Freestyle => &v["vms"], Sandboxes::Tensorlake => &v["sandboxes"] }.as_array().cloned().unwrap_or_default();
+            let rows = match self { Sandboxes::Daytona => &v["items"], Sandboxes::E2b | Sandboxes::Blaxel => &v, Sandboxes::Freestyle => &v["vms"], Sandboxes::Gaara | Sandboxes::Tensorlake => &v["sandboxes"] }.as_array().cloned().unwrap_or_default();
             // (One Blaxel is deleting is listed for a while yet.)
             for r in rows.iter().filter(|r| self != Sandboxes::Blaxel || r["status"] != "DELETING") {
-                let name = match self { Sandboxes::Daytona => &r["labels"], Sandboxes::Blaxel => &r["metadata"]["labels"], _ => &r["metadata"] }["superci"].as_str().map(str::to_string);
+                let name = match self { Sandboxes::Daytona | Sandboxes::Gaara => &r["labels"], Sandboxes::Blaxel => &r["metadata"]["labels"], _ => &r["metadata"] }["superci"].as_str().map(str::to_string);
                 if name.is_some() || self == Sandboxes::Tensorlake { found.push(Machine { id: self.id(r)?, name }) }
             }
             next = match self {
                 Sandboxes::Daytona => v["nextCursor"].as_str().map(str::to_string),
                 Sandboxes::E2b => a.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("x-next-token")).map(|(_, t)| t.clone()),
                 Sandboxes::Freestyle => (rows.len() == 100).then(|| (next.as_ref().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0) + 100).to_string()),
-                Sandboxes::Blaxel => None,
+                Sandboxes::Blaxel | Sandboxes::Gaara => None,
                 Sandboxes::Tensorlake => v["next_cursor"].as_str().or_else(|| v["cursor"].as_str()).map(str::to_string),
             }.filter(|n| !n.is_empty());
             if next.is_none() { break }
         }
         Ok(found)
     }
+}
+
+/// What a machine of Gaara's is asked for with.
+// (Deleted with its files at its time. Its names are 40 characters at most. Without Gaara's sign-in, which its machines
+// have unless told otherwise, and without the secrets its workspace keeps: a job is given neither. It pauses when idle,
+// which is no matter: a command it was given, here the runner, keeps it awake.)
+fn gaara_asked(name: &str, size: &str, seconds: u32) -> Value {
+    json!({ "name": name[name.len().saturating_sub(40)..].trim_start_matches('-'), "size": size, "labels": { "superci": name }, "timeout": seconds, "internet": true, "gaara_sign_in": false, "secrets": [] })
+}
+
+/// How Gaara refuses what a key may not do.
+const NO_RIGHT: &str = " (key_no_right)";
+
+/// What is known once Gaara's machine for the runner was made: the account's plan, and whether its files are kept there
+/// (a key for sandboxes alone may not keep any: each job's start then fetches what it needs).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GaaraKept { pub plan: Option<String>, pub kept: bool }
+
+/// Makes what Gaara's machines start from in the key's account (`GAARA_KEPT`), or makes it anew: a small machine with the
+/// runner and the tools put in it, its files kept, the machine deleted. Some fifteen seconds.
+pub async fn gaara_kept(http: &dyn Http, key: &str, pause: impl AsyncFn(u64)) -> Result<GaaraKept> {
+    let g = Sandboxes::Gaara;
+    let mut made = g.ask(http, "POST", &g.at(key, None), key, Some(gaara_asked("superci-runner", "small", 600))).await?;
+    let id = g.id(&made)?;
+    let plan = made["money"]["plan"]["id"].as_str().map(str::to_string);
+    let kept = async {
+        // (Whether the key may keep anything, before what is to be kept is made.)
+        let had = match g.ask(http, "GET", GAARA_SNAPSHOTS, key, None).await { Err(e) if e.ends_with(NO_RIGHT) => return Ok(false), had => had? };
+        g.up(http, key, &mut made, &id, &pause).await?;
+        let at = format!("{}/commands", g.at(key, Some(&id)));
+        g.ask(http, "POST", &at, key, Some(json!({ "command": ["bash", "-c", format!("exec >/tmp/superci.log 2>&1; {} && {RUNNER} && rm -rf /var/lib/apt/lists/* && sync", tools!())], "command_id": "superci-tools", "root": true, "timeout": 300 }))).await?;
+        // (Each asking waits ten seconds there for it to end.)
+        let mut ended = Value::Null;
+        for _ in 0..30 {
+            ended = g.ask(http, "GET", &format!("{at}/superci-tools?stdout=0&stderr=0&wait=10"), key, None).await?;
+            if ended["state"] == "finished" { break }
+            pause(1000).await;
+        }
+        if ended["exit_code"] != 0 { return Err(format!("{}: the tools for the runner were not installed ({})", g.name(), ended["end_reason"].as_str().unwrap_or("out of time"))) }
+        // (A name is one's alone: the one before it goes first. Jobs started in between start from Gaara's own.)
+        // (A key that may not delete it: it stays, and is started from as before.)
+        match gaara_gone(http, key, &had).await { Err(e) if e.ends_with(NO_RIGHT) => return Ok(true), gone => gone? }
+        match g.ask(http, "POST", &format!("{}/snapshots", g.at(key, Some(&id))), key, Some(json!({ "name": GAARA_KEPT }))).await { Err(e) if e.ends_with(NO_RIGHT) => Ok(false), kept => kept.map(|_| true) }
+    }.await;
+    // (Not deleted now, it is by its time.)
+    let _ = g.stop(http, key, &id).await;
+    kept.map(|kept| GaaraKept { plan, kept })
+}
+
+/// Deletes what was kept there (`gaara_kept`), where the key may: nothing of SuperCI's stays once its key goes.
+pub async fn gaara_forgotten(http: &dyn Http, key: &str) -> Result<()> {
+    let had = Sandboxes::Gaara.ask(http, "GET", GAARA_SNAPSHOTS, key, None).await?;
+    gaara_gone(http, key, &had).await
+}
+
+/// Deletes SuperCI's own of the snapshots listed (`had`): the one of its name, where there is one.
+async fn gaara_gone(http: &dyn Http, key: &str, had: &Value) -> Result<()> {
+    let g = Sandboxes::Gaara;
+    let Some(own) = had["snapshots"].as_array().and_then(|s| s.iter().find(|s| s["name"] == GAARA_KEPT)) else { return Ok(()) };
+    let id = id_of(&own["id"]).map_err(|e| format!("{}: {e}", g.name()))?;
+    g.ask(http, "DELETE", &format!("{GAARA_SNAPSHOTS}/{id}"), key, None).await.map(|_| ())
 }
 
 /// A message as E2B's machines take one (Connect's framing: a byte of flags, four of length, the message).
@@ -547,9 +683,11 @@ mod tests {
 
     #[test]
     fn each_provider_is_known_by_its_word() {
-        for (s, word, name, secret) in [(Sandboxes::Daytona, "daytona", "Daytona", "SANDBOX_KEY_DAYTONA"), (Sandboxes::E2b, "e2b", "E2B", "SANDBOX_KEY_E2B"), (Sandboxes::Freestyle, "freestyle", "Freestyle", "SANDBOX_KEY_FREESTYLE"), (Sandboxes::Blaxel, "blaxel", "Blaxel", "SANDBOX_KEY_BLAXEL")] {
+        for (s, word, name, secret) in [(Sandboxes::Daytona, "daytona", "Daytona", "SANDBOX_KEY_DAYTONA"), (Sandboxes::E2b, "e2b", "E2B", "SANDBOX_KEY_E2B"), (Sandboxes::Freestyle, "freestyle", "Freestyle", "SANDBOX_KEY_FREESTYLE"), (Sandboxes::Blaxel, "blaxel", "Blaxel", "SANDBOX_KEY_BLAXEL"), (Sandboxes::Gaara, "gaara-sandboxes", "Gaara Sandboxes", "SANDBOX_KEY_GAARA")] {
             assert_eq!((Sandboxes::of(word), s.word(), s.name(), s.secret().as_str()), (Some(s), word, name, secret));
         }
+        // (Beside Gaara's CI, a provider of its own word: this is its sandboxes' row, its key made at Gaara.)
+        assert_eq!((Sandboxes::of("gaara"), Sandboxes::Gaara.provider_name(), Sandboxes::E2b.provider_name()), (None, "Gaara", "E2B"));
         // (Tensorlake's takes no key here, so no job goes there yet.)
         assert_eq!((Sandboxes::of("modal"), Sandboxes::of("tensorlake"), Sandboxes::Tensorlake.word(), Sandboxes::Tensorlake.name()), (None, None, "tensorlake", "Tensorlake"));
     }
@@ -558,7 +696,7 @@ mod tests {
     #[test]
     fn what_a_provider_can_run_is_what_it_starts() {
         let size = |cpu, ram_gb, disk_gb| Size { cpu, ram_gb, disk_gb, gpu: None };
-        for s in [Sandboxes::Daytona, Sandboxes::E2b, Sandboxes::Freestyle, Sandboxes::Blaxel, Sandboxes::Tensorlake] {
+        for s in [Sandboxes::Daytona, Sandboxes::E2b, Sandboxes::Freestyle, Sandboxes::Blaxel, Sandboxes::Gaara, Sandboxes::Tensorlake] {
             let c = s.capacity();
             for spec in ["superci".to_string(), format!("superci/cpu={}", c.max_cpu), format!("superci/cpu=1/ram={}", c.max_ram_gb), format!("superci/disk={}", c.max_disk_gb)] {
                 let fit = c.fit(&crate::spec::Spec::parse(&spec, "superci").unwrap().unwrap()).unwrap();
@@ -569,10 +707,18 @@ mod tests {
         }
         assert_eq!((Sandboxes::Daytona.sized(size(3, 4, 8)), Sandboxes::Freestyle.sized(size(2, 8, 16)), Sandboxes::E2b.sized(size(3, 4, 8))), (size(4, 8, 10), size(4, 8, 32), size(4, 8, 10)));
         assert_eq!((Sandboxes::E2b.longest_minutes(None), Sandboxes::E2b.longest_minutes(Some("pro")), Sandboxes::Daytona.longest_minutes(None)), (60, 1440, 1440));
-        assert_eq!(KEYED.map(Sandboxes::at_once), [5, 10, 10, 10]);
+        assert_eq!(KEYED.map(|s| s.at_once(None)), [5, 10, 10, 10, 10]);
+        // (By the plan where the provider says it, and there alone.)
+        assert_eq!(["free", "starter", "pro", "scale", "gold"].map(|p| Sandboxes::Gaara.at_once(Some(p))), [2, 60, 200, 625, 10]);
+        assert_eq!(KEYED.map(|s| s.at_once(Some("pro"))), [5, 10, 10, 10, 200]);
+        assert_eq!([None, Some("free"), Some("starter"), Some("pro"), Some("scale")].map(|p| Sandboxes::Gaara.longest_minutes(p)), [300, 300, 1440, 1440, 1440]);
+        // What one costs an hour: Gaara's by the machine, at its sandboxes' prices and not its CI's; the others' by CPU and GB.
+        let usd = |s, cpu, ram_gb| (crate::plane::sandbox_usd_per_hour(s, size(cpu, ram_gb, 8), 1_798_848_000_000) * 1e6).round() / 1e6;
+        assert_eq!([usd(Sandboxes::Gaara, 2, 4), usd(Sandboxes::Gaara, 3, 4), usd(Sandboxes::Gaara, 8, 16), usd(Sandboxes::Freestyle, 2, 4)], [0.009, 0.018, 0.036, 0.13224]);
         let most = |s: Sandboxes, plan| { let c = s.capacity_on(plan); (c.max_cpu, c.max_ram_gb, c.max_disk_gb) };
         assert_eq!([None, Some("free"), Some("hobby"), Some("pro")].map(|p| most(Sandboxes::Freestyle, p)), [(4, 8, 32), (4, 8, 32), (8, 16, 64), (32, 64, 128)]);
         assert_eq!([None, Some("tier-0"), Some("tier-1")].map(|p| most(Sandboxes::Blaxel, p)), [(2, 4, 10), (2, 4, 10), (4, 8, 10)]);
+        assert_eq!([None, Some("free"), Some("starter"), Some("pro"), Some("scale")].map(|p| most(Sandboxes::Gaara, p)), [(2, 4, 20), (2, 4, 20), (4, 8, 50), (8, 16, 100), (8, 16, 100)]);
         assert_eq!((most(Sandboxes::E2b, None), most(Sandboxes::Daytona, Some("pro"))), ((8, 8, 10), (4, 8, 10)));
     }
 
@@ -597,6 +743,7 @@ mod tests {
         assert!(decoded(&asks, "tee /opt/superci-hook.sh").contains("https://plane.example/check?t=1"));
         assert_eq!(of(Work::GitHub { jit: "j".into(), check: Some("http://x".into()) }), Err("invalid check address".into()));
         assert_eq!(of(Work::GitLab { url: "u".into(), token: "t".into() }), Err("E2B runs no GitLab jobs yet".into()));
+        assert_eq!(of(Work::Gitea { runner: "{}".into(), check: None }), Err("E2B runs no Gitea jobs yet".into()));
         // (Work it cannot start a runner for: no machine is made.)
         let p = provider(vec![]);
         assert_eq!(run(Sandboxes::E2b.start_work(&p, "k", "n", 10, size, &Work::GitHub { jit: "j".into(), check: Some("http://x".into()) }, &AtOnce)), Err("invalid check address".into()));
@@ -605,6 +752,14 @@ mod tests {
         let daytona = start_script(Sandboxes::Daytona, &Work::GitHub { jit: "j".into(), check: None }, size).unwrap();
         assert!(daytona.find("nohup dockerd").unwrap() < daytona.find("usermod -aG docker").unwrap());
         // Blaxel's: the runner's folder on its disk before anything is put there; its image has Docker.
+        // Gaara's: what packs a cache put in beside the runner where it is missing, and there before the job begins; its
+        // name one it finds, and as many open files as GitHub's own.
+        let gaara = start_script(Sandboxes::Gaara, &Work::GitHub { jit: "j".into(), check: None }, size).unwrap();
+        let at = |s: &str| gaara.find(s).unwrap_or_else(|| panic!("no {s} in {gaara}"));
+        assert!(at("command -v zstd") < at("v=$(curl") && at("installdependencies.sh") < at("\nwait\n") && at("\nwait\n") < at("run.sh --jitconfig"), "{gaara}");
+        assert!(gaara.contains("127.0.1.1 $(hostname)") && gaara.contains("runner - nofile 65536") && !daytona.contains("nofile") && !daytona.contains("\nwait\n"));
+        #[cfg(unix)]
+        assert!(std::process::Command::new("bash").args(["-n", "-c", &gaara]).status().unwrap().success());
         let blaxel = start_script(Sandboxes::Blaxel, &Work::GitHub { jit: "j".into(), check: None }, size).unwrap();
         assert!(blaxel.find("mount --bind /runner/home /home/runner").unwrap() < blaxel.find("run.sh").unwrap() && blaxel.contains("$sudo hostname superci && ") && !blaxel.contains("dockerd"));
         for text in [job.clone(), daytona, blaxel, fails, asks, detached(&job)] { assert!(std::process::Command::new("bash").args(["-n", "-c", &text]).status().unwrap().success()) }
@@ -817,6 +972,114 @@ curl() {{ case "$1" in -fsSI) printf 'Location: https://github.com/actions/runne
         let p = provider(vec![ok(json!([row("a", "DEPLOYED"), row("b", "DELETING"), { "metadata": { "name": "c" }, "status": "DEPLOYED" }]))]);
         assert_eq!(run(Sandboxes::Blaxel.machines(&p, "k")).unwrap(), [Machine { id: "a".into(), name: Some("a".into()) }]);
         assert_eq!(p.asked().len(), 1);
+    }
+
+    /// (Its answers as a real account gave them, 2027-01-02.)
+    #[test]
+    fn gaara_starts_from_what_was_kept_and_else_from_its_own() {
+        let all = "https://app.gaara.sh/v1/sandboxes";
+        let (made, began) = (|state: &str| ok(json!({ "id": "7a31d718-be60-4738-905f-bae484999ef6", "state": state, "money": { "plan": { "id": "pro" } } })), || Ok(Response::new(202, "application/json", r#"{"command_id":"superci-runner","state":"running"}"#)));
+        let id = "7a31d718-be60-4738-905f-bae484999ef6";
+        let none = || refused(404, r#"{"code":"not_found","error":"Not found"}"#);
+        let no_right = || refused(403, r#"{"code":"key_no_right","error":"This API key isn't allowed to do that."}"#);
+        let p = provider(vec![made("starting"), made("running"), began()]);
+        assert_eq!(start(Sandboxes::Gaara, &p, &ask()).unwrap(), id);
+        assert_eq!(p.asked(), [format!("POST {all}"), format!("GET {all}/{id}"), format!("POST {all}/{id}/commands")]);
+        // No secret of the workspace's and no sign-in of Gaara's in it, and gone with its files at its time.
+        assert_eq!(p.body(0), json!({ "name": "superci-abc-1", "size": "small", "from_snapshot": "superci-runner", "labels": { "superci": "superci-abc-1" }, "timeout": 4200, "internet": true, "gaara_sign_in": false, "secrets": [] }));
+        // The runner is the command itself, as long as its job goes on: what keeps the machine awake.
+        assert_eq!(p.body(2), json!({ "command": ["bash", "-c", attached("echo hello")], "command_id": "superci-runner", "root": true, "timeout": 4200 }));
+        assert_eq!(p.header(0, "authorization").as_deref(), Some("Bearer k-secret"));
+        // Nothing kept, or a key that may not read it: the same machine from Gaara's own, in one more call.
+        for refusal in [none(), no_right()] {
+            let p = provider(vec![refusal, made("running"), began()]);
+            assert_eq!(start(Sandboxes::Gaara, &p, &ask()).unwrap(), id);
+            let mut from = p.body(0);
+            from.as_object_mut().unwrap().remove("from_snapshot");
+            assert_eq!((p.body(1), p.asked().len()), (from, 3));
+        }
+        // Refused for anything else: that is the answer, with Gaara's own word for it; an account that runs no more is told by it.
+        let p = provider(vec![refused(409, r#"{"code":"running_limit","error":"Free has 2 sandboxes. Delete one first, or pick a plan. You weren't charged."}"#)]);
+        let e = start(Sandboxes::Gaara, &p, &ask()).unwrap_err();
+        assert_eq!((e.as_str(), p.asked().len()), ("Gaara Sandboxes: 409 Free has 2 sandboxes. Delete one first, or pick a plan. You weren't charged. (running_limit)", 1));
+        assert_eq!(Sandboxes::Gaara.full(&e).as_deref(), Some("Free has 2 sandboxes. Delete one first, or pick a plan. You weren't charged."));
+        assert_eq!(Sandboxes::Gaara.full("Gaara Sandboxes: 429 Your plan starts up to 45 sandboxes in a minute. (too_many_requests)").as_deref(), Some("Your plan starts up to 45 sandboxes in a minute."));
+        for not in ["Gaara Sandboxes: 402 Today's 5 free hours are used up. (free_hours_used)", "Gaara Sandboxes: 503 All servers are full right now. (server_busy)", "Gaara Sandboxes: 500 no code", "Gaara Sandboxes: gone"] { assert_eq!(Sandboxes::Gaara.full(not), None, "{not}") }
+        // Paused or deleted before it began, or never begun: said, and deleted.
+        for state in ["paused", "deleted"] {
+            let p = provider(vec![made(state), ok(json!({ "ok": true }))]);
+            assert_eq!(start(Sandboxes::Gaara, &p, &ask()).unwrap_err(), format!("Gaara Sandboxes: the machine did not start ({state})"));
+            assert_eq!(p.asked()[1], format!("DELETE {all}/{id}"));
+        }
+        let p = provider(vec![made("running"), refused(422, r#"{"code":"not_supported","error":"This sandbox can't do that yet."}"#), ok(json!({ "ok": true }))]);
+        assert_eq!(start(Sandboxes::Gaara, &p, &ask()).unwrap_err(), "Gaara Sandboxes: 422 This sandbox can't do that yet. (not_supported)");
+        // A larger job's, and a name longer than Gaara takes: its end, the whole of it in the label it is found by.
+        let long = "superci-benchmarks-em8uqfklv5o4-159452214032-1a2b3c";
+        let (_, body) = Sandboxes::Gaara.made("k", &Ask { name: long.into(), cpu: 8, minutes: 3000, ..ask() }).unwrap();
+        assert_eq!((body["size"].as_str(), body["name"].as_str(), body["labels"]["superci"].as_str()), (Some("large"), Some("chmarks-em8uqfklv5o4-159452214032-1a2b3c"), Some(long)));
+        // Listed by that label, every one in one answer.
+        let p = provider(vec![ok(json!({ "sandboxes": [{ "id": "a", "state": "running", "labels": { "superci": "superci-abc-1" } }, { "id": "b", "state": "running", "labels": {} }] }))]);
+        assert_eq!(run(Sandboxes::Gaara.machines(&p, "k")).unwrap(), [Machine { id: "a".into(), name: Some("superci-abc-1".into()) }]);
+        assert_eq!(p.asked(), [format!("GET {all}?label=superci")]);
+    }
+
+    /// What its machines start from, made when its key is given, in whatever state the account is; and every way it can
+    /// fail, the machine it was made in deleted each time.
+    #[test]
+    fn gaara_keeps_a_machines_files_with_the_runner_in_them() {
+        let (all, snaps) = ("https://app.gaara.sh/v1/sandboxes", "https://app.gaara.sh/v1/snapshots");
+        let made = || ok(json!({ "id": "vm1", "state": "running", "money": { "plan": { "id": "pro" } } }));
+        let had = |v: Value| ok(json!({ "snapshots": v }));
+        let done = || ok(json!({ "state": "finished", "exit_code": 0, "end_reason": "exited" }));
+        let (fine, no_right, busy) = (|| ok(json!({ "ok": true })), || refused(403, r#"{"code":"key_no_right","error":"no"}"#), || refused(503, r#"{"code":"server_busy","error":"busy"}"#));
+        let kept = |answers| { let p = provider(answers); (run(gaara_kept(&p, "k-secret", async |_| ())), p) };
+        let old = || had(json!([{ "id": "snap_1", "name": "before-edit" }, { "id": "snap_2", "name": "superci-runner" }]));
+        let (got, p) = kept(vec![made(), old(), fine(), ok(json!({ "state": "running" })), done(), fine(), fine(), fine()]);
+        assert_eq!(got, Ok(GaaraKept { plan: Some("pro".into()), kept: true }));
+        let asked = format!("GET {all}/vm1/commands/superci-tools?stdout=0&stderr=0&wait=10");
+        assert_eq!(p.asked(), [format!("POST {all}"), format!("GET {snaps}"), format!("POST {all}/vm1/commands"), asked.clone(), asked, format!("DELETE {snaps}/snap_2"), format!("POST {all}/vm1/snapshots"), format!("DELETE {all}/vm1")]);
+        // (From Gaara's own, never from the one before; the person's own snapshots are theirs.)
+        assert!(p.body(0)["from_snapshot"].is_null() && p.body(0)["size"] == "small" && p.body(6) == json!({ "name": "superci-runner" }), "{}", p.body(0));
+        let tools = p.body(2)["command"][2].as_str().unwrap().to_string();
+        assert!(tools.contains(RUNNER) && tools.contains("zstd") && !tools.contains("docker") && PACKAGES.contains("docker.io"), "{tools}");
+        #[cfg(unix)]
+        assert!(std::process::Command::new("bash").args(["-n", "-c", &tools]).status().unwrap().success());
+        // A key that may keep nothing (for sandboxes alone), or may not take the old one's place: known, and no fault.
+        let (got, p) = kept(vec![made(), no_right(), fine()]);
+        assert_eq!((got.unwrap().kept, p.asked().len()), (false, 3));
+        assert!(!kept(vec![made(), had(json!([])), fine(), done(), no_right(), fine()]).0.unwrap().kept);
+        assert!(kept(vec![made(), old(), fine(), done(), no_right(), fine()]).0.unwrap().kept);
+        // An account whose plan is not said.
+        assert_eq!(kept(vec![ok(json!({ "id": "vm1" })), no_right(), fine()]).0.unwrap().plan, None);
+        // Each step refused: said, and the machine deleted.
+        let said = "Gaara Sandboxes: 503 busy (server_busy)";
+        for answers in [vec![made(), busy(), fine()], vec![made(), had(json!([])), busy(), fine()], vec![made(), had(json!([])), fine(), busy(), fine()], vec![made(), old(), fine(), done(), busy(), fine()], vec![made(), had(json!([])), fine(), done(), busy(), fine()]] {
+            let (got, p) = kept(answers);
+            assert_eq!((got.unwrap_err().as_str(), p.asked().last().cloned()), (said, Some(format!("DELETE {all}/vm1"))));
+        }
+        assert_eq!((kept(vec![busy()]).0.unwrap_err().as_str(), kept(vec![ok(json!({}))]).0.unwrap_err().as_str()), (said, "Gaara Sandboxes: its answer names no machine"));
+        assert_eq!(kept(vec![ok(json!({ "id": "vm1", "state": "failed" })), had(json!([])), fine()]).0.unwrap_err(), "Gaara Sandboxes: the machine did not start (failed)");
+        assert_eq!(kept(vec![made(), had(json!([{ "name": "superci-runner", "id": "../x" }])), fine(), done(), fine()]).0.unwrap_err(), "Gaara Sandboxes: its answer names no machine");
+        // The tools not installed: an error of theirs, or not in time (asked thirty times).
+        assert_eq!(kept(vec![made(), had(json!([])), fine(), ok(json!({ "state": "finished", "exit_code": 100, "end_reason": "exited" })), fine()]).0.unwrap_err(), "Gaara Sandboxes: the tools for the runner were not installed (exited)");
+        let (got, p) = kept([vec![made(), had(json!([])), fine()], (0..30).map(|_| ok(json!({ "state": "running" }))).collect(), vec![fine()]].into_iter().flatten().collect());
+        assert_eq!((got.unwrap_err().as_str(), p.asked().len()), ("Gaara Sandboxes: the tools for the runner were not installed (out of time)", 34));
+        // Gone with its key: SuperCI's alone, where there is one.
+        let gone = |answers| { let p = provider(answers); (run(gaara_forgotten(&p, "k-secret")), p.asked()) };
+        assert_eq!(gone(vec![old(), fine()]), (Ok(()), vec![format!("GET {snaps}"), format!("DELETE {snaps}/snap_2")]));
+        assert_eq!((gone(vec![had(json!([]))]).0, gone(vec![ok(json!({}))]).0, gone(vec![busy()]).0), (Ok(()), Ok(()), Err(said.to_string())));
+    }
+
+    /// The runner's command, there, is over when the runner is, its file read by no one else and gone as it starts.
+    #[test]
+    #[cfg(unix)]
+    fn a_command_that_keeps_its_machine_awake_goes_on_as_long_as_its_script() {
+        let out = std::env::temp_dir().join(format!("superci-attached-{}", std::process::id()));
+        let script = format!("ls -l \"$0\" | cut -c1-10 > {0}; umask >> {0}; rm -f \"$0\"; exit 7", out.display());
+        let was = std::process::Command::new("bash").args(["-c", &format!("umask 022; {}", attached(&script))]).status().unwrap();
+        let said = std::fs::read_to_string(&out).unwrap();
+        std::fs::remove_file(&out).unwrap();
+        assert_eq!((was.code(), said.as_str()), (Some(7), "-rw-------\n0022\n"));
     }
 
     #[test]

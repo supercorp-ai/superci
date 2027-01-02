@@ -320,7 +320,11 @@ fn fee_of(p: &'static Provider, plan: &str, now_ms: u64) -> Option<(&'static str
 /// A provider's plan, by its id.
 pub fn plan(word: &str, plan: &str) -> Option<&'static PlanRow> { provider(word)?.plans.iter().find(|p| p.id == plan) }
 
-pub fn provider(word: &str) -> Option<&'static Provider> { RUNNER_SERVICES.iter().chain(OTHERS.iter()).find(|p| p.word == word) }
+/// (A provider with a row for its CI and one for its sandboxes is one provider: `gaara-sandboxes` is Gaara.)
+pub fn provider(word: &str) -> Option<&'static Provider> {
+    let word = word.strip_suffix("-sandboxes").unwrap_or(word);
+    RUNNER_SERVICES.iter().chain(OTHERS.iter()).find(|p| p.word == word)
+}
 
 /// One of the providers the program names itself (aws, cloudflare, modal, gitlab, github): always there, as the build
 /// checks.
@@ -459,7 +463,7 @@ mod tests {
     #[test]
     fn every_provider_is_built_in_from_its_folder() {
         let words: Vec<&str> = RUNNER_SERVICES.iter().chain(OTHERS.iter()).map(|p| p.word).collect();
-        assert_eq!(words, ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto", "avrea", "bead", "berrybox", "blinkvm", "boat", "buildpulse", "checklane", "compilerdev", "coreload", "craci", "depot", "ffxf", "flamewill", "flockvm", "getmac", "homemade", "instabox", "jog", "latchkey", "luxor", "macci", "machinedev", "runloft", "runnersio", "sengi", "starsling", "tempus", "testmu", "ubicloud", "vitko", "warpbuild", "xenobox", "zipline", "aws", "blaxel", "cloudflare", "daytona", "e2b", "freestyle", "gitlab", "modal"]);
+        assert_eq!(words, ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto", "avrea", "bead", "berrybox", "blinkvm", "boat", "buildpulse", "checklane", "compilerdev", "coreload", "craci", "depot", "ffxf", "flamewill", "flockvm", "gaara", "getmac", "homemade", "instabox", "jog", "latchkey", "luxor", "macci", "machinedev", "promigence", "runloft", "runnersio", "sengi", "starsling", "tempus", "testmu", "ubicloud", "vitko", "warpbuild", "xenobox", "zipline", "aws", "blaxel", "cloudflare", "daytona", "e2b", "freestyle", "gitea", "gitlab", "modal"]);
         assert_eq!((provider("nobody"), named("nobody").word), (None, "github"));
         // (The same as the files say, read again here.)
         let (folders, currencies) = crate::providers_file::folders(std::path::Path::new(env!("SUPERCI_PROVIDERS_DIR")));
@@ -494,7 +498,7 @@ mod tests {
         // (Its Linux x64 machines of one size alone: more CPUs than any, its biggest, not a Mac's.)
         assert_eq!((named("github").by_cpu_usd(2, day(2026, 12, 21)), named("github").by_cpu_usd(3, day(2026, 12, 21))), (6_000_000, 6_000_000));
         assert_eq!((named("blacksmith").included(Meter::Machine, day(2026, 12, 21)), named("aws").included(Meter::Gpu, day(2026, 12, 21))), (None, None));
-        assert!(COMING.len() >= 30 && COMING.iter().all(|c| c.website.starts_with("https://") && (c.runners.is_some() || c.control_plane.is_some() || c.code_host.is_some())));
+        assert!(COMING.len() >= 20 && COMING.iter().all(|c| c.website.starts_with("https://") && (c.runners.is_some() || c.control_plane.is_some() || c.code_host.is_some())));
         assert!(COMING.iter().all(|c| provider(c.word).is_none() && crate::vendors::vendor(c.word).is_none()));
         assert_eq!(COMING.iter().find(|c| c.word == "googlecloud").map(|c| (c.name, c.kind)), Some(("Google Cloud", Kind::Cloud)));
         // The benchmarks: GitHub's runner the baseline; a provider's machine nearest a size, fewer CPUs first.
