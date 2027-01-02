@@ -4750,7 +4750,9 @@ impl<'a> ControlPlane<'a> {
         // (Its queue's rules name branches or tags: a runner GitLab gives protected refs' jobs only.)
         let protected = self.config.queue_for(Some(&job.queue)).is_ok_and(|q| !q.allow.branches.is_empty() || !q.allow.tags.is_empty());
         let (id, token) = gitlab::create_runner(self.http, gl, job.project_id.ok_or("a GitLab job without its project")?, &tags, self.config.name(), &self.config.plane_id, job.job_id, protected).await?;
-        put_json(self.store, &format!("glrunner:{}", gitlab::local(&gl.id, id)), &serde_json::json!({ "id": id, "job": job.job_id, "gitlab": gl.id, "at_ms": self.clock.now_ms() })).await?;
+        let noted = put_json(self.store, &format!("glrunner:{}", gitlab::local(&gl.id, id)), &serde_json::json!({ "id": id, "job": job.job_id, "gitlab": gl.id, "at_ms": self.clock.now_ms() })).await;
+        // (One that could not be noted is nobody's to remove later: removed at once.)
+        if let Err(e) = noted { let _ = gitlab::delete_runner(self.http, gl, id).await; return Err(e) }
         job.runner_id = Some(id);
         Ok(token)
     }

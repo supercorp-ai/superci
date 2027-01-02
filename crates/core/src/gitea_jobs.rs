@@ -245,7 +245,9 @@ impl<'a> ControlPlane<'a> {
         // (Registered on an earlier try that started no machine: taken out first.)
         if job.machine_id.is_none() { self.gitea_withdraw(job).await; }
         let r = gitea::register(self.http, g, &job.repo, name, label, gitea::job_image(spec.ubuntu(self.clock.now_ms()))).await?;
-        put_json(self.store, &format!("{RUNNERS}{}", gitlab::local(&g.id, r.id)), &Runner { id: r.id, job: job_key(job), gitea: g.id.clone(), repo: job.repo.clone(), at_ms: self.clock.now_ms() }).await?;
+        let noted = put_json(self.store, &format!("{RUNNERS}{}", gitlab::local(&g.id, r.id)), &Runner { id: r.id, job: job_key(job), gitea: g.id.clone(), repo: job.repo.clone(), at_ms: self.clock.now_ms() }).await;
+        // (One that could not be noted is nobody's to take out later: out at once.)
+        if let Err(e) = noted { let _ = gitea::delete_runner(self.http, g, &job.repo, r.id).await; return Err(e) }
         (job.runner, job.runner_id) = (Some(name.to_string()), Some(r.id));
         job.check = checked.then(|| crate::crypto::random_token(18));
         let check = job.check.as_ref().map(|t| format!("{plane_url}/gitea/check?gt={}&t={t}", record(&job.gitea, job.job_id, job.gitea_again)));
