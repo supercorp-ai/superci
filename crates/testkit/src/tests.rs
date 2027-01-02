@@ -856,6 +856,29 @@ fn gitlab_says_who_somebody_is_by_their_name() {
     assert_eq!(token(), 503);
 }
 
+/// Of somebody blocked GitLab fails to say anything, and what it is asked with is spent by that.
+#[test]
+fn gitlab_fails_at_what_it_is_asked_of_somebody_it_blocked() {
+    let g = GitHub::default();
+    g.gitlab.somebody(22, "finn", "Finn Berg", Some("developer"));
+    let (id, secret) = crate::people::APPLICATION;
+    let back = "https://ci.acme.dev/back";
+    let gives = |with: &[(&str, &str)]| ask(&g, "POST", "https://gitlab.com/oauth/token", &form_of(&[&[("client_id", id), ("client_secret", secret), ("redirect_uri", back)], with].concat()));
+    let whose = |token: &str| { let r = block_on(g.send(Request::new("GET", "https://gitlab.com/oauth/userinfo").with_header("authorization", &format!("Bearer {token}")))).unwrap(); (r.status, r.body_text()) };
+    let came = url::Url::parse(&g.gitlab.signs_in(&format!("https://gitlab.com/oauth/authorize?client_id={id}&redirect_uri={back}&state=s1"), "finn")).unwrap();
+    let code = came.query_pairs().find(|(k, _)| k == "code").unwrap().1.into_owned();
+    let (status, given) = gives(&[("grant_type", "authorization_code"), ("code", &code)]);
+    let given: Value = serde_json::from_str(&given).unwrap();
+    let (token, renews) = (given["access_token"].as_str().unwrap(), [("grant_type", "refresh_token"), ("refresh_token", given["refresh_token"].as_str().unwrap())]);
+    assert_eq!((status, whose(token).0), (200, 200));
+    g.gitlab.blocks("finn");
+    let failed = |(status, page): (u16, String)| status == 500 && page.contains("Something went wrong (500)");
+    assert!(failed(whose(token)) && failed(gives(&renews)));
+    let (status, why) = gives(&renews);
+    assert!(status == 400 && why.contains("invalid_grant"), "{status} {why}");
+    assert_eq!(whose(token), (401, String::new()));
+}
+
 /// What a Gitea says of its users anybody may ask by their name, and of its version; and no token and no renewal is good that
 /// it did not give.
 #[test]

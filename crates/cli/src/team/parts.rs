@@ -268,7 +268,12 @@ impl superci_core::io::Http for AsOneComesIn<'_> {
     async fn send(&self, r: superci_core::io::Request) -> Result<superci_core::io::Response> {
         let body = String::from_utf8_lossy(&r.body).into_owned();
         if r.url.ends_with("/oauth/token") {
-            let of = body.split("refresh_token=").nth(1).unwrap().split('&').next().unwrap();
+            // (A code nobody was given.)
+            let Some(of) = body.split("refresh_token=").nth(1).map(|t| t.split('&').next().unwrap()) else {
+                let mut no = superci_core::io::Response::json(&json!({ "error": "invalid_grant" }));
+                no.status = 400;
+                return Ok(no)
+            };
             if of == "away" { return Err("GitLab is away".into()) }
             return Ok(superci_core::io::Response::json(&json!({ "access_token": of, "refresh_token": of })))
         }
@@ -362,6 +367,29 @@ fn what_gitlab_does_not_say_of_everybody_puts_nobody_out() {
     let said = s.team.who_left_the_group(&http, &g, vec![first, second], now_ms()).unwrap_err();
     assert_eq!(said, "GitLab does not say who is still in acme: GitLab does not answer just now.");
     assert!(lock(&s.team.state).nobody_ms.is_none() && !s.changes().iter().any(|c| c.starts_with("DELETE ")));
+}
+
+/// GitLab says nothing of Cyd, and answers of everybody else: those are asked about all the same. Whoever left is out, and
+/// someone new comes in by whoever is there.
+#[test]
+fn one_of_whom_gitlab_says_nothing_keeps_nobody_else_from_being_asked_about() {
+    const FROM: Option<&str> = Some("gitlab:127.0.0.1/acme");
+    let three = || ["1", "2", "3"].map(|n| person(&format!("gl:127.0.0.1:{n}"), Some("viewer"), FROM));
+    let g = Group::GitLab(serde_json::from_value(gitlab()).unwrap());
+    let with = |of: fn(&str) -> Value, does: &dyn Fn(&Team, &AsOneComesIn) -> String| {
+        let s = server(json!({ "gitlab": gitlab() }), Some(people(&three())), |_, _| None);
+        // (Who was asked about last is asked about first as somebody signs in.)
+        for (n, token) in [(1, "1"), (2, "2"), (3, "away")] { lock(&s.team.state).renewals.insert(format!("gl:127.0.0.1:{n}"), serde_json::from_value(json!({ "token": token, "asked_ms": n })).unwrap()); }
+        let said = does(&s.team, &AsOneComesIn { team: &s.team, comes: RefCell::new(None), of });
+        (said, s.changes().into_iter().filter(|c| c.starts_with("DELETE ")).collect::<Vec<_>>())
+    };
+    const NOT: &str = "GitLab does not say who is still in acme: GitLab does not answer just now.";
+    let round = |t: &Team, http: &AsOneComesIn| t.who_left_the_group(http, &g, three().map(self::of).to_vec(), now_ms()).unwrap_err();
+    assert_eq!(with(|who| if who == "1" { json!([]) } else { json!(["acme"]) }, &round), (NOT.into(), vec!["DELETE /people/gl:127.0.0.1:1".to_string()]));
+    let any = |t: &Team, http: &AsOneComesIn| { let mut all = three().map(self::of).to_vec(); all.reverse(); format!("{:?}", t.any_in(http, &g, &all)) };
+    assert_eq!(with(|who| if who == "1" { json!(["acme"]) } else { json!([]) }, &any).0, "Ok(Some(true))");
+    // (Not said of each, and of nobody that they are in it: nothing is made of that.)
+    assert_eq!(with(|_| json!([]), &any).0, format!("Err({NOT:?})"));
 }
 
 /// The group was given its new name while the hourly round, or somebody signing in, waited for their turn to ask GitLab:

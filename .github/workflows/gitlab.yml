@@ -1,0 +1,61 @@
+name: GitLab
+
+# People signing in with a real GitLab, in Docker: the newest version it is tried with. Run where its code changes, and by
+# hand.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - crates/core/src/signin.rs
+      - crates/cli/src/team/upkeep.rs
+      - crates/cli/src/team/ways.rs
+      - crates/cli/tests/real_gitlab.rs
+      - .github/workflows/gitlab.yml
+
+permissions:
+  contents: read
+
+# (A control plane in a debug build needs more than a thread's usual stack, as in test.yml.)
+env:
+  RUST_MIN_STACK: "16777216"
+
+concurrency:
+  group: gitlab-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  people:
+    name: Signing in, GitLab ${{ matrix.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["19.7.0"]
+    # (A machine of GitHub's: the test needs Docker.)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: gitlab-people
+      # (As in gitea.yml: signing in uses none of the programs SuperCI carries for providers, so empty ones stand in.)
+      - name: Stand in for the carried programs
+        run: |
+          cd crates
+          mkdir -p programs-layers/embedded programs-cache/embedded programs-planes/embedded
+          touch programs-layers/embedded/{layers-x86_64,layers-aarch64,plane-modal} \
+            programs-cache/embedded/{cache-x86_64,cache-aarch64,cache-windows.exe,job-x86_64,job-aarch64,job-windows.exe} \
+            programs-planes/embedded/{plane-cloudflare.js,plane-cloudflare.wasm,runners-cloudflare.js,runners-cloudflare.wasm,plane-aws.zip}
+      - name: People sign in with it
+        env:
+          SUPERCI_REAL_GITLAB: ${{ matrix.version }}
+          SUPERCI_STALE_OK: "1"
+        # (The control plane's own program too, which a server of somebody's runs.)
+        run: |
+          cargo build --locked -p superci-plane-server
+          cargo test --locked -p superci --test real_gitlab -- --ignored --nocapture

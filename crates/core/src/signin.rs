@@ -149,13 +149,18 @@ impl Application {
     /// comes in its place is kept before anything more is asked.)
     pub async fn gives(&self, http: &dyn Http, back: &str, by: By<'_>) -> std::result::Result<(String, Option<String>), Not> {
         let mut form = vec![("client_id", self.client_id.as_str()), ("client_secret", &self.client_secret), ("redirect_uri", back)];
+        let renews = self.with == With::GitLab && matches!(by, By::Renewal(_));
         // (GitHub knows one kind of what is asked, and has no word for it.)
         let kind = |k| (self.with != With::GitHub).then_some(("grant_type", k));
         match by {
             By::Code { code, verifier } => { form.extend(kind("authorization_code")); form.push(("code", code)); form.extend(verifier.map(|v| ("code_verifier", v))) }
             By::Renewal(token) => { form.extend(kind("refresh_token")); form.push(("refresh_token", token)) }
         }
-        let (status, v) = sent(http, &self.token_at(), &form).await.map_err(|_| Not::busy(self.called(), None))?;
+        let mut said = sent(http, &self.token_at(), &form).await;
+        // (GitLab fails at renewing for somebody who is blocked or deleted there, and what it was asked with is spent by that:
+        // it says so when it is asked once more.)
+        if renews && matches!(said, Ok((500, _))) { said = sent(http, &self.token_at(), &form).await }
+        let (status, v) = said.map_err(|_| Not::busy(self.called(), None))?;
         if busy(status) { return Err(Not::busy(self.called(), Some(status))) }
         // (GitHub refuses with 200 too, saying why.)
         let Some(token) = v["access_token"].as_str().filter(|t| !t.is_empty() && status < 300) else {

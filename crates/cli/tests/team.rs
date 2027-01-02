@@ -359,6 +359,32 @@ fn a_gitlab_groups_people_show_each_hour_that_they_are_still_in_it() {
     assert!(!first(&eve).contains("GitLab says that nobody") && who(&comes(&served, &t, "gitlab", "gus")) == is("Gus Lane", "Viewer"));
 }
 
+/// GitLab fails at what it is asked of somebody blocked or deleted there. They are signed out here, and their keys end a day
+/// later; and the hourly round goes on past them, without a break: whoever left the group is out, and someone new comes in.
+#[test]
+fn whoever_gitlab_blocks_is_signed_out_here_and_the_others_are_asked_about() {
+    let (served, home) = ci();
+    let later = home.join("later-ms").display().to_string();
+    let mut t = common::team(&home, AT, &[FRESH, HOUR, ("SUPERCI_LATER", &later)]);
+    let eve = set_up_with_gitlab(&served, &mut t);
+    served.gitlab.somebody(20, "dot", "Dot Hale", Some("developer"));
+    let (finn, dot) = (comes(&served, &t, "gitlab", "finn"), comes(&served, &t, "gitlab", "dot"));
+    let key = makes_key(&finn, "read", "deploy-bot");
+    served.gitlab.blocks("finn");
+    assert!(comes_to(|| finn.get("/").header("location") == "/signin"), "{:?}", t.heard());
+    assert!(person(&served, "finn")["role"] == "viewer" && takes(&served, &key));
+    served.gitlab.somebody(20, "dot", "Dot Hale", None);
+    t.says("Dot Hale is no longer in gitlab.com/acme: they are out, with their keys.");
+    assert_eq!(dot.get("/").to(), "/signin");
+    served.gitlab.somebody(23, "gus", "Gus Lane", Some("developer"));
+    assert_eq!(who(&comes(&served, &t, "gitlab", "gus")), is("Gus Lane", "Viewer"));
+    common::later(&home, 14_400);
+    t.says("Ended the key deploy-bot of Finn Berg: GitLab has not said for a day that they are still there.");
+    assert!(!takes(&served, &key) && who(&eve) == is("Eve Park", "Admin"));
+    let breaks: Vec<String> = t.heard().into_iter().filter(|l| l.contains("does not say who")).collect();
+    assert!(breaks.is_empty(), "{breaks:?}");
+}
+
 /// The organization `acme` on gitea.com, as an Admin gives it.
 const AT_GITEA: [(&str, &str); 4] = [("url", "https://gitea.com"), ("group", "acme"), ("client_id", superci_testkit::people::AT_GITEA.0), ("client_secret", superci_testkit::people::AT_GITEA.1)];
 

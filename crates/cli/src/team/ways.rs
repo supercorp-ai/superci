@@ -428,6 +428,38 @@ mod tests {
         assert_eq!(not(404, Value::Null), Not::Said("GitLab did not sign you in: it did not say why.".into()));
     }
 
+    /// Answers in turn (none: it does not answer), each once.
+    struct InTurn(RefCell<Vec<Option<(u16, Value)>>>);
+    #[async_trait::async_trait(?Send)]
+    impl Http for InTurn {
+        async fn send(&self, _: Request) -> Result<Response> {
+            let (status, v) = self.0.borrow_mut().remove(0).ok_or("nobody answers")?;
+            let mut r = Response::json(&v);
+            r.status = status;
+            Ok(r)
+        }
+    }
+
+    /// GitLab fails at renewing for somebody blocked or deleted there, and says when it is asked once more that what it was
+    /// asked with is good no longer. Where it fails again, or gives a token then, nobody is gone.
+    #[test]
+    fn whom_gitlab_fails_for_is_told_from_gitlab_failing() {
+        let fails = || Some((500, Value::Null));
+        let busy = |status: u16| Err(Not::Busy(format!("GitLab is busy (it answered {status}), and lets nobody in for a moment.")));
+        for (answers, by, is) in [
+            (vec![fails(), Some((400, json!({ "error": "invalid_grant" })))], By::Renewal("r1"), Err(Not::Ended)),
+            (vec![fails(), fails()], By::Renewal("r1"), busy(500)),
+            (vec![fails(), Some((200, json!({ "access_token": "a", "refresh_token": "r2" })))], By::Renewal("r1"), Ok(("a".to_string(), Some("r2".to_string())))),
+            (vec![fails(), None], By::Renewal("r1"), Err(Not::Busy("GitLab does not answer just now.".into()))),
+            (vec![Some((502, Value::Null))], By::Renewal("r1"), busy(502)),
+            (vec![fails()], By::Code { code: "c", verifier: None }, busy(500)),
+        ] {
+            let http = InTurn(RefCell::new(answers));
+            assert_eq!(lab().gives(&http, "https://ci.acme.dev", by), is);
+            assert!(http.0.borrow().is_empty(), "{is:?}");
+        }
+    }
+
     /// A service that does not answer from its `last`th call on.
     struct Until<'a> { http: &'a Says, last: usize }
     #[async_trait::async_trait(?Send)]

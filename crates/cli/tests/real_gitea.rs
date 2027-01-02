@@ -36,12 +36,12 @@ impl Lab {
         said(c.arg(format!("docker.io/gitea/gitea:{version}")));
         let lab = Lab;
         until("Gitea", || Command::new("curl").args(["-q", "-sf", "-m", "5", &format!("{AT}/api/v1/version")]).output().ok().filter(|o| o.status.success()));
-        for (login, more) in [("ann", "--admin"), ("ben", "--restricted=false"), ("cyd", "--restricted=false")] {
+        for (login, more) in [("ann", "--admin"), ("ben", "--restricted=false"), ("dan", "--restricted=false"), ("eve", "--restricted=false"), ("cyd", "--restricted=false")] {
             said(Command::new("docker").args(["exec", "-u", "git", NAME, "gitea", "admin", "user", "create", "--username", login, "--password", PASSWORD, "--email", &format!("{login}@acme.test"), "--must-change-password=false", more]));
         }
         lab.ask("POST", "/orgs", json!({ "username": "Acme" }));
         let team = lab.ask("POST", "/orgs/Acme/teams", json!({ "name": "Builders", "permission": "read", "units": ["repo.code"] }));
-        lab.ask("PUT", &format!("/teams/{}/members/ben", team["id"]), Value::Null);
+        for login in ["ben", "dan", "eve"] { lab.ask("PUT", &format!("/teams/{}/members/{login}", team["id"]), Value::Null); }
         lab
     }
     /// Its API, as Ann, who owns the organization and looks after the server.
@@ -117,20 +117,24 @@ fn people_sign_in_with_a_gitea_that_is_one() {
     };
     assert_eq!(signs_in(&ann, "ann").to(), "/");
     let role = |login: &str| superci::cloudflare::plane_send("GET", &served.url, &served.key, "/people", &Value::Null).1["people"].as_array().into_iter().flatten().find(|p| p["login"] == login).map(|p| (p["role"].as_str().unwrap_or_default().to_string(), p["from"].as_str().unwrap_or_default().to_string()));
-    let (ben, cyd) = (Visitor::of(&t), Visitor::of(&t));
-    assert_eq!(signs_in(&ben, "ben").to(), "/");
+    let (ben, dan, eve, cyd) = (Visitor::of(&t), Visitor::of(&t), Visitor::of(&t), Visitor::of(&t));
+    for (v, login) in [(&ben, "ben"), (&dan, "dan"), (&eve, "eve")] { assert_eq!(signs_in(v, login).to(), "/") }
     assert_eq!((role("ann"), role("ben")), (Some(("admin".into(), "gitea:127.0.0.1:3000/acme".into())), Some(("viewer".into(), "gitea:127.0.0.1:3000/acme".into()))));
     assert_eq!(signs_in(&cyd, "cyd").status, 403);
     assert_eq!(ann.post("/people/add", &[("with", "gitea"), ("login", "cyd"), ("role", "operator")]).status, 303);
     assert_eq!((signs_in(&cyd, "cyd").to(), role("cyd").unwrap().0.as_str()), ("/", "operator"));
 
-    // Hours go by: all three stay. Kept from signing in there, one is signed out here; out of the organization, one is out.
+    // Hours go by: all of them stay. Kept from signing in there, or deleted, somebody is signed out here, and the round over the
+    // others does not break off at them; out of the organization, one is out.
     std::thread::sleep(Duration::from_secs(3));
-    for v in [&ann, &ben, &cyd] { assert_eq!(v.get("/").status, 200, "{:?}", t.heard()) }
-    lab.ask("PATCH", "/admin/users/cyd", json!({ "login_name": "cyd", "source_id": 0, "prohibit_login": true }));
+    for v in [&ann, &ben, &dan, &eve, &cyd] { assert_eq!(v.get("/").status, 200, "{:?}", t.heard()) }
+    lab.ask("PATCH", "/admin/users/dan", json!({ "login_name": "dan", "source_id": 0, "prohibit_login": true }));
+    lab.ask("DELETE", "/admin/users/eve?purge=true", Value::Null);
+    until("Dan and Eve to be signed out", || [&dan, &eve].iter().all(|v| v.get("/").header("location") == "/signin").then_some(()));
     lab.ask("DELETE", "/orgs/Acme/members/ben", Value::Null);
     until("Ben to be out", || (ben.get("/").header("location") == "/signin" && role("ben").is_none()).then_some(()));
-    assert_eq!(ann.get("/").status, 200);
+    for v in [&ann, &cyd] { assert_eq!(v.get("/").status, 200, "{:?}", t.heard()) }
+    assert!(!t.heard().iter().any(|l| l.contains("does not say who")), "{:?}", t.heard());
     at_a_server(&lab, &served.aws.url, &home);
     let _ = std::fs::remove_dir_all(home);
 }

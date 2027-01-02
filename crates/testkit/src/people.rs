@@ -183,6 +183,9 @@ impl GitHub {
     }
 }
 
+/// GitLab's page for what it failed at (recorded 2027-01-02, as all it says of somebody blocked: 18.11, 19.4 and 19.7).
+const FAILED: &str = "<!DOCTYPE html>\n<html>\n<head>\n  <meta content=\"width=device-width, initial-scale=1\" name=\"viewport\">\n  <title>Something went wrong (500)</title>\n</head>\n</html>";
+
 impl GitLab {
     /// Somebody with an account on GitLab, and what they are in the group `acme` from now on (`owner`, `maintainer`,
     /// `developer`; none: not in it, or not any more).
@@ -203,6 +206,10 @@ impl GitLab {
     /// Somebody takes the application's access away on GitLab: nothing it was given is good any more.
     pub fn takes_away(&self, login: &str) { let mut p = self.people.lock().unwrap(); p.renewals.retain(|_, l| l != login); p.tokens.retain(|_, l| l != login) }
 
+    /// An administrator blocks somebody, or deletes them. GitLab fails from then on when it is asked whose their token is, and
+    /// at renewing, which spends what it was asked with.
+    pub fn blocks(&self, login: &str) { self.people.lock().unwrap().out.push(login.into()) }
+
     /// What GitLab answers of people (`url`: the address asked). None: not of that.
     pub(crate) fn of_people(&self, r: &Request, url: &url::Url) -> Option<Response> {
         let mut p = self.people.lock().unwrap();
@@ -219,11 +226,13 @@ impl GitLab {
                 };
                 let (token, renewal) = (p.new("access"), p.new("renews"));
                 p.tokens.retain(|_, l| *l != login);
+                if p.out.contains(&login) { return Some(Response::new(500, "text/html; charset=utf-8", FAILED)) }
                 p.tokens.insert(token.clone(), login.clone());
                 p.renewals.insert(renewal.clone(), login);
                 said(200, json!({ "access_token": token, "token_type": "Bearer", "expires_in": 7200, "refresh_token": renewal, "scope": "openid profile", "created_at": 1_797_000_000 }))
             }
             ("GET", "/oauth/userinfo") => match { p.asked(); p.tokens.get(bearer(r)).and_then(|l| p.of(l)) } {
+                Some(s) if p.out.contains(&s.login) => Some(Response::new(500, "text/html; charset=utf-8", FAILED)),
                 Some(s) => {
                     let group = if p.group.is_empty() { "acme" } else { &p.group };
                     let mut groups: Vec<String> = if s.role.is_some() { vec![group.into(), format!("{group}/platform")] } else { vec![] };
@@ -234,7 +243,8 @@ impl GitLab {
                     if let Some(own) = p.owns.get(&s.login) { v["https://gitlab.org/claims/groups/owner"] = json!([own]) }
                     said(200, v)
                 }
-                None => said(401, json!({ "error": "invalid_token", "error_description": "The access token is invalid" })),
+                // (Recorded too: no word of why.)
+                None => Some(Response::new(401, "text/html", "")),
             },
             ("GET", "/api/v4/users") if r.header("private-token").is_none() => {
                 let login = url.query_pairs().find(|(k, _)| k == "username").map(|(_, v)| v.into_owned())?;

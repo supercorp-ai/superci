@@ -205,14 +205,24 @@ impl Team {
         }
     }
 
-    /// Whether any of them is in the group: ten are asked about, the first ones first. None: none of them could be.
-    fn any_in(&self, http: &dyn Http, g: &Group, of: &[Person]) -> Result<Option<bool>> {
-        let mut said = None;
+    /// Whether any of them is in the group: ten are asked about, the first ones first. None: none of them could be. An error:
+    /// it did not say of each, and of nobody that they are.
+    pub(super) fn any_in(&self, http: &dyn Http, g: &Group, of: &[Person]) -> Result<Option<bool>> {
+        let mut said = Ok(None);
         for p in of.iter().filter(|p| g.has(&p.id) && lock(&self.state).renewals.contains_key(&p.id)).take(10).collect::<Vec<_>>() {
-            if let Some(c) = self.asked_of(http, g, p)? { if c.from.is_some() { return Ok(Some(true)) } said = Some(false) }
+            match self.asked_of(http, g, p) {
+                Ok(Some(c)) if c.from.is_some() => return Ok(Some(true)),
+                Ok(Some(_)) => said = said.map(|_| Some(false)),
+                Ok(None) => {}
+                Err(e) => { said = Err(e); if self.is_away(http, g) { break } }
+            }
         }
-        Ok(said)
+        said
     }
+
+    /// Whether it says nothing of anybody now. (Else it answers, and only says nothing of the one it was asked about: the
+    /// others are asked about all the same.)
+    fn is_away(&self, http: &dyn Http, g: &Group) -> bool { g.is_known(http, &self.at).is_err() }
 
     pub(super) fn who_left_the_group(&self, http: &dyn Http, g: &Group, mut theirs: Vec<Person>, now: u64) -> Result<()> {
         let _one = lock(&self.asking_who);
@@ -226,7 +236,7 @@ impl Team {
                 Ok(Some(c)) if c.from.is_some() => there.push((p, c.owner)),
                 Ok(Some(_)) => left.push(p),
                 Ok(None) => self.unproven(&p, now),
-                Err(e) => { said = Err(e); break }
+                Err(e) => { said = Err(e); if self.is_away(http, g) { break } }
             }
             // (Whoever came in while the others were asked about is one of them too: without them, one alone seems to have
             // left where the group has another name.)
