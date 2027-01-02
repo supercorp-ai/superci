@@ -377,7 +377,7 @@ pub const GITHUB_SIZES: &str = "Jobs get the same size as on GitHub, unless thei
 
 /// What the image jobs start from is, under it in every app: GitHub's for x64 has more in it than the one for arm64.
 pub fn image_words(arch: &str) -> String {
-    format!("What jobs start from, kept once for all of them. Full has GitHub's tools and takes about {} GB; Slim has fewer and takes about 3 GB.", if arch == "aarch64" { 32 } else { 55 })
+    format!("The system each job starts with. Full has GitHub's tools and takes about {} GB; Slim has fewer and takes about 3 GB.", if arch == "aarch64" { 32 } else { 55 })
 }
 
 /// What a job needs that is more than there is of it, and how much there is: "4 cores and 16 GB of memory", "2 cores and

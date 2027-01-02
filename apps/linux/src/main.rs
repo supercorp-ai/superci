@@ -833,7 +833,7 @@ impl App {
         image.connect_selected_notify(move |r| d.borrow_mut().slim = r.selected() == 1);
         g.add(&image);
         let sizes = [0u32, 10, 25, 50, 100, 250];
-        let cache = adw::ComboRow::builder().title("Caches and artifacts").subtitle("The most they may keep. Automatic uses up to half the free disk, leaving at least 30 GB free.")
+        let cache = adw::ComboRow::builder().title("Caches and artifacts").subtitle("The most disk space they can use. Automatic uses up to half the free space and leaves at least 30 GB.")
             .model(&gtk::StringList::new(&["Automatic", "10 GB", "25 GB", "50 GB", "100 GB", "250 GB"])).selected(sizes.iter().position(|c| *c == s.cache_gb).unwrap_or(0) as u32).build();
         let d = draft.clone();
         cache.connect_selected_notify(move |r| d.borrow_mut().cache_gb = sizes[r.selected() as usize]);

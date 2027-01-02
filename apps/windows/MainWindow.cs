@@ -460,7 +460,7 @@ public sealed partial class MainWindow : Window
         var c = Column("Images & cache");
         c.Children.Add(Group("", [
             Row("Image", a.Text("image"), image),
-            Row("Caches and artifacts", "The most they may keep. Automatic uses up to half the free disk, leaving at least 30 GB free.", cache),
+            Row("Caches and artifacts", "The most disk space they can use. Automatic uses up to half the free space and leaves at least 30 GB.", cache),
         ]));
         // (What all of it takes now. The image not chosen any more goes once the other is made.)
         var takes = view.Items("takes").Select(r => (UIElement)Row(r.Text("title"), "", new TextBlock { Text = r.Text("detail"), FontSize = 13, FontWeight = StrongWeight })).ToList();
