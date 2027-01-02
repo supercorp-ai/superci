@@ -1623,7 +1623,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             Ok(Done { said: if said.is_empty() { vec!["No repositories this token's person is an administrator of.".into()] } else { said }, data: v })
         }
         ("repositories", "update") if args.has("enabled") => {
-            let Some(enabled) = truth(args, "enabled")? else { return usage("Say which way: `superci repositories update OWNER/NAME --enabled=true` (or false).") };
+            let enabled = truth(args, "enabled")? == Some(true);
             let repo = w(2);
             if !superci_core::gitea::repo_path(repo) { return usage("Say which: `superci repositories update OWNER/NAME --enabled=true` (they are in `superci repositories list`).") }
             let mut d = ready_to_set()?;

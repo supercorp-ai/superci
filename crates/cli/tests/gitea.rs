@@ -428,7 +428,7 @@ fn of_two_giteas_each_is_said_by_its_address_or_its_name() {
     assert_eq!(run(&["repositories", "update", "acme/app", "--enabled=true", &format!("--gitea={second}")]).0, 0);
     assert_eq!(served.gitea.hooks().len(), 1);
     assert!(run(&["repositories", "update", "acme/app", "--enabled=perhaps", "--gitea=gitea.com"]).0 != 0);
-    assert!(run(&["repositories", "update", "acme/app", "--gitea=gitea.com", "--enabled"]).1.contains("Say which way"));
+    assert!(run(&["repositories", "update", "acme/app", "--gitea=gitea.com", "--enabled"]).1.contains("--enabled needs a value"));
     // Gitea not saying a repository's webhooks; not answering; a person who is an administrator of none.
     served.gitea.fail("GET", "/hooks", 500);
     assert!(run(&["repositories", "list", "--gitea=gitea.com"]).1.contains("?    acme/app"));
