@@ -492,6 +492,16 @@ fn with_gitea_alone_nothing_says_that_github_is_missing() {
     // What is left is a first job, by the line a workflow of Gitea's needs.
     let words = read(&link, "/?p=overview&fragment=1");
     assert!(words.contains("Gitea · gitea.com") && words.contains("Run your first job") && words.contains("runs-on: acmeci") && !words.contains("tags: ["), "{words}");
+    // Its control plane has its repositories, and says Gitea among what it is connected to.
+    let (_, planes) = common::json(&home, &["planes", "list"]);
+    assert_eq!(planes["control_planes"][0]["repositories"], true, "{planes}");
+    let words = read(&link, "/?p=planes&fragment=1");
+    assert!(words.contains("Gitea 1 connection"), "{words}");
+    // Stopped: its workflows are to be changed back.
+    served.aws.replaying(include_str!("../fixtures/aws/planes/delete.jsonl"), &[("testplane0002", PLANE), ("http://new-plane.test", &served.url)]);
+    let (status, _, said) = common::post(&link, "/plane/leave", &[("confirm", "superci")]);
+    let said = common::words(&said);
+    assert!(status == 200 && said.contains("SuperCI is stopped") && said.contains("Change runs-on back in your workflows") && !said.contains("GitHub App"), "{status} {said}");
     let _ = std::fs::remove_dir_all(&home);
 }
 

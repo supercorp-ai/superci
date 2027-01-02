@@ -1,13 +1,14 @@
-//! HTTP as this program serves it, to whoever sits at this computer and to a team: a request read whole, within what one
-//! may be and a time, and its answer written. One request a connection: whatever else came on it is let go.
+//! HTTP as SuperCI's own programs serve it: the dashboard to whoever sits at its computer and to a team, and a control
+//! plane on a server of somebody's own. A request read whole, within what one may be and a time, and its answer written.
+//! One request a connection: whatever else came on it is let go.
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-use superci_core::io::Response;
+use crate::io::{network, Request, Response};
 
 /// A request as it came.
-pub struct Asked { pub method: String, target: String, headers: Vec<(String, String)>, pub body: Vec<u8> }
+pub struct Asked { pub method: String, pub target: String, headers: Vec<(String, String)>, pub body: Vec<u8> }
 
 /// What came: a request, one longer than is taken, one not taken now, or none that can be answered.
 pub enum Came { Asked(Asked), TooLong, NotNow, Nothing }
@@ -17,30 +18,89 @@ const HEAD_MOST: usize = 64 * 1024;
 pub const BODY_MOST: usize = 2 * 1024 * 1024;
 
 impl Asked {
-    #[cfg(test)]
+    /// One with these headers and nothing more, for the tests of whoever answers them.
+    #[doc(hidden)]
     pub fn with(headers: &[(&str, &str)]) -> Asked { Asked { method: "GET".into(), target: "/".into(), headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), body: vec![] } }
 
     /// A header, as whoever asks said it once. (Said twice, it is not known which of them is meant: none.)
     pub fn header(&self, name: &str) -> Option<&str> { let mut all = self.headers.iter().filter(|(k, _)| k == name); all.next().filter(|_| all.next().is_none()).map(|(_, v)| v.as_str()) }
 
     /// The network whoever asks is in, by what passed it on (`io::network`).
-    #[cfg(feature = "computer")]
-    pub fn network(&self) -> String { superci_core::io::network(&self.headers.iter().filter(|(k, _)| k == "x-forwarded-for").map(|(_, v)| v.as_str()).collect::<Vec<_>>().join(",")) }
+    pub fn network(&self) -> String { network(&self.headers.iter().filter(|(k, _)| k == "x-forwarded-for").map(|(_, v)| v.as_str()).collect::<Vec<_>>().join(",")) }
 
     pub fn cookie(&self, name: &str) -> Option<&str> {
         self.headers.iter().filter(|(k, _)| k == "cookie").flat_map(|(_, v)| v.split(';')).find_map(|c| c.trim().strip_prefix(name)?.strip_prefix('='))
     }
 
+    /// The request as a control plane takes it (`plane::ControlPlane::handle`), asked of one that is at `at`. `peer`: whom
+    /// the connection is with, where that says something: written after what the proxies wrote, as they do. None: it asks
+    /// for nothing here.
+    pub fn of(self, at: &str, peer: &str) -> Option<Request> {
+        if !self.target.starts_with('/') { return None }
+        let mut r = Request::new(if self.method == "HEAD" { "GET" } else { &self.method }, &format!("{at}{}", self.target));
+        r.headers = self.headers;
+        if !peer.is_empty() { r.headers.push(("x-forwarded-for".into(), peer.into())) }
+        r.body = self.body;
+        Some(r)
+    }
+    /// Whether its body comes in parts, its whole length said nowhere; and whether it may be longer than that.
+    fn comes_in_parts(&self) -> bool { self.header("transfer-encoding").is_some_and(|t| t.eq_ignore_ascii_case("chunked")) }
+    pub fn may_be_over(&self, long: usize) -> bool { self.comes_in_parts() || self.header("content-length").and_then(|n| n.parse().ok()).is_some_and(|n: usize| n > long) }
+
     /// Its path, and what is asked of it.
     pub fn url(&self) -> Option<url::Url> { if self.target.starts_with('/') { url::Url::parse(&format!("http://local{}", self.target)).ok() } else { None } }
 
-    fn of(head: &[u8]) -> Option<Asked> {
+    fn read(head: &[u8]) -> Option<Asked> {
         let mut lines = std::str::from_utf8(head).ok()?.lines();
         let mut first = lines.next().unwrap_or_default().split_whitespace();
         let (method, target) = (first.next()?.to_string(), first.next()?.to_string());
         let headers = lines.take_while(|l| !l.is_empty()).map(|l| { let (k, v) = l.split_once(':')?; Some((k.trim().to_ascii_lowercase(), v.trim().to_string())) }).collect::<Option<_>>()?;
         Some(Asked { method, target, headers, body: vec![] })
     }
+}
+
+/// What came is no body in parts, or not a whole one.
+struct Broken;
+/// A line before a part, with whatever is said about the part beside its length; and how many lines may come after the last.
+const PART_LINE_MOST: usize = 1024;
+const LINES_AFTER_MOST: usize = 64;
+
+type More<'a> = &'a mut dyn FnMut(&mut Vec<u8>) -> Option<usize>;
+/// The next line of what came, without its end.
+fn line(got: &mut Vec<u8>, more: More) -> std::result::Result<String, Broken> {
+    loop {
+        if let Some(n) = got.iter().take(PART_LINE_MOST).position(|b| *b == b'\n') {
+            let line: Vec<u8> = got.drain(..=n).collect();
+            return String::from_utf8(line).map(|l| l.trim_end().to_string()).map_err(|_| Broken)
+        }
+        if got.len() >= PART_LINE_MOST || !more(got).is_some_and(|n| n > 0) { return Err(Broken) }
+    }
+}
+
+/// A body that comes in parts, put together: each part's length on a line before it, and one of no length at its end. None
+/// where it is longer than it may be.
+fn of_parts(mut got: Vec<u8>, more: More, most: usize) -> std::result::Result<Option<Vec<u8>>, Broken> {
+    let mut body = vec![];
+    loop {
+        let said = line(&mut got, more)?;
+        let long = said.split(';').next().unwrap_or_default().trim_end();
+        // (Digits alone: a sign before them would be taken for a number too.)
+        let Some(long) = Some(long).filter(|l| l.len() <= 8 && l.bytes().all(|b| b.is_ascii_hexdigit())).and_then(|l| usize::from_str_radix(l, 16).ok()) else { return Err(Broken) };
+        if long == 0 { break }
+        if body.len() + long > most { return Ok(None) }
+        let mut left = long;
+        loop {
+            if got.is_empty() && !more(&mut got).is_some_and(|n| n > 0) { return Err(Broken) }
+            let n = left.min(got.len());
+            body.extend(got.drain(..n));
+            left -= n;
+            if left == 0 { break }
+        }
+        if !line(&mut got, more)?.is_empty() { return Err(Broken) }
+    }
+    // (Headers may come after it: nothing here reads them.)
+    for _ in 0..LINES_AFTER_MOST { if line(&mut got, more)?.is_empty() { return Ok(Some(body)) } }
+    Err(Broken)
 }
 
 /// Where a request's headers end, looked for from `from`.
@@ -68,14 +128,19 @@ pub fn read(stream: &mut TcpStream, whole: Duration, most: impl FnOnce(&Asked) -
         // (Done sending with no empty line after its headers: that is the end of them.)
         match more(&mut got) { Some(0) if !got.is_empty() => break got.len(), Some(1..) => {} _ => return Came::Nothing }
     };
-    let Some(mut asked) = Asked::of(&got[..head]) else { return Came::Nothing };
+    let Some(mut asked) = Asked::read(&got[..head]) else { return Came::Nothing };
     // (How long its body is is said ahead by everything that sends one here: a browser, a proxy passing that on, superci.)
-    // (Said twice, or in parts, nobody knows where it ends: not taken.)
+    // (Or it comes in parts, each with its length, as some proxies pass it on. Said twice, or both ways, nobody knows where
+    // it ends: not taken.)
     let said = |name: &str| asked.headers.iter().any(|(k, _)| k == name);
     let length = match asked.header("content-length").map(str::parse::<usize>) { Some(Ok(n)) => n, None if !said("content-length") => 0, _ => return Came::Nothing };
-    if said("transfer-encoding") { return Came::Nothing }
+    let parts = said("transfer-encoding");
+    if parts && (said("content-length") || !asked.comes_in_parts()) { return Came::Nothing }
     got.drain(..head);
     let Some(most) = most(&asked) else { return Came::NotNow };
+    if parts {
+        return match of_parts(got, &mut more, most) { Ok(Some(body)) => { asked.body = body; Came::Asked(asked) } Ok(None) => Came::TooLong, Err(Broken) => Came::Nothing }
+    }
     if length > most {
         // (Read and let go, up to 16 MB, so that the sender is done sending and reads the refusal.)
         let mut left = length.min(16 << 20).saturating_sub(got.len());
@@ -141,6 +206,39 @@ mod tests {
         // (And one that is done sending after its last header. A body cut short is none.)
         assert!(matches!(sent_and(&[b"GET / HTTP/1.1\r\nhost: x\r\n"], SOON, true), Came::Asked(a) if a.header("host") == Some("x")));
         for cut in [&b""[..], b"POST / HTTP/1.1\r\ncontent-length: 9\r\n\r\nhel"] { assert!(matches!(sent_and(&[cut], SOON, true), Came::Nothing)) }
+    }
+
+    #[test]
+    fn a_body_that_comes_in_parts_is_put_together() {
+        let of = |body: &[&[u8]], done: bool| sent_and(&[&[&b"POST /x HTTP/1.1\r\nTransfer-Encoding: Chunked\r\n\r\n"[..]], body].concat(), SOON, done);
+        for whole in [&[&b"5\r\nhello\r\n6;a=b\r\n world\r\n0\r\n\r\n"[..]][..], &[b"5\r", b"\nhel", b"lo\r\n06 \r\n world", b"\r\n0\r\nx: y\r\n", b"\r\n"], &[b"b\nhello world\n0\n\n"]] {
+            assert!(matches!(of(whole, false), Came::Asked(a) if a.body == b"hello world"));
+        }
+        assert!(matches!(of(&[b"0\r\n\r\n"], false), Came::Asked(a) if a.body.is_empty()));
+        // (Exactly what it may be, and a byte more, said in one part or come to over several.)
+        let half = [format!("{:x}\r\n", LESS / 2).as_bytes(), &vec![b'a'; LESS / 2], b"\r\n"].concat();
+        assert!(matches!(of(&[&half, &half, b"0\r\n\r\n"], false), Came::Asked(a) if a.body.len() == LESS));
+        assert!(matches!(of(&[&half, &half, b"1\r\n"], false), Came::TooLong) && matches!(of(&[b"ffffffff\r\n"], false), Came::TooLong));
+        // (No length, one that is none, a part longer or shorter than it says, lines without an end, and one cut short.)
+        let on_and_on = "x: y\r\n".repeat(LINES_AFTER_MOST + 1);
+        for no in [&b"\r\nhello"[..], b"+5\r\nhello\r\n0\r\n\r\n", b"-1\r\n", b"123456789\r\n", b"g\r\n", b"\xff\r\n", b"4\r\nhello\r\n0\r\n\r\n", &[b'1'; PART_LINE_MOST + 1], format!("0\r\n{on_and_on}\r\n").as_bytes()] { assert!(matches!(of(&[no], false), Came::Nothing), "{}", String::from_utf8_lossy(no)) }
+        for cut in [&b""[..], b"5", b"5\r\n", b"5\r\nhel", b"5\r\nhello", b"5\r\nhello\r\n", b"0\r\n"] { assert!(matches!(of(&[cut], true), Came::Nothing), "{}", String::from_utf8_lossy(cut)) }
+        // (Where its length is said too, or how it comes is said twice, nobody knows where it ends.)
+        for said in ["transfer-encoding: chunked\r\ncontent-length: 5", "transfer-encoding: chunked\r\ntransfer-encoding: chunked", "transfer-encoding: gzip, chunked"] {
+            assert!(matches!(sent(&[format!("POST / HTTP/1.1\r\n{said}\r\n\r\n5\r\nhello\r\n0\r\n\r\n").as_bytes()], SOON), Came::Nothing), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_control_plane_is_asked_by_its_address_and_told_from_where() {
+        let asks = |target: &str, method: &str| Asked { method: method.into(), target: target.into(), body: b"{}".to_vec(), ..Asked::with(&[("x-forwarded-for", "192.0.2.1"), ("x", "y")]) };
+        let r = asks("/webhook?a=1", "HEAD").of("https://ci.acme.dev", "203.0.113.9").unwrap();
+        assert_eq!((r.url.as_str(), r.method.as_str(), r.body.as_slice()), ("https://ci.acme.dev/webhook?a=1", "GET", &b"{}"[..]));
+        assert_eq!(r.headers, [("x-forwarded-for", "192.0.2.1"), ("x", "y"), ("x-forwarded-for", "203.0.113.9")].map(|(k, v)| (k.to_string(), v.to_string())));
+        assert_eq!(asks("/", "POST").of("https://ci.acme.dev", "").unwrap().headers.len(), 2);
+        for not in ["http://x/webhook", "webhook", "*", "@evil.dev/"] { assert!(asks(not, "GET").of("https://ci.acme.dev", "").is_none(), "{not}") }
+        let long = |h: &[(&str, &str)]| Asked::with(h).may_be_over(10);
+        assert!(long(&[("content-length", "11")]) && long(&[("transfer-encoding", "chunked")]) && !long(&[("content-length", "10")]) && !long(&[]) && !long(&[("content-length", "x")]));
     }
 
     #[test]

@@ -4,12 +4,17 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 
 ## Unreleased
 
-Gaara is one more provider, by its sandboxes and by its CI
+The control plane can run on your own server; Gaara, Promigence and Gitea are supported
 
+- **A control plane on your own server** ([#333](https://github.com/supercorp-ai/superci/issues/333)): a program and an image of its own, `ghcr.io/supercorp-ai/superci-control-plane`, with [a Compose file](https://github.com/supercorp-ai/superci/blob/main/control-plane/compose.yaml) that puts it up with its certificate. Its log gives the command that connects your computer. It keeps everything in one file on that server, its secrets sealed, and makes a copy each day.
+- **Connected, moved and updated as the others are**: My own server is one more choice where a control plane is set up, `superci join ADDRESS --code=CODE` does the same from a terminal, and a CI moves to it or away from it with its settings, history and secrets.
+- **Keys there are renewed before they end**: a computer that opens SuperCI once in two months stays connected.
 - **Gaara's sandboxes are one more provider**: a fresh x64 Linux sandbox of 2, 4 or 8 CPUs for every job, in your Gaara account, 2 CPUs at $0.009 an hour, billed for the exact time. They take jobs of any repository and need no GitHub App of Gaara's and no route job: `superci runners create gaara-sandboxes`, or Connect on the Providers page, with an API key. Connecting keeps a snapshot there with the runner in it, so a job starts in about two seconds, and as many run at once as your plan allows. No Docker: a job with services or a container fails there.
 - **Gaara's CI is a row of its own**: x64 Linux of 2, 4 and 8 CPUs, billed by the second, 4 CPUs at $0.0005 a minute. It needs one of its paid plans and credit bought beside it, and takes jobs of private repositories only: none from forks, and none that use Docker, services or a container. A job for 8 CPUs goes there only when its label names `gaara-8v`, which its smallest plan does not have.
 - **Promigence is one more provider**: x64 Linux of 2, 4 and 8 CPUs, billed by the second, with $10 of free credit, once, and no card asked for. Signing up there is by invitation for now, and its machines have an image of their own, not GitHub's. Like Blacksmith, it takes jobs through a route job.
 - **Gitea Actions, a first part.** Jobs of your own Gitea (1.26.2 or newer) whose `runs-on` is your SuperCI label run on your computers and your AWS machines: `superci connections create gitea --url=https://git.acme.dev`, then `superci repositories update OWNER/NAME --enabled=true`. Each job gets a runner of its own, which Gitea deletes after it. The token that registers runners stays in your control plane, and a job that your queue's rules refuse does not run. For now: Linux jobs in Docker, one repository at a time. In the dashboard: Repositories, then Connect Gitea. Asked for by [@zjc17](https://github.com/zjc17) in [#343](https://github.com/supercorp-ai/superci/issues/343).
+
+Thanks to [@philzx](https://github.com/philzx) for asking for it and for working out what it needed.
 
 ## 0.36.0 — 2027-01-01
 

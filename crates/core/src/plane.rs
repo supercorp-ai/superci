@@ -139,6 +139,8 @@ pub struct Config {
     pub programs_at: Option<String>,
     /// Rules over it from outside it, which nothing in it changes (see `rules`).
     pub rules: std::sync::Arc<dyn crate::rules::Rules>,
+    /// Where these settings are, for a control plane that keeps them itself (see `keeps`). None: in the cloud it runs in.
+    pub keeps: Option<std::sync::Arc<dyn crate::keeps::Keeps>>,
     pub image_owner: String,
     pub image_name: String,
     pub instance_types: Vec<String>,
@@ -328,6 +330,7 @@ impl Config {
             aws_converter: false,
             programs_at: None,
             rules: std::sync::Arc::new(crate::rules::NoRules),
+            keeps: None,
             // RunsOn's public GitHub-compatible Ubuntu 24.04 image: its snapshot is warm, so machines start in seconds.
             image_owner: "135269210855".into(),
             image_name: "runs-on-v2.2-ubuntu24-full-x64-*".into(),
@@ -1672,7 +1675,7 @@ pub fn estimate_place(r: &crate::history::Record, public: bool) -> Option<crate:
 /// How long a read of the settings record stands for a request that need not see a write just made.
 pub const SETTINGS_READ_MS: u64 = 10_000;
 /// The most the settings record may hold: what the smallest store keeps in one record (a Modal Dict's value).
-const SETTINGS_MAX_BYTES: usize = 60_000;
+pub(crate) const SETTINGS_MAX_BYTES: usize = 60_000;
 /// How long a cloud copy taken stands for one an instance still holds (see `Stored::taken`).
 const SETTINGS_TAKEN_MS: u64 = 60_000;
 /// How many writes lost to others at the same moment a write is made again over (each loss is another's success).
@@ -2704,7 +2707,7 @@ impl<'a> ControlPlane<'a> {
             ("DELETE", p) if p.starts_with("/people/") => people::remove(self.store, now, &p["/people/".len()..], &who).await,
             ("POST", "/keys") => people::make_key(self.store, now, &req.body, &who).await,
             ("DELETE", p) if p.starts_with("/keys/") => people::end_key(self.store, &p["/keys/".len()..], &who).await,
-            ("POST", "/join") => people::join(self.store, now, &req.body, &req.network(), req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default()).await,
+            ("POST", "/join") => people::join(self.store, now, &req.body, &req.network(), req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default(), crate::keeps::nobody_yet(self.config)).await,
             ("POST", "/join/poll") => people::poll(self.store, now, &req.body).await,
             ("POST", "/join/approve") => people::approve(self.store, now, &req.body, &who).await,
             // Your own computers: joined by a code a person approves, then asking with their host keys.
@@ -2730,6 +2733,10 @@ impl<'a> ControlPlane<'a> {
             ("POST", p) if p.starts_with("/hosts/") => crate::hosts::clear(self.store, now, p["/hosts/".len()..].trim_end_matches("/clear"), who.word()).await,
             ("DELETE", p) if p.starts_with("/hosts/") => crate::hosts::delete(self.store, now, &p["/hosts/".len()..], who.word()).await,
             ("GET", "/secrets") => self.secrets().await,
+            // The settings it keeps itself, where it does, and the first computer there is (see `keeps`).
+            ("GET", "/config") => crate::keeps::names(self.config).await,
+            ("POST", "/config") => crate::keeps::change(self.config, now, &req.body, &who).await,
+            ("POST", "/join/code") => crate::keeps::join(self.config, self.store, now, &req.body).await,
             // Moved: events that still arrive here (sent just before the switch) go on to the new control plane.
             ("POST", "/webhook") => match self.forward(&req, "/webhook").await? { Some(r) => Ok(r), None => self.webhook(&req, &plane_url).await },
             ("POST", "/gitlab/webhook") => match self.forward(&req, "/gitlab/webhook").await? { Some(r) => Ok(r), None => self.gitlab_webhook(&req, &plane_url).await },
@@ -2877,7 +2884,7 @@ impl<'a> ControlPlane<'a> {
             }
             // Moving to another control plane (see `move_out`, `move_in`, `claim`).
             ("POST", "/move/export") => self.move_out(&req).await,
-            ("POST", "/move/import") => self.move_in(&req).await,
+            ("POST", "/move/import") => self.move_in(&req, &who).await,
             ("POST", "/move/claim") => self.claim(&req, &plane_url).await,
             ("POST", "/leave") => self.leave(&plane_url).await,
             ("POST", "/move/away") => {
@@ -3125,7 +3132,11 @@ impl<'a> ControlPlane<'a> {
         if self.dashboard(req) { return nothing_here() }
         // (A run key is a read key too: `reader` takes it.)
         if self.reader(req) { return Response::text(403, "This key reads (a run key also starts runs from a computer): what was asked needs a device's key, from the SuperCI dashboard's computer") }
-        if req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).is_some_and(|k| k.len() >= 16) { return Response::text(401, &format!("{KEY_REFUSED} (SuperCI {VERSION})")) }
+        if req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).is_some_and(|k| k.len() >= 16) {
+            // (On a server of somebody's own no cloud's sign-in hands it another: a code printed there does.)
+            let why = if self.config.keeps.is_some() { format!("This control plane does not take this computer's key: it ended, or was taken away. On its server, `{}` prints a code, which lets this computer in again: superci join {} --code=CODE", crate::keeps::CODE, self.address(&req.url)) } else { KEY_REFUSED.to_string() };
+            return Response::text(401, &format!("{why} (SuperCI {VERSION})"))
+        }
         nothing_here()
     }
 
@@ -3206,8 +3217,11 @@ impl<'a> ControlPlane<'a> {
     }
 
     /// Moving here: the GitLab project runners and history of the control plane before (what is here already stays).
-    async fn move_in(&self, req: &Request) -> Result<Response> {
-        if !self.move_token_ok(req).await? { return Ok(Response::text(403, "no move token, or one used already")) }
+    /// (One that keeps its settings itself has no cloud whose owner a token could come from: a computer that looks after it
+    /// says everything there is to say here, and this adds no more.)
+    async fn move_in(&self, req: &Request, who: &Asker) -> Result<Response> {
+        let looks_after = self.config.keeps.is_some() && who.by == By::Device;
+        if !looks_after && !self.move_token_ok(req).await? { return Ok(Response::text(403, "no move token, or one used already")) }
         let body: serde_json::Value = serde_json::from_slice(&req.body).map_err(|e| e.to_string())?;
         let mut taken = 0;
         for pair in body["state"].as_array().into_iter().flatten() {

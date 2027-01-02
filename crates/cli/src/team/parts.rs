@@ -517,8 +517,8 @@ fn an_answer_that_breaks_is_said_to_have() {
 #[test]
 fn a_connection_is_counted_by_its_network_where_that_is_known() {
     for (peer, is) in [("203.0.113.9", "203.0.113.9"), ("::ffff:203.0.113.9", "203.0.113.9"), ("2001:db8:1:2::3", "2001:db8:1::/48"), ("127.0.0.1", ""), ("10.0.0.2", ""), ("100.64.0.2", ""), ("fd00::2", "")] { assert_eq!(network_at(peer.parse().unwrap()), is, "{peer}") }
-    let room = Room::new();
-    let held: Vec<_> = (0..room::OF_ONE).map(|_| takes(&room, "203.0.113.9")).collect();
+    let room = Room::of(AT_ONCE, OF_ONE);
+    let held: Vec<_> = (0..OF_ONE).map(|_| takes(&room, "203.0.113.9")).collect();
     assert!(held.iter().all(|h| matches!(h, Some(Some(_)))) && takes(&room, "203.0.113.9").is_none() && matches!(takes(&room, ""), Some(None)));
     // One more straight from there has no place, and one from elsewhere has two.
     assert!(comes(&room, "203.0.113.9").is_none() && comes(&room, "192.0.2.1").is_some_and(|(_, its)| its.is_some()) && comes(&room, "").is_some_and(|(_, its)| its.is_none()));

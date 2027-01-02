@@ -221,7 +221,7 @@ fn a_move_that_cannot_be_says_why_before_anything_is_changed() {
     let accounts = |b: &Both, all: Value| b.own.aws.fail("/client/v4/accounts?", 200, &json!({ "result": all, "success": true, "errors": [], "messages": [] }).to_string(), None);
     let mut b = both();
     // Nobody sends jobs to the one it is to move from; then GitHub does.
-    assert_eq!(b.stops(true), "Your control plane is in use by nobody: neither GitHub nor GitLab sends it jobs. There is nothing to move.");
+    assert_eq!(b.stops(true), "Your control plane is in use by nobody: no code host sends it jobs. There is nothing to move.");
     b.own.connect_github();
     // The one hosted does not answer; does not take the key given any more; and has a code host of its own.
     b.theirs.down.store(true, std::sync::atomic::Ordering::SeqCst);

@@ -227,8 +227,14 @@ impl PlaneView {
 /// This dashboard's version: what an update brings a control plane to.
 pub const DASHBOARD_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Whether a control plane is a CI's, by what it says of itself to anyone: a code host sends it jobs, or did before it
+/// moved away; not while it stands by for a move, whatever it was given. One not answering is taken as one.
+pub fn a_ci(health: &serde_json::Value) -> bool {
+    health.is_null() || (health["standby"] != true && (["github", "gitlab"].iter().any(|host| health[host] == true) || health["moved_to"].is_string()))
+}
+
 impl PlaneView {
-    /// A CI of its own: GitHub or GitLab sends jobs to it, it has not moved away, and it is not standing by for a
+    /// A CI of its own: GitHub, GitLab or Gitea sends jobs to it, it has not moved away, and it is not standing by for a
     /// move. Another such control plane beside the one in use is another team's: never a place to move to, never
     /// deleted from beside it.
     pub fn serves_its_own(&self) -> bool { (self.github || self.gitlab || self.gitea) && self.moved_to.is_none() && !self.standby }
@@ -338,6 +344,18 @@ pub fn plane_view(plane: &Plane, key: Option<&str>) -> PlaneView {
 
 #[cfg(test)]
 mod tests {
+    /// Another's CI is never taken for a place set up and not used, whichever code host sends it jobs.
+    #[test]
+    fn a_ci_is_known_by_any_of_its_code_hosts() {
+        use serde_json::json;
+        for host in ["github", "gitlab", "gitea"] {
+            assert!(super::a_ci(&json!({ host: true })), "{host}");
+            assert!(!super::a_ci(&json!({ host: true, "standby": true })), "{host}");
+            assert!(!super::a_ci(&json!({ host: false })), "{host}");
+        }
+        assert!(super::a_ci(&serde_json::Value::Null) && super::a_ci(&json!({ "moved_to": "https://new.example" })));
+    }
+
     use super::*;
 
     fn seen(status: Option<Value>) -> PlaneView {

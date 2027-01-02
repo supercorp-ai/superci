@@ -38,7 +38,8 @@ Supported: the latest release. Control planes are updated from the dashboard (Co
     programs as its user, can act as SuperCI does there. Give it a computer or a container of its own.
 - **People's keys**: each is one person's, never does more than they may, lasts 90 days at most for a computer that
   joined (`superci join`) and a year for a read or run key, and ends with them. The control plane keeps their SHA-256.
-- **The control plane** runs in your cloud account (a Cloudflare Worker, an AWS Lambda, or a Modal app). It is open
+- **The control plane** runs in your cloud account (a Cloudflare Worker, an AWS Lambda, or a Modal app), or on a server
+  of yours (`ghcr.io/supercorp-ai/superci-control-plane`). It is open
   to the internet, because GitHub and GitLab send it webhooks. Anything else needs one of these:
   - a GitHub signature (HMAC, compared in constant time);
   - the GitLab webhook secret;
@@ -52,6 +53,16 @@ Supported: the latest release. Control planes are updated from the dashboard (Co
   It signs short-lived tokens (ES256), but only for its own runner agents, for AWS, and for the jobs of runs from a
   computer (what they may read and write in the cache, as GitHub's token says it for its jobs). It never signs
   claims a caller picks.
+- **A control plane on a server of yours** is a program of its own: no dashboard, nobody's sign-in to a cloud, and no
+  access to Docker or to the server.
+  - Its first start prints a code that lets one computer in: random, good once and for an hour. Another is made only by a
+    command on the server. Each computer then has a key of its own, for 90 days at most and renewed while it is used.
+  - Settings and secrets are written to it over HTTPS with such a key. It says which there are, and never what they are.
+  - Its secrets, and the records that hold any, are sealed (XChaCha20-Poly1305) with a key kept in a file apart from its
+    database: in the same folder unless you name another place (`SUPERCI_ENCRYPTION_KEY_FILE`, a Docker secret for one).
+    A copy of its database alone gives none of them away; whoever can read both, or run programs as its user, has them.
+  - A CI moves away from it only with a token made by a command on the server: a computer's key alone cannot take it.
+  - Its image runs as an ordinary user with no rights of Linux's, and the Compose file lets it write to its volume alone.
 - **Runner agents** (Cloudflare, Modal) accept only tokens signed by the one control plane they were set up for. The
   token must be for the agent's own address and must not have expired.
 - **Machines** run one job each and end when it ends. A machine also has its own time limit: six hours unless you

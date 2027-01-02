@@ -30,6 +30,7 @@ fn moves(d: &mut Dashboard, other: Given, comes: bool, go: Option<&dyn Fn(usize)
     let there = other.plane.ok_or("Which control plane? None was given.")?;
     let Some(own) = d.kept_plane.clone() else { return not("SuperCI looks after no control plane from this computer.".into()) };
     // (Each asked with the key it takes.)
+    let leave = other.leave;
     d.asks_with(Some((other.key, there.url().to_string())));
     let key = d.status_key.clone();
     let (its, theirs) = (view::plane_view(&own, Some(&key)), view::plane_view(&there, Some(&key)));
@@ -57,10 +58,11 @@ fn moves(d: &mut Dashboard, other: Given, comes: bool, go: Option<&dyn Fn(usize)
     let plan = if comes { d.carry_plan(from, to) } else { from.sandboxes().into_iter().map(|s| Carry::Comes(s.word())).collect() };
     if let Some(Carry::NeedsSignIn(p)) = plan.iter().find(|c| matches!(c, Carry::NeedsSignIn(_))) { return Ok(Came::Needs(p)) }
     d.own().check(&own)?;
-    let w = Writer { cf, aws: d.aws.as_mut().and_then(|s| s.credentials().ok()), modal: d.modal.clone(), modals: d.modal_accounts(), aws_all: d.aws_all(), own: d.own() };
+    let w = Writer { cf, aws: d.aws.as_mut().and_then(|s| s.credentials().ok()), modal: d.modal.clone(), modals: d.modal_accounts(), aws_all: d.aws_all(), own: d.own(), key: d.status_key.clone() };
     let old = from.status.clone().unwrap_or_default();
     let cf_account = cf_runners_account(&from.plane, &old, &d.cf_accounts, |a| w.cf.as_ref().and_then(|cf| cf.subdomain(a).ok()));
     if plan.contains(&Carry::Comes("cloudflare")) && cf_account.is_none() { return not("Its Cloudflare runners are in an account that this computer's Cloudflare sign-in does not reach. Run `superci login cloudflare`, then this again.".into()) }
+    if comes && go.is_some() && leave.is_empty() && matches!(own, Plane::Server { .. }) { return not(format!("Its server lets it go: `{}` there prints a token, which goes with the move.", server_plane::LEAVE)) }
     let Some(step) = go else {
         return Ok(Came::Can {
             name: from.name(), place: own.place(), running: from.jobs().iter().filter(|j| ["launching", "launched", "running"].contains(&j["state"].as_str().unwrap_or_default())).count(),
@@ -68,7 +70,7 @@ fn moves(d: &mut Dashboard, other: Given, comes: bool, go: Option<&dyn Fn(usize)
             aws: from.aws, github: from.github, gitlab: from.gitlab, gitea: from.gitea,
         })
     };
-    move_plane(&w, &key, &from.plane, &to.plane, old, &plan, cf_account, None, step).map(Came::Moved)
+    move_plane(&w, &key, &leave, &from.plane, &to.plane, old, &plan, cf_account, None, step).map(Came::Moved)
 }
 
 #[cfg(test)]

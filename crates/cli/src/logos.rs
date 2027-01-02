@@ -60,6 +60,8 @@ pub fn logo(provider: &str, size: u32) -> String {
         return format!(r#"<span class="logo" data-p="{provider}" style="width:{size}px;height:{size}px;overflow:hidden"><picture>{dark}<img src="data:{kind};base64,{}" width="{size}" height="{size}" alt=""></picture></span>"#, b64(bytes))
     }
     match provider {
+        // (A server of one's own is nobody's: its icon, as on the control plane's page.)
+        "server" => format!(r#"<span class="logo own-server" data-p="server" style="width:{size}px;height:{size}px">{}</span>"#, superci_core::icons::icon("HardDrives", false)),
         "azure" => format!(r##"<span class="logo" data-p="{provider}" style="width:{size}px;height:{size}px;background:#0078D4"><svg width="{inner}" height="{inner}" viewBox="0 0 24 24"><path d="M9.6 3h5.1L9.4 18.8 4 18.9 9.6 3Zm6 4.4 4.4 12.1H8.9l6.2-1.5-2.9-3.4 3.4-7.2Z" fill="#fff"/></svg></span>"##),
         p => match mark(p) {
             Some((path, color)) => {
