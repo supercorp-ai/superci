@@ -16,9 +16,9 @@ const AT_ONCE: usize = 1024;
 const OF_ONE: usize = 256;
 /// How long a request may take to arrive.
 const ARRIVES: Duration = Duration::from_secs(15);
-/// How much one may send (GitHub's longest event is 25 MB), and how many may send more than what nearly all do, at once.
-const EVENT_MOST: usize = 25 * 1024 * 1024;
-const EVENT_LONG: usize = 1024 * 1024;
+/// How much one may send (GitHub's longest event is 25 MB), and how many may send more than what nearly all do (1 MB), at once.
+const EVENT_MOST: usize = 26_214_400;
+const EVENT_LONG: usize = 1_048_576;
 const LONG_AT_ONCE: usize = 4;
 const LONG_WAITS: Duration = Duration::from_secs(5);
 

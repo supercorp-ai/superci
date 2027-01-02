@@ -13,8 +13,8 @@ pub(super) const REPOS: &str = "gitea:repos:";
 const TRIES: &str = "gitea:tries:";
 /// How often Gitea is asked for those. It sends each event once, and never again.
 const ASKED_MS: u64 = 180_000;
-/// How long a run is looked at again that could not be cancelled, as others of its jobs ran.
-const GIVEN_UP_MS: u64 = 6 * 3_600_000;
+/// How long a run is looked at again that could not be cancelled, as others of its jobs ran, and one waited for to run its job again: six hours.
+const GIVEN_UP_MS: u64 = 21_600_000;
 
 /// How the job a machine is for stands at Gitea.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -208,7 +208,7 @@ impl<'a> ControlPlane<'a> {
     pub(super) async fn gitea_run_again(&self, j: &mut Job, mut r: Rerun, now: u64) -> bool {
         let after = rerun_key(&format!("gitea:{}:{}", j.gitea, r.repo), r.run_id, &r.name);
         let state = async {
-            if now.saturating_sub(r.at_ms) > 6 * 3_600_000 { return Some("not run again: its run was still going six hours later".to_string()) }
+            if now.saturating_sub(r.at_ms) > GIVEN_UP_MS { return Some("not run again: its run was still going six hours later".to_string()) }
             let Some(g) = self.gitea_of(j) else { return Some("not run again: its Gitea is not connected any more".into()) };
             match gitea::run_ended(self.http, g, &r.repo, r.run_id).await {
                 Ok((Some(c), _)) if c == "success" => return Some("not run again: its run passed without it".into()),

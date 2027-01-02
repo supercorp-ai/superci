@@ -24,11 +24,11 @@ use crate::{Now, Result, Said};
 const MINUTE: u64 = 60_000;
 /// When the next sweep is, where nothing asks for one sooner.
 fn in_a_minute() -> u64 { now_ms() + MINUTE }
-/// How soon a sweep that failed is made again; and from when on one that has not ended is said to be stuck.
+/// How soon a sweep that failed is made again; and from when on one that has not ended is said to be stuck: ten minutes.
 const AGAIN_MS: u64 = 10_000;
-const STUCK_MS: u64 = 10 * MINUTE;
-/// How long the token that lets a CI leave for another control plane is good (`superci-control-plane leave`).
-pub const LEAVES_MS: u64 = 60 * MINUTE;
+const STUCK_MS: u64 = 600_000;
+/// How long the token that lets a CI leave for another control plane is good: an hour (`superci-control-plane leave`).
+pub const LEAVES_MS: u64 = 3_600_000;
 /// How many of the things answers left for after them are done at once, for each answer.
 const LEFT_AT_ONCE: usize = 4;
 /// The stack of each thread the control plane runs on. (One that runs out of it ends the whole program, not itself alone.
@@ -376,7 +376,9 @@ pub mod tests {
         db.execute_batch("DROP TRIGGER full;").unwrap();
         here.sweep();
         assert!(here.wrong().is_none());
-        here.swept_ms.store(now_ms() - STUCK_MS - 1, SeqCst);
+        here.swept_ms.store(now_ms() - 9 * MINUTE, SeqCst);
+        assert!(here.wrong().is_none());
+        here.swept_ms.store(now_ms() - 10 * MINUTE - 1, SeqCst);
         assert!(here.wrong().unwrap().contains("for ten minutes"));
         // Its records gone altogether: a request is answered that it could not be.
         db.execute_batch("DROP TABLE settings;").unwrap();
@@ -527,7 +529,9 @@ pub mod tests {
         let here = begun(&f, "https://leaves.test");
         here.records.set(&[(MOVE_TOKEN.into(), Some("m".repeat(32)))]).unwrap();
         assert_eq!(here.config(None).unwrap().move_token, Some("m".repeat(32)));
-        sql(&f, &format!("UPDATE settings SET set_ms = {}", now_ms() - LEAVES_MS));
+        sql(&f, &format!("UPDATE settings SET set_ms = {}", now_ms() - 59 * MINUTE));
+        assert_eq!(here.config(None).unwrap().move_token, Some("m".repeat(32)));
+        sql(&f, &format!("UPDATE settings SET set_ms = {}", now_ms() - 60 * MINUTE));
         assert_eq!(here.config(None).unwrap().move_token, None);
         assert!(here.stops(ENDS_WITHIN));
     }

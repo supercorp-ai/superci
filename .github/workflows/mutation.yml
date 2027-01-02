@@ -128,10 +128,14 @@ jobs:
           # itself goes, and what the share found with it. The tools GitHub has there that nothing here uses go first.)
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           df -h / | tail -1
-          # (And one may take all the memory: the largest process is ended before the machine stops answering.)
+          # (Supercov alone needs 13 GB of the 16 to read what the tests of the whole suite reached: with room beside it.)
+          sudo fallocate -l 16G /mutation-swap && sudo chmod 600 /mutation-swap && sudo mkswap /mutation-swap >/dev/null && sudo swapon /mutation-swap
+          free -g | tail -2
+          # (And one may take all the memory: the largest process is ended before the machine stops answering. Not
+          # Supercov, whose part would end with it.)
           sudo apt-get install -y --no-install-recommends earlyoom >/dev/null
           sudo systemctl stop earlyoom
-          sudo earlyoom -m 6 -s 100 -r 0 --avoid '(^|/)(node|Runner|systemd|dockerd|sshd)' >&2 &
+          sudo earlyoom -m 6 -s 50 -r 0 --avoid '(^|/)(node|supercov|Runner|systemd|dockerd|sshd)' >&2 &
           (
             set +e
             while sleep 20; do
@@ -147,6 +151,8 @@ jobs:
           trap 'kill "$keeper" 2>/dev/null || true; sudo pkill -x earlyoom || true' EXIT
           code=0
           npx -y supercov@latest runs "$RUN" mutants test "$@" -- cargo test --workspace --no-fail-fast > "share/summary-$SHARD.json" || code=$?
+          # (One that was ended says nothing, whatever it ended with.)
+          if [ ! -s "share/summary-$SHARD.json" ]; then echo "::error::This part was ended before it said what it found."; exit 1; fi
           # (What a share out of time reached, kept for a later pass.)
           if (( code != 0 )) || jq -e '(.budget.left // 0) > 0' "share/summary-$SHARD.json" >/dev/null; then
             for file in .supercov/runs/*/strong-mutation.json; do
