@@ -15,7 +15,11 @@ pub fn new(at: &Path) -> Result<std::fs::File> {
 
 /// The same with this in it, on the disk once this returns.
 pub fn write_new(at: &Path, what: &[u8]) -> Result<()> {
-    let mut f = new(at)?;
+    fills(new(at)?, at, what)
+}
+
+/// (One that takes only a part of it, its disk full, is not left behind.)
+fn fills(mut f: std::fs::File, at: &Path, what: &[u8]) -> Result<()> {
     f.write_all(what).and_then(|()| f.sync_all()).map_err(|e| { let _ = std::fs::remove_file(at); format!("{} could not be written: {e}", at.display()) })
 }
 
@@ -37,5 +41,7 @@ pub mod tests {
         assert_eq!(std::fs::read(&at).unwrap(), b"one");
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&at).unwrap().permissions()) & 0o777, 0o600);
+        // One that takes nothing is taken away.
+        assert!(super::fills(std::fs::File::open(&at).unwrap(), &at, b"two").unwrap_err().contains("could not be written") && !at.exists());
     }
 }

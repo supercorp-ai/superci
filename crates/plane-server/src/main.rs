@@ -114,12 +114,13 @@ fn serves(said: &Said) -> Result<()> {
     let records = said.seal().and_then(|seal| Records::make(&said.dir, seal)).map_err(|e| said.copy_said(said.key_said(e)))?;
     let here = here::Here::start(said, records).map_err(|e| said.copy_said(e))?;
     let listener = std::net::TcpListener::bind(&said.listen).map_err(|e| format!("It cannot listen at {}: {e}", said.listen))?;
+    let lets_in = if here.is_nobodys()? { Some(here::lets_one_in(&here.records, &said.at)?) } else { None };
     stops_when_asked(here.clone());
-    println!("SuperCI's control plane {VERSION} is at {} (it listens at {}).", said.at, listener.local_addr().map_or_else(|_| said.listen.clone(), |a| a.to_string()));
+    println!("SuperCI's control plane {VERSION} is at {} (it listens at {}).", said.at, listener.local_addr().map_or(said.listen.clone(), |a| a.to_string()));
     if said.at.starts_with("http://") { eprintln!("Its address is http: keys go to it unprotected. Use https anywhere but on this computer.") }
-    if here.is_nobodys()? { println!("Nobody looks after it yet. On your computer, within an hour:\n\n  {}\n", here::lets_one_in(&here.records, &said.at)?) }
+    if let Some(line) = lets_in { println!("Nobody looks after it yet. On your computer, within an hour:\n\n  {line}\n") }
     let looks = here.clone();
-    std::thread::spawn(move || loop { std::thread::sleep(Duration::from_secs(60)); looks.looks_for_itself(); std::thread::sleep(Duration::from_secs(540)) });
+    std::thread::spawn(move || looks.looks_now_and_then(Duration::from_secs(60), Duration::from_secs(600)));
     door::listens(&here, &listener)
 }
 
@@ -134,7 +135,7 @@ fn stops_when_asked(here: std::sync::Arc<here::Here>) {
         // SAFETY: `_exit` may be called from a signal handler.
         extern "C" fn ends(_: libc::c_int) { if ASKED.swap(true, SeqCst) { unsafe { libc::_exit(0) } } }
         std::thread::spawn(move || {
-            while !ASKED.load(SeqCst) { std::thread::sleep(Duration::from_millis(50)) }
+            loop { std::thread::sleep(Duration::from_millis(50)); if ASKED.load(SeqCst) { break } }
             if !here.stops(here::ENDS_WITHIN) { println!("Stopped while it was still at something: it goes on with that when it starts again.") }
             std::process::exit(0)
         });
@@ -213,7 +214,7 @@ mod tests {
         let f = Folder::new();
         let file = |name: &str, text: &str| { let at = f.0.join(name); std::fs::write(&at, text).unwrap(); at.display().to_string() };
         let of = |more: &[(&str, &str)]| Said::of(&|n| more.iter().find(|(k, _)| *k == n).map(|(_, v)| v.to_string()));
-        assert!(of(&[]).unwrap_err().starts_with("SUPERCI_ADDRESS says where") && of(&[("SUPERCI_ADDRESS", " ")]).is_err());
+        assert!(of(&[]).unwrap_err().starts_with("SUPERCI_ADDRESS says where") && of(&[("SUPERCI_ADDRESS", " ")]).is_err() && of(&[("SUPERCI_ADDRESS", "ci.acme.dev")]).is_err());
         let at = ("SUPERCI_ADDRESS", "https://ci.acme.dev");
         assert_eq!(of(&[at]).unwrap(), Said { at: at.1.into(), dir: "/data".into(), listen: "0.0.0.0:8978".into(), key_file: None, admin_key: None });
         let (long, short) = (file("long", &format!("{}\n", "a".repeat(32))), file("short", "abc"));
@@ -249,6 +250,51 @@ mod tests {
         assert_eq!(run(&f, &[], &["new-key"]), Ok(()));
         std::fs::remove_file(f.0.join("key")).unwrap();
         assert!(run(&f, &[], &["new-key"]).is_ok() && f.0.join("key").exists() && run(&f, &[], &["code"]).is_ok());
+    }
+
+    /// What its file, its key's or its folder keep each of them from is said by it, and nothing is done by halves.
+    #[test]
+    fn what_keeps_a_command_from_its_work_is_said() {
+        let commands = [&["serve"][..], &["code"], &["leave"], &["copy"], &["restore", "a.db"], &["new-key"]];
+        for said in commands { assert!(does(said, &|_| None).unwrap_err().starts_with("SUPERCI_ADDRESS says where"), "{said:?}") }
+        let f = Folder::new();
+        let no = |said: &[&str], why: &str| { let e = run(&f, &[("SUPERCI_LISTEN", "127.0.0.1:0")], said).unwrap_err(); assert!(e.contains(why), "{said:?}: {e}") };
+        let sql = |does: &str| rusqlite::Connection::open(f.0.join(records::FILE)).unwrap().execute_batch(does).unwrap();
+        let s = Said::of(&|n| match n { "SUPERCI_ADDRESS" => Some("https://ci.acme.dev".into()), "SUPERCI_DATA" => Some(f.0.display().to_string()), _ => None }).unwrap();
+        // (A key's file that leads nowhere: there is none, and none can be made there.)
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(f.0.join("no/such/key"), f.0.join("key")).unwrap();
+            no(&[], "could not be written");
+            std::fs::remove_file(f.0.join("key")).unwrap();
+        }
+        Records::make(&f.0, s.seal().unwrap()).unwrap().note("plane_id", "abc").unwrap();
+        sql("CREATE TRIGGER no_code BEFORE INSERT ON records WHEN NEW.key LIKE 'pcode:%' BEGIN SELECT RAISE(ABORT, 'no code'); END; CREATE TRIGGER no_token BEFORE INSERT ON settings BEGIN SELECT RAISE(ABORT, 'no token'); END;");
+        for said in [&["code"][..], &["serve"]] { no(said, "no code") }
+        no(&["leave"], "no token");
+        sql("DROP TRIGGER no_code; INSERT INTO records (key, value) VALUES ('person:gh:1', x'00');");
+        no(&["serve"], "person cannot be opened");
+        sql("DELETE FROM records WHERE key = 'person:gh:1'; UPDATE about SET value = x'00' WHERE name = 'plane_id';");
+        no(&["serve"], "Invalid column type");
+        sql("UPDATE about SET value = 'abc' WHERE name = 'plane_id';");
+        let copy = f.0.join("a.db").display().to_string();
+        assert_eq!(run(&f, &[], &["copy", &copy]), Ok(()));
+        no(&["copy", &copy], "is there already");
+        // Another key, and what the one that is lost sealed does not go.
+        sql("DROP TRIGGER no_token; CREATE TRIGGER stays BEFORE DELETE ON about BEGIN SELECT RAISE(ABORT, 'it stays'); END;");
+        std::fs::write(f.0.join("key"), "o".repeat(40)).unwrap();
+        no(&["new-key"], "it stays");
+        std::fs::write(f.0.join("key"), "short").unwrap();
+        for said in [&["code"][..], &["new-key"]] { no(said, "is too short") }
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(f.0.join("key")).unwrap();
+            std::os::unix::fs::symlink(f.0.join("no/such/key"), f.0.join("key")).unwrap();
+            no(&["new-key"], "could not be written");
+        }
+        // A folder that is none.
+        let file = f.0.join("a.db").display().to_string();
+        assert!(run(&f, &[("SUPERCI_DATA", &file)], &["serve"]).unwrap_err().contains("cannot be written"));
     }
 
     #[test]

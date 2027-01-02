@@ -90,8 +90,9 @@ pub fn puts_back(dir: &Path, copy: &Path, seal: Seal) -> Result<Option<PathBuf>>
     let done = looked.and_then(|()| {
         let at = dir.join(records::FILE);
         let was = at.exists().then(|| makes_folder(dir).map(|f| f.join("before-the-restore.db"))).transpose()?;
-        // (With what SQLite keeps beside it, which belongs to that file alone.)
-        for more in ["-wal", "-shm", ""] {
+        // (With what SQLite keeps beside it, which belongs to that file alone. The file first: where it does not go, all of it
+        // is still in its place.)
+        for more in ["", "-wal", "-shm"] {
             let of = |p: &Path| PathBuf::from(format!("{}{more}", p.display()));
             if let Some(was) = &was { let _ = std::fs::remove_file(of(was)); if of(&at).exists() { std::fs::rename(of(&at), of(was)).map_err(not(&of(&at)))? } }
         }
@@ -151,6 +152,14 @@ mod tests {
         r.note("version", "0.0.1").unwrap();
         before_another_version(&f.0, &r).unwrap();
         assert_eq!(r.about("version").unwrap().as_deref(), Some(VERSION));
+        // Nor where something else has the copy's name; and nothing half made is left.
+        std::fs::remove_file(folder(&f.0)).unwrap();
+        std::fs::create_dir_all(folder(&f.0).join(format!("before-{VERSION}.db"))).unwrap();
+        r.note("version", "0.0.1").unwrap();
+        before_another_version(&f.0, &r).unwrap();
+        assert!(r.about("version").unwrap().as_deref() == Some(VERSION) && there(&f) == [format!("before-{VERSION}.db")]);
+        rusqlite::Connection::open(f.0.join(records::FILE)).unwrap().execute_batch("DROP TABLE about;").unwrap();
+        assert!(before_another_version(&f.0, &r).is_err());
     }
 
     #[test]
@@ -177,5 +186,52 @@ mod tests {
         let g = Folder::new();
         assert_eq!(puts_back(&g.0, &was, key()).unwrap(), None);
         assert_eq!(jobs(&g), 2, "what was written last is not in it");
+    }
+
+    /// A copy that is not whole, or cannot be read to its end, is not put in the place of what is there.
+    #[test]
+    fn a_copy_that_is_not_whole_changes_nothing() {
+        let f = Folder::new();
+        let r = make(&f);
+        block_on(r.put_many((0..3_000).map(|i| (format!("job:{i:06}"), "x".repeat(200), None)).collect())).unwrap();
+        r.set(&[(MOVE_TOKEN.into(), Some("t".into()))]).unwrap();
+        let g = Folder::new();
+        let good = asked_for(&f.0, &r, Some(&g.0.join("good.db")), 0).unwrap();
+        let mine = |g: &Folder| { let to = g.0.join("its.db"); std::fs::copy(&good, &to).unwrap(); to };
+        let no = |copy: &Path, why: &str| {
+            let e = puts_back(&f.0, copy, key()).unwrap_err();
+            assert!(e.contains(why), "{why}: {e}");
+            assert!(block_on(Records::open(&f.0, key()).unwrap().list("job:")).unwrap().len() == 3_000 && !f.0.join("restoring").exists());
+        };
+        let its = mine(&g);
+        let mut bytes = std::fs::read(&its).unwrap();
+        let half = bytes.len() / 2;
+        bytes[half..half + 20_000].fill(0xAA);
+        std::fs::write(&its, bytes).unwrap();
+        no(&its, records::DAMAGED);
+        for (sql, why) in [("UPDATE about SET value = x'00' WHERE name = 'plane_id';", "the control plane's database"), ("DROP TABLE settings;", "no such table")] {
+            let its = mine(&g);
+            rusqlite::Connection::open(&its).unwrap().execute_batch(sql).unwrap();
+            no(&its, why);
+        }
+        let its = mine(&g);
+        std::fs::create_dir(g.0.join("its.db-wal")).unwrap();
+        no(&its, "its.db");
+        // Where what is there cannot be put aside, it stays as it is, with what was written last.
+        block_on(r.delete("job:000000")).unwrap();
+        block_on(r.put("job:last", "x".into())).unwrap();
+        std::fs::create_dir_all(folder(&f.0).join("before-the-restore.db")).unwrap();
+        no(&good, "plane.db");
+        assert_eq!(block_on(Records::open(&f.0, key()).unwrap().get("job:last")).unwrap().as_deref(), Some("x"));
+        std::fs::remove_dir_all(folder(&f.0)).unwrap();
+        std::fs::write(folder(&f.0), "a file").unwrap();
+        no(&good, "could not be made");
+        // One whose program ended well has nothing beside it.
+        std::fs::remove_file(folder(&f.0)).unwrap();
+        r.settles().unwrap();
+        drop(r);
+        for more in ["-wal", "-shm"] { let _ = std::fs::remove_file(f.0.join(format!("plane.db{more}"))); }
+        assert!(puts_back(&f.0, &good, key()).unwrap().is_some());
+        assert_eq!(block_on(Records::open(&f.0, key()).unwrap().get("job:last")).unwrap(), None);
     }
 }

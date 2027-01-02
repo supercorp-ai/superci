@@ -284,6 +284,13 @@ impl Here {
 
     /// Something from another network was answered: its address leads here.
     pub fn is_heard(&self) { if !self.heard.swap(true, SeqCst) { *lock(&self.unreached) = None } }
+    /// Looks for itself now and then, for as long as it runs.
+    pub fn looks_now_and_then(&self, first: Duration, then: Duration) { let mut wait = first; while self.goes_on_for(wait) { self.looks_for_itself(); wait = then } }
+    /// Waits so long, or until it ends: whether it still runs.
+    fn goes_on_for(&self, wait: Duration) -> bool {
+        let _next = self.wakes.wait_timeout_while(lock(&self.next), wait, |_| !self.ends.load(SeqCst));
+        !self.ends.load(SeqCst)
+    }
     /// Looks whether its public address leads here, until something came from outside. (From some networks a server cannot
     /// reach its own address, and others can: it is said in the log as what it is, a look from here.)
     pub fn looks_for_itself(&self) {
@@ -322,7 +329,7 @@ fn all_told(r: &Response) -> Result<()> {
 pub fn lets_one_in(records: &Records, at: &str) -> Result<String> { block_on(keeps::new_code(records, now_ms())).map(|code| format!("npx @superci/cli join {at} --code={code}")) }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use io::Store;
 
@@ -333,7 +340,7 @@ mod tests {
     fn said(f: &Folder, url: &str) -> Said { Said::of(&|n| match n { "SUPERCI_ADDRESS" => Some(url.to_string()), "SUPERCI_DATA" => Some(f.0.display().to_string()), _ => None }).unwrap() }
     fn records(f: &Folder) -> Records { Records::make(&f.0, Seal::of(&"k".repeat(32)).unwrap()).unwrap() }
     fn started(f: &Folder, url: &str) -> Result<Arc<Here>> { Here::start(&said(f, url), records(f)) }
-    fn begun(f: &Folder, url: &str) -> Arc<Here> { started(f, url).unwrap() }
+    pub fn begun(f: &Folder, url: &str) -> Arc<Here> { started(f, url).unwrap() }
     fn until(holds: impl Fn() -> bool) -> bool { let end = Instant::now() + Duration::from_secs(20); loop { if holds() { return true } if Instant::now() > end { return false } std::thread::sleep(Duration::from_millis(20)) } }
     /// Somebody at an address here, who answers each request with the next of these, word for word; and what was asked.
     fn talks(answers: Vec<Vec<u8>>) -> (String, std::sync::mpsc::Receiver<String>) {
@@ -432,7 +439,13 @@ mod tests {
         here.looks_for_itself();
         here.is_heard();
         assert_eq!(here.unreached(), None);
-        assert!(here.stops(ENDS_WITHIN));
+        // (Now and then, until it ends.)
+        here.heard.store(false, SeqCst);
+        std::thread::scope(|s| {
+            let looks = s.spawn(|| here.looks_now_and_then(Duration::from_millis(1), Duration::from_millis(20)));
+            assert!(until(|| here.unreached().is_some()) && !looks.is_finished());
+            assert!(here.stops(ENDS_WITHIN));
+        });
     }
 
     /// A start that its file stops midway is said as that, and none runs.
@@ -444,6 +457,8 @@ mod tests {
         for name in ["plane_id", "version", "at"] { no_note(&f, name); no(&f, &format!("no note of {name}")) }
         sql(&f, "DROP TRIGGER no; CREATE TRIGGER no BEFORE INSERT ON records BEGIN SELECT RAISE(ABORT, 'no record'); END;");
         no(&f, "no record");
+        sql(&f, "INSERT INTO about (name, value) VALUES ('plane_id', x'00');");
+        no(&f, "Invalid column type");
         // One damaged in what it keeps, while what it is called can still be read.
         let h = Folder::new();
         let r = records(&h);
@@ -479,6 +494,15 @@ mod tests {
         let asks = |key: &str| here.answers(Request::new("GET", "https://whose.test/config").with_header("authorization", &format!("Bearer {key}"))).0.status;
         assert_eq!((here.is_nobodys().unwrap(), asks(&"s".repeat(32)), asks(&"t".repeat(32))), (false, 200, 401));
         assert!(here.stops(ENDS_WITHIN));
+        // People alone, who sign in: theirs. And where its file does not say, it is not taken for nobody's.
+        let here = begun(&f, "https://whose.test");
+        let person: people::Person = serde_json::from_value(json!({ "id": "gh:1", "name": "Ada", "role": "admin" })).unwrap();
+        block_on(io::put_json(&*here.records, "person:gh:1", &person)).unwrap();
+        assert!(!here.is_nobodys().unwrap());
+        sql(&f, "ALTER TABLE records RENAME TO gone;");
+        assert!(here.is_nobodys().is_err());
+        sql(&f, "ALTER TABLE settings RENAME TO gone_too;");
+        assert!(here.is_nobodys().is_err() && here.stops(ENDS_WITHIN));
     }
 
     /// The token to leave with is good for an hour from when it was made here.

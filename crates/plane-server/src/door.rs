@@ -1,6 +1,6 @@
 //! Where it listens: each connection is one request, within what one may be and a time, so that a stranger who sends much
 //! or keeps connections open leaves room for everybody else.
-use std::net::{IpAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -26,17 +26,18 @@ static DOOR: Room = Room::of(AT_ONCE, OF_ONE);
 static LONG: Room = Room::of(LONG_AT_ONCE, LONG_AT_ONCE);
 
 /// Answers whoever comes, until the program ends.
-pub fn listens(here: &Arc<Here>, listener: &TcpListener) -> ! {
-    loop {
-        // (No room for another connection now: a moment later there is.)
-        let Ok((stream, peer)) = listener.accept() else { std::thread::sleep(Duration::from_millis(50)); continue };
-        // (A connection from this computer or a private network is a proxy's: whoever asks through it is counted once it says from where.)
-        let from = network(&peer.ip().to_string());
-        let Some(all) = DOOR.takes("") else { continue };
-        let Some(its) = of_network(&DOOR, &from) else { continue };
-        let here = here.clone();
-        let _ = std::thread::Builder::new().stack_size(STACK).spawn(move || { let _taken = (all, its); one(&here, &DOOR, &LONG, stream, peer.ip(), from) });
-    }
+pub fn listens(here: &Arc<Here>, listener: &TcpListener) -> ! { loop { comes(here, &DOOR, listener.accept()) } }
+
+/// One more connection: answered beside the others, or closed at once where there is no room for it.
+fn comes(here: &Arc<Here>, door: &'static Room, came: std::io::Result<(TcpStream, SocketAddr)>) {
+    // (This computer has no room for another connection now: a moment later it has.)
+    let Ok((stream, peer)) = came else { return std::thread::sleep(Duration::from_millis(50)) };
+    // (A connection from this computer or a private network is a proxy's: whoever asks through it is counted once it says from where.)
+    let from = network(&peer.ip().to_string());
+    let Some(all) = door.takes("") else { return };
+    let Some(its) = of_network(door, &from) else { return };
+    let here = here.clone();
+    let _ = std::thread::Builder::new().stack_size(STACK).spawn(move || { let _taken = (all, its); one(&here, door, &LONG, stream, peer.ip(), from) });
 }
 
 /// A place for one of that network; where that is not known, only all of them together are counted.
@@ -77,4 +78,68 @@ fn one(here: &Here, door: &Room, long: &Room, mut stream: TcpStream, peer: IpAdd
     // (Whoever asked has the whole answer, and goes on.)
     drop((stream, its, longs));
     here.goes_on(left);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::tests::Folder;
+    use crate::here::tests::begun;
+    use crate::here::ENDS_WITHIN;
+    use std::io::{Read, Write};
+
+    /// A connection as it is at both its ends, with this said already.
+    fn says(what: &str) -> (TcpStream, TcpStream) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut theirs = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        theirs.write_all(what.as_bytes()).unwrap();
+        (theirs, l.accept().unwrap().0)
+    }
+    fn hears(mut theirs: TcpStream) -> String { let mut s = String::new(); let _ = theirs.read_to_string(&mut s); s }
+    const HEALTH: &str = "GET /health HTTP/1.1\r\nhost: door.test\r\nx-forwarded-for: 198.51.100.7\r\n\r\n";
+
+    /// Somebody who comes without a proxy is counted by where they come from, whatever they say of it.
+    #[test]
+    fn whoever_comes_directly_is_known_by_their_own_address() {
+        static OPEN: Room = Room::of(9, 1);
+        static FULL: Room = Room::of(0, 9);
+        let f = Folder::new();
+        let here = begun(&f, "https://door.test");
+        let stranger: SocketAddr = "203.0.113.5:4000".parse().unwrap();
+        let comes_to = |door: &'static Room, what: &str| { let (theirs, ours) = says(what); comes(&here, door, Ok((ours, stranger))); hears(theirs) };
+        assert!(comes_to(&OPEN, HEALTH).contains(" 200 "));
+        {
+            // (What they say of another network takes none of its places.)
+            let _other = OPEN.takes("198.51.100.7").unwrap();
+            let mut answered = String::new();
+            // (Their last one is given back just after its answer.)
+            for _ in 0..100 { answered = comes_to(&OPEN, HEALTH); if !answered.is_empty() { break } std::thread::sleep(Duration::from_millis(20)) }
+            assert!(answered.contains(" 200 "), "{answered}");
+        }
+        let _theirs = loop { if let Some(p) = OPEN.takes("203.0.113.5") { break p } std::thread::sleep(Duration::from_millis(10)) };
+        assert_eq!((comes_to(&OPEN, HEALTH), comes_to(&FULL, HEALTH)), (String::new(), String::new()));
+        // One that did not come after all is nobody's.
+        comes(&here, &OPEN, Err(std::io::Error::other("too many open files")));
+        assert!(here.stops(ENDS_WITHIN));
+    }
+
+    /// A long one waits for one before it to be taken in, and is.
+    #[test]
+    fn a_long_one_waits_for_its_turn() {
+        let (door, long) = (Room::of(9, 9), Room::of(1, 1));
+        let f = Folder::new();
+        let here = begun(&f, "https://door.test");
+        let (theirs, ours) = says(&format!("POST /webhook HTTP/1.1\r\nhost: door.test\r\ncontent-length: {}\r\n\r\n", EVENT_LONG + 1));
+        let before = long.takes("").unwrap();
+        std::thread::scope(|s| {
+            let answers = s.spawn(|| one(&here, &door, &long, ours, "127.0.0.1".parse().unwrap(), String::new()));
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!answers.is_finished());
+            drop(before);
+            let mut sends = theirs.try_clone().unwrap();
+            s.spawn(move || sends.write_all(&vec![b'a'; EVENT_LONG + 1]));
+            assert!(hears(theirs).contains(" 401 "));
+        });
+        assert!(here.stops(ENDS_WITHIN));
+    }
 }

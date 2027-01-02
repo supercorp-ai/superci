@@ -77,8 +77,10 @@ fn opened_now(at: &Path) -> rusqlite::Result<Connection> {
 
 /// Does one thing to them, its statement kept ready for the next time. How many it changed.
 fn does(c: &Connection, sql: &str, with: impl rusqlite::Params) -> rusqlite::Result<usize> { c.prepare_cached(sql)?.execute(with) }
-/// Names and values, as many as there are.
-fn pairs(c: &Connection, sql: &str, with: impl rusqlite::Params) -> rusqlite::Result<Vec<(String, Kept)>> { c.prepare_cached(sql)?.query_map(with, |r| r.try_into())?.collect() }
+/// What there is of them, a row each.
+fn rows<T>(c: &Connection, sql: &str, with: impl rusqlite::Params) -> rusqlite::Result<Vec<T>> where T: for<'r> TryFrom<&'r rusqlite::Row<'r>, Error = rusqlite::Error> { c.prepare_cached(sql)?.query_map(with, |r| T::try_from(r))?.collect() }
+/// Does several things to them: all of it, or none.
+fn whole<T>(c: &Connection, does: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<T>) -> rusqlite::Result<T> { c.unchecked_transaction().and_then(|t| does(&t).and_then(|done| t.commit().map(|()| done))) }
 
 impl Records {
     /// Whether there is a control plane in this folder.
@@ -108,7 +110,7 @@ impl Records {
 
     /// Whether the key is the one that sealed what is in it: found before anything is done with it.
     fn with_its_key(self) -> Result<Records> {
-        let mine = self.seal.seals("about", SEALED, SEALED)?;
+        let mine = self.seal.seals("about", SEALED, SEALED);
         // (Of two that come to a new one at once, one writes it and both go by that.)
         let its: Kept = {
             let c = lock(&self.writes);
@@ -121,18 +123,15 @@ impl Records {
     /// settings and records went.
     pub fn without_the_sealed(dir: &Path, seal: Seal) -> Result<(usize, usize)> {
         let r = Records::opens(dir, seal)?;
-        let gone = r.write(|c| {
-            let t = c.unchecked_transaction()?;
+        let gone = r.write(|c| whole(c, |t| {
             let gone = (t.execute("DELETE FROM settings WHERE typeof(value) = 'blob'", [])?, t.execute("DELETE FROM records WHERE typeof(value) = 'blob'", [])?);
-            t.execute("DELETE FROM about WHERE name = ?1", [SEALED])?;
-            t.commit()?;
-            Ok(gone)
-        })?;
+            t.execute("DELETE FROM about WHERE name = ?1", [SEALED]).map(|_| gone)
+        }))?;
         r.with_its_key().map(|_| gone)
     }
 
     /// A value as it is kept in its place, and as it was given.
-    fn kept(&self, key: &str, value: String) -> Result<Kept> { if is_open(key, &value) { Ok(Kept::Text(value)) } else { self.seal.seals(RECORDS, key, &value).map(Kept::Blob) } }
+    fn kept(&self, key: &str, value: String) -> Kept { if is_open(key, &value) { Kept::Text(value) } else { Kept::Blob(self.seal.seals(RECORDS, key, &value)) } }
     fn given(&self, table: &str, name: &str, kept: Kept) -> Result<String> {
         match kept { Kept::Text(t) => Ok(t), Kept::Blob(b) => self.seal.opens(table, name, &b), _ => Err(format!("{}: a value that is neither text nor sealed", self.at.display())) }
     }
@@ -146,7 +145,11 @@ impl Records {
     }
 
     /// Everything written so far is put into the one file, so that the file alone is all of it once the server has stopped.
-    pub fn settles(&self) -> Result<()> { self.write(|c| c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))) }
+    /// (Somebody else at it just then keeps that from being done, and SQLite says so in its answer alone.)
+    pub fn settles(&self) -> Result<()> {
+        let busy = self.write(|c| c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0)))?;
+        if busy == 0 { Ok(()) } else { Err(format!("what was written last stays beside {} for now: another program is at it", self.at.display())) }
+    }
 
     /// A whole copy of it as it is now, while it goes on being used. Only where there is nothing yet.
     pub fn copy_to(&self, to: &Path) -> Result<()> {
@@ -169,23 +172,16 @@ impl Records {
     // ---- Settings: each by the name it has as a secret in a cloud (`GITHUB_APP`, `DEVICE_KEY_…`)
 
     pub fn settings(&self) -> Result<Vec<(String, String, u64)>> {
-        let all = self.read(|c| c.prepare_cached("SELECT name, value, set_ms FROM settings ORDER BY name")?.query_map([], |r| r.try_into())?.collect::<rusqlite::Result<Vec<(String, Kept, u64)>>>())?;
+        let all = self.read(|c| rows::<(String, Kept, u64)>(c, "SELECT name, value, set_ms FROM settings ORDER BY name", []))?;
         all.into_iter().map(|(name, v, at)| self.given(SETTINGS, &name, v).map(|v| (name, v, at))).collect()
     }
     /// Each of these written, or (none) taken away: all of them, or none.
     pub fn set(&self, changes: &[(String, Option<String>)]) -> Result<()> {
         let now = Now.now_ms();
-        let changes = changes.iter().map(|(name, value)| value.as_ref().map(|v| self.seal.seals(SETTINGS, name, v)).transpose().map(|v| (name, v))).collect::<Result<Vec<_>>>()?;
-        self.write(|c| {
-            let t = c.unchecked_transaction()?;
-            for (name, value) in &changes {
-                match value {
-                    Some(v) => t.execute("INSERT INTO settings (name, value, set_ms) VALUES (?1, ?2, ?3) ON CONFLICT (name) DO UPDATE SET value = ?2, set_ms = ?3", params![name, v, now])?,
-                    None => t.execute("DELETE FROM settings WHERE name = ?1", [name])?,
-                };
-            }
-            t.commit()
-        })
+        self.write(|c| whole(c, |t| changes.iter().try_for_each(|(name, value)| match value {
+            Some(v) => t.execute("INSERT INTO settings (name, value, set_ms) VALUES (?1, ?2, ?3) ON CONFLICT (name) DO UPDATE SET value = ?2, set_ms = ?3", params![name, self.seal.seals(SETTINGS, name, v), now]),
+            None => t.execute("DELETE FROM settings WHERE name = ?1", [name]),
+        }.map(|_| ()))))
     }
 
     // ---- What the server itself notes of it
@@ -199,7 +195,7 @@ impl Records {
 #[async_trait(?Send)]
 impl Keeps for Records {
     async fn set(&self, changes: &[(String, Option<String>)]) -> io::Result<()> { Records::set(self, changes) }
-    async fn names(&self) -> io::Result<Vec<(String, u64)>> { self.read(|c| c.prepare_cached("SELECT name, set_ms FROM settings ORDER BY name")?.query_map([], |r| r.try_into())?.collect()) }
+    async fn names(&self) -> io::Result<Vec<(String, u64)>> { self.read(|c| rows(c, "SELECT name, set_ms FROM settings ORDER BY name", [])) }
 }
 
 /// A record written whatever was there.
@@ -208,12 +204,12 @@ const PUT: &str = "INSERT INTO records (key, value, until) VALUES (?1, ?2, ?3) O
 #[async_trait(?Send)]
 impl io::Store for Records {
     async fn get(&self, key: &str) -> io::Result<Option<String>> { self.raw(key)?.map(|v| self.given(RECORDS, key, v)).transpose() }
-    async fn put(&self, key: &str, value: String) -> io::Result<()> { let v = self.kept(key, value)?; self.write(|c| does(c, PUT, params![key, v, None::<u64>])).map(|_| ()) }
-    async fn put_until(&self, key: &str, value: String, until_ms: u64) -> io::Result<()> { let v = self.kept(key, value)?; self.write(|c| does(c, PUT, params![key, v, until_ms])).map(|_| ()) }
+    async fn put(&self, key: &str, value: String) -> io::Result<()> { let v = self.kept(key, value); self.write(|c| does(c, PUT, params![key, v, None::<u64>])).map(|_| ()) }
+    async fn put_until(&self, key: &str, value: String, until_ms: u64) -> io::Result<()> { let v = self.kept(key, value); self.write(|c| does(c, PUT, params![key, v, until_ms])).map(|_| ()) }
     async fn put_if_absent(&self, key: &str, value: String) -> io::Result<bool> { self.swap_until(key, None, value, None).await }
     async fn swap(&self, key: &str, was: Option<&str>, value: String) -> io::Result<bool> { self.swap_until(key, was, value, None).await }
     async fn swap_until(&self, key: &str, was: Option<&str>, value: String, until_ms: Option<u64>) -> io::Result<bool> {
-        let v = self.kept(key, value)?;
+        let v = self.kept(key, value);
         let Some(was) = was else { return self.write(|c| does(c, "INSERT INTO records (key, value, until) VALUES (?1, ?2, ?3) ON CONFLICT (key) DO NOTHING", params![key, v, until_ms])).map(|n| n == 1) };
         // (The same sealed twice is not the same bytes: what is there is opened to be compared, and written over only as
         // long as it is still those bytes.)
@@ -223,15 +219,14 @@ impl io::Store for Records {
     }
     /// (All of them, or none.)
     async fn put_many(&self, records: Vec<(String, String, Option<u64>)>) -> io::Result<()> {
-        let records = records.into_iter().map(|(key, value, until)| self.kept(&key, value).map(|v| (key, v, until))).collect::<Result<Vec<_>>>()?;
-        self.write(|c| c.unchecked_transaction().and_then(|t| records.iter().try_for_each(|(key, value, until)| does(&t, PUT, params![key, value, until]).map(|_| ())).and_then(|()| t.commit())))
+        self.write(|c| whole(c, |t| records.into_iter().try_for_each(|(key, value, until)| { let v = self.kept(&key, value); does(t, PUT, params![key, v, until]).map(|_| ()) })))
     }
     async fn delete(&self, key: &str) -> io::Result<()> { self.write(|c| does(c, "DELETE FROM records WHERE key = ?1", [key])).map(|_| ()) }
     async fn list(&self, prefix: &str) -> io::Result<Vec<(String, String)>> {
-        self.all_given(RECORDS, self.read(|c| pairs(c, "SELECT key, value FROM records WHERE key >= ?1 AND key < ?2 ORDER BY key", [prefix, &format!("{prefix}{LAST}")]))?)
+        self.all_given(RECORDS, self.read(|c| rows(c, "SELECT key, value FROM records WHERE key >= ?1 AND key < ?2 ORDER BY key", [prefix, &format!("{prefix}{LAST}")]))?)
     }
     async fn list_last(&self, prefix: &str, n: usize) -> io::Result<Vec<(String, String)>> {
-        let mut last = self.read(|c| pairs(c, "SELECT key, value FROM records WHERE key >= ?1 AND key < ?2 ORDER BY key DESC LIMIT ?3", params![prefix, format!("{prefix}{LAST}"), n]))?;
+        let mut last = self.read(|c| rows(c, "SELECT key, value FROM records WHERE key >= ?1 AND key < ?2 ORDER BY key DESC LIMIT ?3", params![prefix, format!("{prefix}{LAST}"), n]))?;
         last.reverse();
         self.all_given(RECORDS, last)
     }
@@ -320,6 +315,15 @@ mod tests {
         let other = Connection::open(f.0.join(FILE)).unwrap();
         other.execute_batch("BEGIN EXCLUSIVE; CREATE TABLE x (y);").unwrap();
         assert!(open(&f).err().unwrap().contains("database is locked"));
+        // For a moment only: asked again, though SQLite says at once that it is locked.
+        other.execute_batch("ROLLBACK; BEGIN IMMEDIATE;").unwrap();
+        std::thread::scope(|s| {
+            let opens = s.spawn(|| open(&f).map(|r| r.broken()));
+            std::thread::sleep(Duration::from_millis(500));
+            assert!(!opens.is_finished(), "it did not wait");
+            other.execute_batch("ROLLBACK").unwrap();
+            assert_eq!(opens.join().unwrap(), Ok(None));
+        });
     }
 
     #[test]
@@ -356,6 +360,12 @@ mod tests {
         let (file, wal) = (f.0.join(FILE), f.0.join("plane.db-wal"));
         let s = make(&f);
         block_on(s.put("job:1", "a".into())).unwrap();
+        // (While somebody else writes, what was written last stays beside the file, and that is said.)
+        let other = Connection::open(&file).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(s.settles().unwrap_err().contains("another program is at it"));
+        other.execute_batch("ROLLBACK").unwrap();
+        drop(other);
         s.settles().unwrap();
         assert_eq!(std::fs::metadata(&wal).map_or(0, |m| m.len()), 0);
         let g = Folder::new();
@@ -380,13 +390,15 @@ mod tests {
         assert!(block_on(s.put_many(vec![("job:2".into(), "b".into(), None), ("job:3".into(), "c".into(), None)])).unwrap_err().contains("not this one"));
         assert_eq!(block_on(s.list("")).unwrap(), kv(&[("job:1", "a")]));
         // (Asked with more than it has room for.)
-        assert!(s.read(|c| pairs(c, "SELECT key, value FROM records WHERE key = ?1", ["a", "b"])).is_err());
+        assert!(s.read(|c| rows::<(String, Kept)>(c, "SELECT key, value FROM records WHERE key = ?1", ["a", "b"])).is_err());
         s.write(|c| c.execute_batch("DROP TABLE records; DROP TABLE settings;")).unwrap();
         let no = |said: Result<()>| assert!(said.as_ref().is_err_and(|e| e.starts_with("the control plane's database: ")), "{said:?}");
         block_on(async {
             no(s.get("a").await.map(|_| ()));
             no(s.put("a", "b".into()).await);
             no(s.put_if_absent("a", "b".into()).await.map(|_| ()));
+            no(s.swap("a", Some("b"), "c".into()).await.map(|_| ()));
+            no(s.names().await.map(|_| ()));
             no(s.list("").await.map(|_| ()));
             no(s.list_last("", 1).await.map(|_| ()));
             no(s.expire(1).await.map(|_| ()));
@@ -443,7 +455,8 @@ mod tests {
         // A sealed one put in another's place does not pass for it.
         s.write(|c| c.execute_batch("UPDATE records SET value = (SELECT value FROM records WHERE key = 'run:1') WHERE key = 'identity'; INSERT INTO records (key, value) VALUES ('job:2', 5), ('job:3', x'00');")).unwrap();
         assert_eq!(block_on(s.get("identity")).unwrap_err(), "identity cannot be opened with this key");
-        assert!(block_on(s.list("job:")).is_err());
+        assert!(block_on(s.list("job:")).is_err() && block_on(s.swap("identity", Some("signing-key-3"), "x".into())).is_err());
+        assert!(s.given(RECORDS, "job:2", Kept::Integer(5)).unwrap_err().contains("neither text nor sealed"));
     }
 
     /// Another key opens none of it, and that is said before anything is done; with the sealed taken away it goes on.
@@ -457,6 +470,15 @@ mod tests {
         let other = || Seal::of(&"o".repeat(32)).unwrap();
         assert_eq!(Records::open(&f.0, other()).err().as_deref(), Some(OTHER_KEY));
         assert!(open(&f).is_ok(), "the wrong key changed something");
+        // (All of it goes, or nothing: what its file does not let go keeps the rest too.)
+        for table in ["records", "settings", "about"] {
+            open(&f).unwrap().write(|c| c.execute_batch(&format!("CREATE TRIGGER no BEFORE DELETE ON {table} BEGIN SELECT RAISE(ABORT, 'nothing of {table}'); END;"))).unwrap();
+            assert!(Records::without_the_sealed(&f.0, other()).unwrap_err().contains(&format!("nothing of {table}")));
+            let s = open(&f).unwrap();
+            assert!(said(&s).len() == 1 && block_on(s.get("identity")).unwrap().as_deref() == Some("k"));
+            s.write(|c| c.execute_batch("DROP TRIGGER no")).unwrap();
+        }
+        assert!(Records::without_the_sealed(&f.0.join("none"), other()).unwrap_err().contains("cannot be opened"));
         assert_eq!(Records::without_the_sealed(&f.0, other()).unwrap(), (1, 1));
         let s = Records::open(&f.0, other()).unwrap();
         assert_eq!((said(&s), block_on(s.list("")).unwrap()), (vec![], kv(&[("job:1", "{}"), ("person:gh:1", "{}")])));
@@ -474,6 +496,9 @@ mod tests {
         assert!(names.iter().map(|(n, _)| n.as_str()).eq(["LABELS", "NAME"]) && names.iter().all(|(_, at)| (before..=Now.now_ms()).contains(at)));
         s.write(|c| c.execute_batch("CREATE TRIGGER no BEFORE INSERT ON settings WHEN NEW.name = 'MACHINE' BEGIN SELECT RAISE(ABORT, 'not this one'); END;")).unwrap();
         assert!(block_on(Keeps::set(&s, &[("NAME".into(), None), ("MACHINE".into(), Some("x".into()))])).unwrap_err().contains("not this one"));
+        s.write(|c| c.execute_batch("CREATE TRIGGER stays BEFORE DELETE ON settings BEGIN SELECT RAISE(ABORT, 'it stays'); END;")).unwrap();
+        assert!(block_on(Keeps::set(&s, &[("LABELS".into(), Some("x".into())), ("NAME".into(), None)])).unwrap_err().contains("it stays"));
+        block_on(Keeps::set(&s, &[])).unwrap();
         assert_eq!(said(&s), kv(&[("LABELS", "ci"), ("NAME", "AcmeCI")]));
     }
 }

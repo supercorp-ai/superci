@@ -49,20 +49,21 @@ impl Seal {
         Seal::of(&text).ok_or_else(|| "no key could be made".into())
     }
 
-    pub fn seals(&self, table: &str, name: &str, value: &str) -> Result<Vec<u8>> {
+    pub fn seals(&self, table: &str, name: &str, value: &str) -> Vec<u8> {
         let nonce = random_bytes(NONCE);
-        let sealed = self.0.encrypt(&nonce_of(&nonce)?, Payload { msg: value.as_bytes(), aad: &place(table, name) }).map_err(|_| format!("{name} could not be sealed"))?;
-        Ok([&[BEGINS][..], &nonce, &sealed].concat())
+        let sealed = self.0.encrypt(&nonce_of(&nonce), Payload { msg: value.as_bytes(), aad: &place(table, name) }).expect("a value is shorter than the 256 GB this seals");
+        [&[BEGINS][..], &nonce, &sealed].concat()
     }
 
     pub fn opens(&self, table: &str, name: &str, sealed: &[u8]) -> Result<String> {
         let opened = sealed.split_first().filter(|(begins, _)| **begins == BEGINS).and_then(|(_, rest)| rest.split_at_checked(NONCE))
-            .and_then(|(nonce, rest)| self.0.decrypt(&nonce_of(nonce).ok()?, Payload { msg: rest, aad: &place(table, name) }).ok());
+            .and_then(|(nonce, rest)| self.0.decrypt(&nonce_of(nonce), Payload { msg: rest, aad: &place(table, name) }).ok());
         opened.and_then(|o| String::from_utf8(o).ok()).ok_or_else(|| format!("{} cannot be opened with this key", shown(name)))
     }
 }
 
-fn nonce_of(bytes: &[u8]) -> Result<XNonce> { XNonce::try_from(bytes).map_err(|_| "a nonce of another length".into()) }
+/// (Of `NONCE` bytes, as both who call it have them.)
+fn nonce_of(bytes: &[u8]) -> XNonce { let mut nonce = XNonce::default(); nonce.copy_from_slice(bytes); nonce }
 
 /// A record's kind, for what is said of it: what follows is somebody's (a repository's name, a token).
 fn shown(name: &str) -> &str { name.split(':').next().unwrap_or_default() }
@@ -88,17 +89,17 @@ mod tests {
     #[test]
     fn a_value_opens_in_its_own_place_with_its_own_key_only() {
         let key = Seal::of(&"k".repeat(32)).unwrap();
-        let sealed = key.seals("settings", "NAME", "AcmeCI ✓").unwrap();
+        let sealed = key.seals("settings", "NAME", "AcmeCI ✓");
         assert_eq!(key.opens("settings", "NAME", &sealed).unwrap(), "AcmeCI ✓");
-        assert!(key.seals("settings", "NAME", "AcmeCI ✓").unwrap() != sealed, "the same twice says that it is the same");
+        assert!(key.seals("settings", "NAME", "AcmeCI ✓") != sealed, "the same twice says that it is the same");
         let mut changed = sealed.clone();
         *changed.last_mut().unwrap() ^= 1;
         let other = Seal::of(&"o".repeat(32)).unwrap();
         for (not, why) in [(key.opens("settings", "LABELS", &sealed), "another's place"), (key.opens("records", "NAME", &sealed), "another table"), (other.opens("settings", "NAME", &sealed), "another key"), (key.opens("settings", "NAME", &changed), "changed"),
             (key.opens("settings", "NAME", &sealed[..20]), "cut short"), (key.opens("settings", "NAME", &[]), "nothing"), (key.opens("settings", "NAME", &[&[9], &sealed[1..]].concat()), "another way")] { assert!(not.is_err(), "{why}") }
         // (What is not text is none of ours.)
-        let odd = key.0.encrypt(&nonce_of(&[7; NONCE]).unwrap(), Payload { msg: b"\xff", aad: &place("settings", "NAME") }).unwrap();
-        assert!(key.opens("settings", "NAME", &[&[BEGINS][..], &[7; NONCE], &odd].concat()).is_err() && nonce_of(b"short").is_err());
+        let odd = key.0.encrypt(&nonce_of(&[7; NONCE]), Payload { msg: b"\xff", aad: &place("settings", "NAME") }).unwrap();
+        assert!(key.opens("settings", "NAME", &[&[BEGINS][..], &[7; NONCE], &odd].concat()).is_err());
         // What is said of one names its kind alone.
         assert_eq!(key.opens("records", "rjob:a-token-of-somebodys", &[]).unwrap_err(), "rjob cannot be opened with this key");
     }
@@ -106,12 +107,12 @@ mod tests {
     #[test]
     fn the_key_is_any_text_that_is_long_enough_and_made_once() {
         assert!(Seal::of(&"k".repeat(31)).is_none() && Seal::of(&format!("  {}\n", "k".repeat(31))).is_none());
-        let sealed = Seal::of(&"k".repeat(32)).unwrap().seals("a", "b", "c").unwrap();
+        let sealed = Seal::of(&"k".repeat(32)).unwrap().seals("a", "b", "c");
         assert_eq!(Seal::of(&format!("{}\n", "k".repeat(32))).unwrap().opens("a", "b", &sealed).unwrap(), "c");
         let f = crate::files::tests::Folder::new();
         let file = at(&f.0, None);
         assert!(file.ends_with("key") && at(&f.0, Some(Path::new("/run/secrets/key"))) == Path::new("/run/secrets/key") && Seal::read(&file).unwrap().is_none());
-        let sealed = Seal::make(&file).unwrap().seals("a", "b", "c").unwrap();
+        let sealed = Seal::make(&file).unwrap().seals("a", "b", "c");
         assert_eq!(Seal::read(&file).unwrap().unwrap().opens("a", "b", &sealed).unwrap(), "c");
         assert!(Seal::make(&file).is_err(), "a key in use was written over");
         std::fs::write(&file, "short").unwrap();
