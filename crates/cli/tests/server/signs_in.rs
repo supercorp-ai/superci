@@ -478,7 +478,8 @@ fn what_cannot_be_signed_in_with_is_said_where_it_is_set_up() {
     let refuses = std::sync::Arc::new(AtomicBool::new(false));
     let (mut server, home) = (Server::behind(&served, &refuses), computer(&served));
     did(&home, &["join", &server.at, &format!("--code={}", server.code()), "--workspace=default", "--no-browser"]);
-    let (_open, link) = dashboard_with(&home, &[("SUPERCI_PAUSE_MS", "1"), ("SUPERCI_VIEWS_S", "0")]);
+    // (And one that does not answer now is not shown as it was for a minute more.)
+    let (_open, link) = dashboard_with(&home, &[("SUPERCI_PAUSE_MS", "1"), ("SUPERCI_VIEWS_S", "0"), ("SUPERCI_LAST_GOOD_S", "0")]);
     let sends = |path: &str, fields: &[(&str, &str)]| { let (status, _, body) = post(&link, path, fields); (status, words(&body)) };
     let put = |with: &str, at: &str, its: (&str, &str)| sends("/signins/put", &[("with", with), ("at", at), ("client_id", its.0), ("client_secret", its.1)]);
     let no = |(status, said): (u16, String), why: &str| assert!(status == 400 && said.contains("Nothing has changed") && said.contains(why), "{why}: {status} {said}");
@@ -589,13 +590,14 @@ fn a_server_signed_in_to_beside_a_ci_in_aws_leaves_it_in_use() {
     assert!(said.contains(&format!("The control plane (Your server · {}) no longer takes this computer's key.", server.at.trim_start_matches("http://"))) && said.contains("no longer takes this machine's key."), "{said}");
     assert_eq!(keys(), 1);
 
-    // A dashboard opened with it there: that key is made anew for the one in AWS alone.
+    // Before any dashboard was opened: with the server there too, that key is made anew for the one in AWS alone.
     let home = common::signed_in(&served);
-    assert!(joins(&served, &server, &home, "ann", &["--workspace=default"]).0);
     assert!(!folder(&home, "default").starts_with(superci::cloudflare::FOLDER_KEY));
+    assert!(joins(&served, &server, &home, "ann", &["--workspace=default"]).0);
+    assert!(renewed(&home), "its folder's key is the old one still");
+    assert_eq!((of_servers(&home), handed()), (it_is.clone(), 1));
     let (_open, link) = dashboard(&home);
-    words_of(&link, deployments);
-    assert!(renewed(&home), "its folder's key is the old one still: {}", words_of(&link, deployments));
+    assert!(comes_to(|| words_of(&link, deployments).contains("Your server · 127.0.0.1:")), "{}", words_of(&link, deployments));
     assert_eq!((of_servers(&home), handed()), (it_is, 1));
     drop((_open, link));
     // And the one in use there is what a team's dashboard is served of.

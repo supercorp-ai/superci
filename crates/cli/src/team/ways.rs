@@ -284,7 +284,7 @@ mod tests {
     }
 
     /// Turned away with nothing said of what was asked: that is told from a no, as long as the code is still good; after
-    /// it, the same is asked three times.
+    /// it, the same is asked three times. (A renewal that GitLab fails at is asked for once more.)
     #[test]
     fn a_service_that_is_busy_is_told_from_one_that_says_no() {
         let busy = |who: &str, status: u16| Not::Busy(format!("{who} is busy (it answered {status}), and lets nobody in for a moment."));
@@ -293,7 +293,7 @@ mod tests {
             assert_eq!(app().came(&http, "https://ci.acme.dev", "x", None, 1_000).unwrap_err(), busy("GitHub", status));
             assert_eq!(made(&http, None, "abcdefgh12").err(), Some(busy("GitHub", status)));
             assert_eq!(lab().came(&http, "https://ci.acme.dev", By::Renewal("r")).unwrap_err(), busy("GitLab", status));
-            assert_eq!(http.asked.borrow().len(), 3);
+            assert_eq!(http.asked.borrow().len(), if status == 500 { 4 } else { 3 });
             let http = Says::new(vec![("access_token", 200, json!({ "access_token": "t" })), ("/oauth/token", 200, json!({ "access_token": "a" })), ("/user", status, json!({ "message": "Down" })), ("/oauth/userinfo", status, json!({ "message": "Down" }))]);
             assert_eq!(app().came(&http, "https://ci.acme.dev", "x", None, 1_000).unwrap_err(), Not::Said("GitHub did not say who you are: Down.".into()));
             assert_eq!(lab().came(&http, "https://ci.acme.dev", By::Renewal("r")).unwrap_err(), Not::Said("GitLab did not say who you are: Down.".into()));

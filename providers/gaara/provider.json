@@ -4,35 +4,30 @@
   "name": "Gaara",
   "type": "runner-service",
   "website": "https://gaara.sh",
-  "notes": "Two ways. Its CI, by a label: private repositories only, an organization's or a personal account's: no public repository, no pull request from a fork; a paid plan, and credit bought beside it: the plan's own balance and free credit pay for no CI job; a job names one of its labels and no other. Its sandboxes, by an API key: any repository, paid from the plan's balance, then credit. Neither runs a job that uses Docker, services or a container.",
+  "notes": "Two ways, both paid from the plan's balance, at the same price. Its CI, by a label: private repositories only, an organization's or a personal account's: no public repository, no pull request from a fork; a paid plan; a job names one of its labels and no other. Its sandboxes, by an API key: any repository, on its Free plan too. Neither runs a job that uses Docker, services or a container.",
   "github_app": "gaara-ci",
   "runs_from_a_computer": false,
   "spend_cap": "provider-stops",
   "sources": {
     "ci": {
       "url": "https://docs.gaara.sh/ci/",
-      "read_on": "2027-01-01",
-      "quote": "Only this credit pays for CI, not your plan balance and not free credit. … Small gaara-2v 2 4 GB 25 GB $0.00025 Every paid plan … Medium gaara-4v 4 8 GB 50 GB $0.0005 Every paid plan … Large gaara-8v 8 16 GB 100 GB $0.001 Pro, Scale … You pay by the second, from when the sandbox opens until it’s deleted. A sandbox that got no job from GitHub costs nothing. If your credit runs out or you reach your monthly spending limit, running jobs stop. … Jobs that use Docker, services or container don’t run on Gaara. … Pull requests from forks and public repositories don’t run on Gaara. … Starter runs 25 jobs at once, Pro 75 and Scale 250. More jobs wait. … A job runs up to 6 hours."
-    },
-    "plans": {
-      "url": "https://docs.gaara.sh/plans/",
-      "read_on": "2027-01-01",
-      "quote": "You can add it while you have a paid plan. … enter another whole number of dollars from $5 to $100,000."
+      "read_on": "2027-01-02",
+      "quote": "CI jobs use the hours of your plan. A Medium job uses Medium hours, like a sandbox. … Small gaara-2v 2 4 GB 25 GB Every paid plan … Medium gaara-4v or gaara 4 8 GB 50 GB Every paid plan … Large gaara-8v 8 16 GB 100 GB Pro, Scale … Jobs that use Docker, services or container don’t run on Gaara. … Pull requests from forks and public repositories don’t run on Gaara. … Your plan sets how many jobs and sandboxes run at once, together: 60 Medium or 120 Small with Starter, 200 Medium or 400 Small with Pro and 625 Medium or 1,250 Small with Scale. A Large counts as 2 Medium. More jobs wait and start by themselves. … A job runs up to 6 hours. … We count by the second, from when the sandbox opens until it’s deleted. A sandbox that got no job from GitHub doesn’t count. When your plan balance is used up, running jobs stop, unless you still have credit."
     },
     "llms": {
       "url": "https://gaara.sh/llms.txt",
-      "read_on": "2027-01-01",
-      "quote": "Machine: Ubuntu 24.04 with Python 3.12, Node.js 26, git, gcc, make, curl and jq. … VMs have no Docker. … Starter: $10 a month. … Pro: $50 a month. … Scale: $250 a month."
+      "read_on": "2027-01-02",
+      "quote": "Machine: Ubuntu 24.04 with Python 3.12, Node.js 26, git, gcc, make, curl and jq. … VMs have no Docker. … Free: $0 a month. It needs a card. We don’t charge it. … They can run for 5 hours a day in total … Starter: $5 a month, only for the first 100 people. $10 of plan balance … Pro: $50 a month. $55 of plan balance … Scale: $125 a month. $150 of plan balance"
     },
     "sandboxes": {
       "url": "https://docs.gaara.sh/cpu-sandboxes/",
       "read_on": "2027-01-02",
-      "quote": "Small small 2 4 GB 25 GB $0.009 $0.011 … Medium default 4 8 GB 50 GB $0.018 $0.022 … Large large 8 16 GB 100 GB $0.036 $0.044 … With Free, you can create only Small, with 20 GB of disk."
+      "quote": "Small small 2 4 GB 25 GB $0.009 … Medium default 4 8 GB 50 GB $0.018 … Large large 8 16 GB 100 GB $0.036"
     },
     "pricing": {
       "url": "https://docs.gaara.sh/plans/",
       "read_on": "2027-01-02",
-      "quote": "We count the exact time and don’t round it up. There’s no minimum charge for a run. … Plan balance – $10 $52.50 $275 … At once, all Small 2 120 400 1,250 … Starts a minute 20 20 45 90 … Longest run without a break 5 hours a day 24 hours 72 hours 7 days"
+      "quote": "We count the exact time and don’t round it up. There’s no minimum charge for a run. … A month $0 $10, or $5 for the first 100 people $50 $125 … Plan balance – $10 $55 $150 … At once, all Small 2 120 400 1,250 … Longest run without a break 5 hours a day 24 hours 72 hours 7 days … While your VMs and CI jobs run, your plan balance goes down at the price of their size. … If you still have credit, it’s used after your plan balance: an hour then costs $0.011 for Small, $0.022 for Medium and $0.044 for Large. … What needs a paid plan. Medium VMs, Large VMs, GPU sandboxes , GitHub CI jobs and Harbor ."
     }
   },
   "offerings": [
@@ -96,31 +91,31 @@
     {
       "id": "free",
       "name": "Free",
-      "from": "2027-01-01",
+      "from": "2027-01-02",
       "source": "llms",
-      "notes": "Sandboxes only, and small ones: 2 at once, 5 hours a day together, a card on the account; no CI jobs."
+      "notes": "Small sandboxes only: 2 in all, 5 hours a day together, a card on the account; no CI jobs."
     },
     {
       "id": "starter",
       "name": "Starter",
       "default": true,
-      "from": "2027-01-01",
+      "from": "2027-01-02",
       "source": "llms",
-      "notes": "The least a CI job needs. 60 medium sandboxes at once, $10 of balance a month."
+      "notes": "The least a CI job needs. $10 of balance a month, for sandboxes and CI jobs: about 555 hours of 4 vCPU."
     },
     {
       "id": "pro",
       "name": "Pro",
-      "from": "2027-01-01",
+      "from": "2027-01-02",
       "source": "llms",
-      "notes": "200 medium sandboxes at once, $52.50 of balance a month."
+      "notes": "$55 of balance a month, for sandboxes and CI jobs: about 3,055 hours of 4 vCPU."
     },
     {
       "id": "scale",
       "name": "Scale",
-      "from": "2027-01-01",
+      "from": "2027-01-02",
       "source": "llms",
-      "notes": "625 medium sandboxes at once, $275 of balance a month."
+      "notes": "$150 of balance a month, for sandboxes and CI jobs: about 8,333 hours of 4 vCPU."
     }
   ],
   "fees": [
@@ -132,9 +127,9 @@
       "where": {
         "plan": "starter"
       },
-      "from": "2027-01-01",
-      "source": "llms",
-      "notes": "Its balance pays for sandboxes, not for CI jobs."
+      "from": "2027-01-02",
+      "source": "pricing",
+      "notes": "$5 for the first 100 people. Its balance pays for sandboxes and CI jobs."
     },
     {
       "fee": "plan",
@@ -144,21 +139,21 @@
       "where": {
         "plan": "pro"
       },
-      "from": "2027-01-01",
-      "source": "llms",
-      "notes": "Its balance pays for sandboxes, not for CI jobs."
+      "from": "2027-01-02",
+      "source": "pricing",
+      "notes": "Its balance pays for sandboxes and CI jobs."
     },
     {
       "fee": "plan",
-      "amount": "250",
+      "amount": "125",
       "per": "month",
       "billed": "monthly",
       "where": {
         "plan": "scale"
       },
-      "from": "2027-01-01",
-      "source": "llms",
-      "notes": "Its balance pays for sandboxes, not for CI jobs."
+      "from": "2027-01-02",
+      "source": "pricing",
+      "notes": "Its balance pays for sandboxes and CI jobs."
     }
   ],
   "prices": [
@@ -167,30 +162,33 @@
         "offering": "gaara-2v"
       },
       "meter": "machine",
-      "per": "minute",
-      "amount": "0.00025",
-      "from": "2027-01-01",
-      "source": "ci"
+      "per": "hour",
+      "amount": "0.009",
+      "from": "2027-01-02",
+      "source": "pricing",
+      "notes": "From the plan's balance; from credit, where there is some once that is used up: $0.011."
     },
     {
       "where": {
         "offering": "gaara-4v"
       },
       "meter": "machine",
-      "per": "minute",
-      "amount": "0.0005",
-      "from": "2027-01-01",
-      "source": "ci"
+      "per": "hour",
+      "amount": "0.018",
+      "from": "2027-01-02",
+      "source": "pricing",
+      "notes": "From the plan's balance; from credit, where there is some once that is used up: $0.022."
     },
     {
       "where": {
         "offering": "gaara-8v"
       },
       "meter": "machine",
-      "per": "minute",
-      "amount": "0.001",
-      "from": "2027-01-01",
-      "source": "ci"
+      "per": "hour",
+      "amount": "0.036",
+      "from": "2027-01-02",
+      "source": "pricing",
+      "notes": "From the plan's balance; from credit, where there is some once that is used up: $0.044."
     },
     {
       "where": {
@@ -214,8 +212,8 @@
       "per": "hour",
       "amount": "0.011",
       "from": "2027-01-02",
-      "source": "sandboxes",
-      "notes": "From credit, once the plan's balance is used up."
+      "source": "pricing",
+      "notes": "From credit (a promotion code's), once the plan's balance is used up."
     },
     {
       "where": {
@@ -239,8 +237,8 @@
       "per": "hour",
       "amount": "0.022",
       "from": "2027-01-02",
-      "source": "sandboxes",
-      "notes": "From credit, once the plan's balance is used up."
+      "source": "pricing",
+      "notes": "From credit (a promotion code's), once the plan's balance is used up."
     },
     {
       "where": {
@@ -264,8 +262,8 @@
       "per": "hour",
       "amount": "0.044",
       "from": "2027-01-02",
-      "source": "sandboxes",
-      "notes": "From credit, once the plan's balance is used up."
+      "source": "pricing",
+      "notes": "From credit (a promotion code's), once the plan's balance is used up."
     }
   ],
   "billing": [
@@ -294,12 +292,32 @@
   "free": [
     {
       "kind": "none",
-      "requires": [
-        "credit-balance"
-      ],
-      "from": "2027-01-01",
+      "from": "2027-01-02",
       "source": "ci",
-      "notes": "CI jobs need a paid plan, from $10 a month, and bought credit, $5 at least. The free plan runs none."
+      "notes": "CI jobs need a paid plan, from $10 a month ($5 for the first 100 people). The free plan runs sandboxes alone (the row below)."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "machine",
+          "per": "hour",
+          "amount": "5"
+        }
+      ],
+      "resets": "day",
+      "per": "user",
+      "requires": [
+        "card"
+      ],
+      "where": {
+        "plan": "free",
+        "product": "sandbox"
+      },
+      "on_exceed": "pause",
+      "from": "2027-01-02",
+      "source": "pricing",
+      "notes": "Hours a day of a sandbox of 2 vCPU and 4 GB, two of them at once at most. Its card is not charged."
     }
   ],
   "limits": [
@@ -312,45 +330,37 @@
       "where": {
         "plan": "starter"
       },
-      "concurrent_jobs": 25,
+      "concurrent_cpus": 240,
       "largest_cpus": 4,
       "largest_memory_gb": 8,
       "on_exceed": "queue",
-      "from": "2027-01-01",
-      "source": "ci"
+      "from": "2027-01-02",
+      "source": "ci",
+      "notes": "60 jobs of 4 vCPU at once, or 120 of 2, CI jobs and sandboxes together; sandboxes go first."
     },
     {
       "where": {
         "plan": "pro"
       },
-      "concurrent_jobs": 75,
+      "concurrent_cpus": 800,
       "largest_cpus": 8,
       "largest_memory_gb": 16,
       "on_exceed": "queue",
-      "from": "2027-01-01",
-      "source": "ci"
+      "from": "2027-01-02",
+      "source": "ci",
+      "notes": "200 jobs of 4 vCPU at once, 400 of 2, or 100 of 8, CI jobs and sandboxes together; sandboxes go first."
     },
     {
       "where": {
         "plan": "scale"
       },
-      "concurrent_jobs": 250,
+      "concurrent_cpus": 2500,
       "largest_cpus": 8,
       "largest_memory_gb": 16,
       "on_exceed": "queue",
-      "from": "2027-01-01",
-      "source": "ci"
-    }
-  ],
-  "packs": [
-    {
-      "unit": "usd",
-      "min_amount": "5",
-      "max_amount": "100000",
-      "auto_refill": true,
-      "from": "2027-01-01",
-      "source": "plans",
-      "notes": "Bought credit does not expire."
+      "from": "2027-01-02",
+      "source": "ci",
+      "notes": "625 jobs of 4 vCPU at once, 1,250 of 2, or 312 of 8, CI jobs and sandboxes together; sandboxes go first."
     }
   ]
 }

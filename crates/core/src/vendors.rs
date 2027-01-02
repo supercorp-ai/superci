@@ -554,7 +554,7 @@ mod tests {
         assert_eq!([named("gaara-8v"), named("gaara"), named("gaara-16v")], [Some(("gaara", "gaara-8v", 8, 16)), Some(("gaara", "gaara-4v", 4, 8)), None]);
         // By the second: 90 seconds of 4 CPUs are a minute and a half.
         let m = gaara.machine(&spec("superci/cpu=4"), false, at).unwrap();
-        assert!((gaara.billed_minutes(m, 90_000, at) - 1.5).abs() < 1e-9 && (gaara.usd(m, 90_000, at) - 0.00075).abs() < 1e-9);
+        assert!((gaara.billed_minutes(m, 90_000, at) - 1.5).abs() < 1e-9 && (gaara.usd(m, 90_000, at) - 0.00045).abs() < 1e-9);
         assert_eq!((gaara.free_words(at), gaara.longest_min(at), gaara.app), ("none".to_string(), 360, Some("gaara-ci")));
     }
 
