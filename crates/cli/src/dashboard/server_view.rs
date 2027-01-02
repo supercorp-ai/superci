@@ -77,7 +77,13 @@ impl Dashboard {
         if !ends && asked.iter().any(|(_, takes)| takes.is_none()) { return }
         // (One that takes this computer no more is let in to with a code, see `lets_in`.)
         let servers: Vec<Plane> = asked.into_iter().filter(|(_, takes)| *takes == Some(true)).map(|(p, _)| p).collect();
-        let others: Vec<Plane> = self.planes.iter().filter(|p| !matches!(p, Plane::Seen { .. } | Plane::Server { .. }) && self.keyed.contains(p.plane_id())).cloned().collect();
+        // (Those in a cloud that have the old one: as noted here, or, where a command is finding them all again, each that
+        // does not say it takes it no more. Left out, one of them would be handed the new one alone, or none at all.)
+        let others: Vec<Plane> = thread::scope(|s| {
+            let clouds = self.planes.iter().filter(|p| !matches!(p, Plane::Seen { .. } | Plane::Server { .. }));
+            let hs: Vec<_> = clouds.map(|p| { let (old, noted) = (&old, self.keyed.contains(p.plane_id())); s.spawn(move || (noted || cloudflare::refused(p.url(), old).is_none()).then(|| p.clone())) }).collect();
+            hs.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
+        });
         if servers.is_empty() || (!ends && !others.iter().all(|p| self.signed_in_at(p))) { return }
         let (new, name) = (folder_key(), key_name(server_plane::KEY_DAYS));
         let writer = self.writer();

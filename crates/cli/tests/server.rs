@@ -500,6 +500,16 @@ fn a_key_is_renewed_at_a_server_and_in_a_cloud_or_at_neither() {
     assert!(until(&k["key"]["name"]) > now() + 88 * DAY && in_aws().contains(&name) && there().contains(&name), "{name}: {:?} {:?}", in_aws(), there());
     did(&home, &["status"]);
 
+    // One in AWS that takes the old one no more keeps nobody from a new one, and is handed it too.
+    let (before, gone, name) = (folder(&home, "default"), format!("superci-folder-{}", "e".repeat(48)), format!("DEVICE_KEY_{}_GONE", now() + 40 * DAY));
+    assert_eq!(server.asks(&before, "POST", "/config", json!({ &name: superci_core::crypto::sha256_hex(format!("{gone}\n{}", server.at).as_bytes()) })).0, 200);
+    let mut k = kept(&home, "default");
+    k["key"] = json!({ "name": name, "value": gone, "planes": [server.id()] });
+    keeps(&home, "default", &k);
+    did(&home, &["status"]);
+    let name = kept(&home, "default")["key"]["name"].as_str().unwrap().to_string();
+    assert!(!name.ends_with("_GONE") && in_aws().contains(&name) && there().contains(&name), "{name}: {:?} {:?}", in_aws(), there());
+
     // About to end, the one that takes it goes on with it, and the other is let in to again with a code.
     left(3, "E");
     refusing(true);
