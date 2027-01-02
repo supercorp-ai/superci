@@ -4388,12 +4388,16 @@ impl<'a> ControlPlane<'a> {
         github::job_status(self.http, &app.api(), &token, &ev.repo, ev.job_id).await.is_ok_and(|s| matches!(s.as_str(), "in_progress" | "completed"))
     }
 
+    /// What a job asks for, by its label as it is read now, and whose job it is. (A label that says something none has: nothing.)
+    pub(super) fn asked_by(&self, j: &Job) -> Option<Spec> {
+        self.config.parse_taken(&j.label).and_then(|said| said.ok()).map(|label| Spec { gitlab: j.on_gitlab(), gitea: j.on_gitea(), ..self.config.machine_for(&label) })
+    }
+
     /// The rows a job may run on, as its queue's order has them, each with the machine it would have there and its
     /// price (AWS at its standard prices in us-east-1: no AWS call while a page is read).
     async fn estimate_rows(&self, j: &Job) -> Result<Vec<crate::estimate::Row>> {
         use crate::estimate::{Cost, Place, Row};
-        let Some(Ok(label)) = self.config.parse_taken(&j.label) else { return Ok(vec![]) };
-        let spec = Spec { gitlab: j.on_gitlab(), gitea: j.on_gitea(), ..self.config.machine_for(&label) };
+        let Some(spec) = self.asked_by(j) else { return Ok(vec![]) };
         let Ok(queue) = self.config.queue_for(spec.queue.as_deref()) else { return Ok(vec![]) };
         let aws = self.aws_connection().await?.is_some_and(|a| a.connected);
         let now = self.clock.now_ms();
@@ -5039,10 +5043,10 @@ impl<'a> ControlPlane<'a> {
     async fn again_said(&self, j: &Job) -> &'static str {
         let (_, again) = lost_said(self.config.records.provider_of(&j.cloud));
         if self.config.records.provider_of(&j.cloud) != "aws" { return again }
-        let spec = Spec { gitlab: j.on_gitlab(), gitea: j.on_gitea(), ..self.config.parse_taken(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_default() };
+        let spec = self.asked_by(j).unwrap_or_default();
         // (Its queue gone meanwhile: none of its rows, and it is said as any job lost is.)
         let queue = self.config.queue_for(spec.queue.as_deref()).unwrap_or_default();
-        match self.place((j.provider != "local").then_some(j.repo.as_str()), &queue, &spec, j.on_gitlab(), true, &SpotOut::default(), false, &[], None, (!j.on_gitlab() && !j.on_gitea()).then_some(j.public), Comes::Else).await {
+        match self.place((j.provider != "local").then_some(j.repo.as_str()), &queue, &spec, j.on_gitlab(), true, &SpotOut::default(), false, &[], None, j.sized_public(), Comes::Else).await {
             Ok(Placement::Run(places, _)) if places.iter().any(|(c, _, _)| self.config.records.aws_spot(c)) => "on a spot machine again as nothing else in the order can run it",
             _ => again,
         }
@@ -5100,7 +5104,6 @@ impl<'a> ControlPlane<'a> {
         true
     }
 
-    /// Whether other jobs' GPU machines are up in AWS now (then a quota refusal means it is full, not that it is 0).
     /// How many other jobs of this control plane have a machine in AWS now, and how many had one until two minutes
     /// ago (AWS counts a machine against the account's limits a little longer than it runs).
     async fn aws_machines_up(&self, account: &str, job_id: u64) -> (usize, usize) {
@@ -5110,6 +5113,7 @@ impl<'a> ControlPlane<'a> {
         (jobs.iter().filter(theirs).filter(|j| active(j)).count(), jobs.iter().filter(theirs).filter(|j| !active(j) && j.ended_ms.is_some_and(|e| now.saturating_sub(e) < 120_000)).count())
     }
 
+    /// Whether other jobs' GPU machines are up in that AWS account now (then a quota refusal means it is full, not that it is 0).
     async fn gpu_machines_up(&self, account: &str, job_id: u64) -> bool {
         let jobs: Vec<Job> = self.live_jobs().await.unwrap_or_default().into_iter().map(|(_, j)| j).collect();
         jobs.iter().any(|j| j.job_id != job_id && self.config.records.account_of(&j.cloud) == account && active(j) && self.config.parse_taken(&j.label).and_then(|s| s.ok()).is_some_and(|s| s.gpu.is_some()))

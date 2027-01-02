@@ -797,6 +797,11 @@ mod tests {
         assert_eq!(failed(&Answers(|r| answer(200, if r.url.ends_with("=success") { serde_json::json!([{ "status_code": 302, "delivered_at": "2026-09-21T00:00:02Z" }, { "status_code": 202, "delivered_at": "2026-09-21T00:00:01Z" }]) } else {
             serde_json::json!([{ "guid": "g-4", "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" }, { "id": 5, "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" },
                 { "id": 6, "guid": "g-6", "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" }]) })), 0).unwrap(), (vec![of(6)], Some(1_789_948_801_000)));
+        // A page that ends at the very moment that is asked for: the next may have more of it, and is read.
+        let two = Answers(|r| if r.url.contains("cursor=v1_6") { answer(200, serde_json::json!([{ "id": 5, "guid": "g-5", "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" }])) } else {
+            answer(200, serde_json::json!([{ "id": 6, "guid": "g-6", "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" }])).map(|a| a.with_header("link", "<https://api.github.com/app/hook/deliveries?per_page=100&cursor=v1_6>; rel=\"next\"")) });
+        let all = failed(&two, 1_789_948_800_000).unwrap().0;
+        assert_eq!(all.iter().map(|u| u.id).collect::<Vec<_>>(), [5, 6]);
         assert!(app_token(&app("not a key".into()), 1_790_000_000_000).is_err() && app_token(&app(String::new()), 1_790_000_000_000) == Ok(String::new()));
         assert!(failed(&Answers(|_| answer(502, serde_json::json!({ "message": "Server Error" }))), 0).unwrap_err().contains("502"));
         // (A server that takes neither question is asked once each way, and what it said is said.)

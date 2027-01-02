@@ -206,6 +206,8 @@ fn a_computers_key_there_is_renewed_before_it_ends() {
     };
     let keys = |s: &Server| s.names(&home, "acme").into_iter().filter(|n| n.starts_with("DEVICE_KEY_")).collect::<Vec<_>>();
 
+    // (The first it joined is the one in use; the second is beside it.)
+    assert_eq!(kept(&home, "acme")["plane"]["Server"]["url"], one.at);
     // Enough is left: it stays.
     let name = left(85, &[&one, &two]);
     did(&home, &["status"]);
@@ -218,9 +220,20 @@ fn a_computers_key_there_is_renewed_before_it_ends() {
     for _ in 0..3 { did(&home, &["status"]); }
     assert_eq!((kept(&home, "acme")["key"]["name"].as_str(), keys(&one)), (Some(name.as_str()), vec![name.clone()]));
 
+    // Another SuperCI on this computer renews it in the same moment: this one waits for that, takes what it made, and makes none.
+    two.starts();
+    let renewing = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(home.join("workspaces/acme/.renewing")).unwrap();
+    renewing.lock().unwrap();
+    let mut beside = command(&home).arg("status").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1_500));
+    let name = left(85, &[&one, &two]);
+    renewing.unlock().unwrap();
+    assert!(beside.wait().unwrap().success());
+    assert_eq!(kept(&home, "acme")["key"]["name"], name);
+    left(40, &[&one, &two]);
+
     // Both answer: each has the new one, also the one that was away. (The old one ends by itself: a command that runs
     // with it goes on.)
-    two.starts();
     let was = folder(&home, "acme");
     did(&home, &["status"]);
     let k = kept(&home, "acme");
@@ -449,6 +462,8 @@ fn a_key_is_renewed_at_a_server_and_in_a_cloud_or_at_neither() {
     let (server, home) = (Server::behind(&served, &refuses), common::signed_in(&served));
     let words = did(&home, &["join", &server.at, &format!("--code={}", server.code()), "--workspace=default", "--no-browser"]);
     assert!(words.contains(&format!("superci planes move {}", server.id())), "{words}");
+    // (The one in AWS is still the one in use.)
+    assert!(kept(&home, "default")["plane"]["Server"].is_null(), "{}", kept(&home, "default")["plane"]);
     // (The key it had was one of before each had its own.)
     assert!(folder(&home, "default").starts_with("superci-folder-"));
     let (_open, link) = dashboard(&home);
@@ -522,6 +537,25 @@ fn a_key_is_renewed_at_a_server_and_in_a_cloud_or_at_neither() {
     refusing(false);
     did(&home, &["join", &server.at, &format!("--code={}", server.code()), "--workspace=default", "--no-browser"]);
     assert_eq!(server.asks(&folder(&home, "default"), "GET", "/config", json!({})).0, 200);
+
+    // About to end, with AWS not signed in to: the server's is renewed all the same.
+    let signed_in = kept(&home, "default");
+    let mut out = signed_in.clone();
+    out.as_object_mut().unwrap().remove("aws");
+    keeps(&home, "default", &out);
+    let name = left(3, "F");
+    said(&home, &["status"]);
+    let mut k = kept(&home, "default");
+    assert!(k["key"]["name"] != name && until(&k["key"]["name"]) > now() + 88 * DAY && k["key"]["planes"] == json!([server.id()]), "{}", k["key"]);
+
+    // A server that takes this computer no more (a code lets it in again) is no reason to make a key for the cloud alone.
+    k["aws"] = signed_in["aws"].clone();
+    keeps(&home, "default", &k);
+    let name = left(40, "G");
+    let gone = Value::Object(there().into_iter().map(|n| (n, Value::Null)).collect());
+    assert_eq!(server.asks(&folder(&home, "default"), "POST", "/config", gone).0, 200);
+    said(&home, &["status"]);
+    assert_eq!(kept(&home, "default")["key"]["name"], name);
 
     // (The only one there is, and it takes none now: as it was.)
     let alone = computer(&served);

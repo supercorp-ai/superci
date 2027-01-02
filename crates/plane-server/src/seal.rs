@@ -92,6 +92,12 @@ mod tests {
         let sealed = key.seals("settings", "NAME", "AcmeCI ✓");
         assert_eq!(key.opens("settings", "NAME", &sealed).unwrap(), "AcmeCI ✓");
         assert!(key.seals("settings", "NAME", "AcmeCI ✓") != sealed, "the same twice says that it is the same");
+        // (By a number of its own each time, written before it: with one and the same for all, two values tell of each other.)
+        let same = key.seals("settings", "NAME", "AcmeCI ✓");
+        assert!(same[1..1 + NONCE] != sealed[1..1 + NONCE] && same[1 + NONCE..] != sealed[1 + NONCE..]);
+        let mut numbered = sealed.clone();
+        numbered[1] ^= 1;
+        assert!(key.opens("settings", "NAME", &numbered).is_err());
         let mut changed = sealed.clone();
         *changed.last_mut().unwrap() ^= 1;
         let other = Seal::of(&"o".repeat(32)).unwrap();

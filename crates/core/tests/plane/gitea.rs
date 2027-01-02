@@ -85,9 +85,10 @@ impl Lab {
 
 fn run_of(id: u64, branch: &str, status: &str) -> Value { j!({ "id": id, "event": "push", "path": format!("ci.yml@refs/heads/{branch}"), "head_sha": "abc", "status": status, "conclusion": if status == "completed" { "failure" } else { "" } }) }
 
-fn event(job: &Value) -> Request {
+fn event(job: &Value) -> Request { event_signed(job, SECRET) }
+fn event_signed(job: &Value, secret: &str) -> Request {
     let body = j!({ "action": job["status"], "workflow_job": job, "repository": { "full_name": "acme/app" } }).to_string();
-    let signature = hex(&hmac_sha256(SECRET.as_bytes(), body.as_bytes()));
+    let signature = hex(&hmac_sha256(secret.as_bytes(), body.as_bytes()));
     Request::new("POST", &format!("{PLANE_URL}/gitea/webhook")).with_header("x-gitea-event", "workflow_job").with_header("x-gitea-signature", &signature).with_body(body)
 }
 
@@ -297,8 +298,12 @@ fn a_lost_job_is_run_again_once_its_run_is_over_or_it_is_said_why_not() {
     not("its branch has a newer run of its workflow (6)", said(T, true, &|l| { l.runs.borrow_mut().extend([(3, run_of(3, "main", "completed")), (4, run_of(4, "other", "in_progress")), (5, run_of(5, "main", "completed")), (6, run_of(6, "main", "in_progress"))]) }));
     not("its run is gone", said(T, true, &|l| l.says.borrow_mut().push(("GET", "/actions/runs/3", 404))));
     not("not run again: Gitea POST /repos/acme/app/actions/runs/3/jobs/1/rerun: 403", said(T, true, &|l| l.says.borrow_mut().push(("POST", "/rerun", 403))));
+    // (Six hours to the moment are not over yet.)
+    assert_eq!(said(T + MINUTE - 6 * 3_600_000, true, &|_| {}).0, "asked");
     // Gitea not answering, either time: asked again the next minute.
     for (method, part) in [("GET", "/actions/runs/3"), ("POST", "/rerun")] {
+        let (w, _) = after(T, true, &|l| l.says.borrow_mut().push((method, part, 500)));
+        assert_eq!(w.wakes.0.borrow().last(), Some(&MINUTE), "{part}");
         assert_eq!(said(T, true, &|l| l.says.borrow_mut().push((method, part, 500))), ("pending".into(), String::new(), false), "{part}");
     }
     // Asked: queued again, it is not put on a spot machine this time, and the note of it is gone.
@@ -339,8 +344,9 @@ fn a_machine_that_began_nothing_goes_by_what_gitea_says_of_its_job() {
         let (w, c) = (World::new(), config());
         w.told(&c, w.lab.queued(1));
         // (Right away, its job is not asked after: its events may be on their way.)
+        let told = w.lab.asked("GET", "/actions/jobs/1");
         w.upkeep(&c, 1_000);
-        assert_eq!(w.record(1)["state"], "launched");
+        assert_eq!((w.record(1)["state"].as_str(), w.lab.asked("GET", "/actions/jobs/1")), (Some("launched"), told));
         set(&w);
         w.upkeep(&c, later);
         w
@@ -350,6 +356,9 @@ fn a_machine_that_began_nothing_goes_by_what_gitea_says_of_its_job() {
     // Still waiting: another machine.
     let w = after(&|_| {});
     assert!(stopped(&w) && w.record(1)["retries"] == 1, "{}", w.record(1));
+    // (The third that did not come up: none comes for it, and it does not wait on at Gitea.)
+    let w = after(&|w| { let mut j = w.record(1); j["retries"] = 2.into(); w.keep("job:gt1", j); w.restarted(); });
+    assert!(w.record(1)["state"] == "failed" && w.record(1)["error"].as_str().unwrap().ends_with("three times; its run was cancelled at Gitea"), "{}", w.record(1));
     // Over, with no word of it: cancelled, its machine nobody's.
     let w = after(&|w| { w.lab.ended(1, "cancelled"); });
     assert_eq!(w.record(1)["conclusion"], "cancelled");
@@ -388,6 +397,7 @@ fn a_machine_that_began_nothing_goes_by_what_gitea_says_of_its_job() {
     for id in [1, 2] {
         let w = after(&|w| { w.lab.begun(id, 301); });
         assert!(!stopped(&w) && w.record(1)["state"] == "running" && w.record(1)["seen_in_progress"] == true, "{id}: {}", w.record(1));
+        assert_eq!(w.wakes.0.borrow().last(), Some(&MINUTE), "its machine runs: looked after each minute");
     }
     // Its Gitea disconnected: not known, and the upkeep goes on.
     let (w, c) = (World::new(), config());
@@ -435,6 +445,13 @@ fn a_machine_is_told_whether_its_job_may_run_by_the_queue_as_it_is_now() {
     w.lab.begun(1, 301);
     assert_eq!(says(&c), "ok");
     for other in ["gt=1", "gt=work--1&t=x", "gt=No!&t=x"] { assert_eq!(w.send(&c, Request::new("POST", &format!("{PLANE_URL}/gitea/check?{other}"))).status, 404, "{other}") }
+    // (What no record of a Gitea's job is called leads to none, whatever there is of that name.)
+    let long = "a".repeat(61);
+    for (name, leads) in [("work--1", true), (&long[1..], true), (&long, false), ("", false), ("No", false), ("a%2Fb", false)] {
+        w.job(name.replace("%2F", "/"), 1, "launched", j!({ "check": "x", "runner_id": 301 }));
+        assert_eq!(w.send(&c, Request::new("POST", &format!("{PLANE_URL}/gitea/check?gt={name}&t=x"))).status == 200, leads, "{name}");
+        w.store.0.borrow_mut().remove(&format!("job:gt{}", name.replace("%2F", "/")));
+    }
     // Disconnected since; its queue gone since; its repository pinned to another queue since.
     assert_eq!(says(&without(&c)), "no: its Gitea is not connected any more");
     let with = |queues: Vec<Queue>| { let mut c = c.clone(); c.records.queues = queues; c };
@@ -480,23 +497,25 @@ fn a_gitea_job_that_runs_nowhere_here_is_given_up_on_and_said() {
     w.told(&own, w.lab.queued(3));
     assert!(w.record(3)["state"] == "launched" && w.record(3)["check"].is_string(), "{}", w.record(3));
     // Its run not cancelled yet: asked again each minute, for six hours; over there by then, nothing more is said.
-    let waits = |said: Option<u16>, ended: bool, connected: bool, hours: u64| {
+    let waits = |said: Option<u16>, ended: bool, connected: bool, after: u64| {
         let (w, c) = (World::new(), config());
         let c = if connected { c } else { without(&c) };
         w.lab.queued(1);
         if ended { w.lab.ended(1, "cancelled"); }
         w.lab.says.borrow_mut().extend(said.map(|s| ("POST", "/cancel", s)));
         w.job(1, 1, "failed", j!({ "error": "no machine; its run is cancelled at Gitea once nothing else of it runs", "fail_pending": "no machine", "ended_ms": T }));
-        w.upkeep(&c, hours * 3_600_000 + MINUTE);
+        w.upkeep(&c, after);
         let j = w.record(1);
+        assert_eq!(w.wakes.0.borrow().last(), Some(&if j["fail_pending"].is_string() { MINUTE } else { 5 * MINUTE }), "{j}");
         (j["fail_pending"].is_string(), j["error"].as_str().unwrap().to_string())
     };
     let later = "no machine; its run is cancelled at Gitea once nothing else of it runs";
-    assert_eq!(waits(None, false, true, 0), (false, "no machine; its run was cancelled at Gitea".into()));
-    assert_eq!(waits(Some(500), false, true, 0), (true, later.into()));
-    assert_eq!(waits(None, true, true, 0), (false, "no machine".into()));
-    assert_eq!(waits(None, false, false, 0), (true, later.into()));
-    assert_eq!(waits(Some(500), false, true, 6), (false, later.into()));
+    assert_eq!(waits(None, false, true, MINUTE), (false, "no machine; its run was cancelled at Gitea".into()));
+    assert_eq!(waits(Some(500), false, true, MINUTE), (true, later.into()));
+    assert_eq!(waits(None, true, true, MINUTE), (false, "no machine".into()));
+    assert_eq!(waits(None, false, false, MINUTE), (true, later.into()));
+    assert_eq!(waits(Some(500), false, true, 6 * 3_600_000), (true, later.into()));
+    assert_eq!(waits(Some(500), false, true, 6 * 3_600_000 + 1), (false, later.into()));
 }
 
 /// A job still to get its machine as its Gitea is disconnected: none is started for it, and that is said.
@@ -521,6 +540,79 @@ fn a_job_of_a_gitea_disconnected_meanwhile_gets_no_machine() {
 }
 
 /// The jobs listed, from a job on, whichever code host each is from.
+/// Of two connections, each job's record says whose it is, by which name and what it waits for, from its first moment on;
+/// and a job that was never queued again has no count of it.
+#[test]
+fn a_gitea_jobs_record_says_whose_it_is_from_the_first() {
+    let (w, mut c) = (World::new(), config());
+    c.giteas.push(connection("work"));
+    let first = std::rc::Rc::new(RefCell::new(None));
+    let seen = first.clone();
+    w.store.meddling(move |_, _, map| { if let Some(j) = map.get("job:gtwork--1") { seen.borrow_mut().get_or_insert_with(|| serde_json::from_str::<Value>(j).unwrap()); } });
+    w.lab.queued(1);
+    let its = || w.lab.jobs.borrow()[&1].clone();
+    w.told(&c, event_signed(&its(), &format!("{SECRET}-work")));
+    let at_first = first.borrow().clone().unwrap();
+    assert_eq!((at_first["state"].as_str(), at_first["gitea"].as_str(), at_first["name"].as_str()), (Some("launching"), Some("work"), Some("tests")), "{at_first}");
+    assert!(w.record("work--1")["state"] == "launched" && !w.has("gitea:tries:work--1") && w.record(1).is_null(), "{}", w.record("work--1"));
+    // (Its machine starts with no cache of SuperCI's: a Gitea's jobs have Gitea's own.)
+    assert!(!w.lab.clouds.calls.borrow().iter().any(|c| c.0 == "HEAD" && c.1.contains(".amazonaws.com/")));
+    w.lab.ended(1, "failure");
+    w.told(&c, event_signed(&its(), &format!("{SECRET}-work")));
+    w.lab.queued(1);
+    w.told(&c, event_signed(&its(), &format!("{SECRET}-work")));
+    assert!(w.has("gitea:tries:work--1") && w.record("work--1-r1")["gitea"] == "work", "{}", w.record("work--1-r1"));
+    // The first connection is the one with no name, whatever its setting says.
+    let mut read = Config::new(PLANE_ID.into());
+    read.read_settings(&[("GITEA".into(), serde_json::to_string(&connection("odd")).unwrap())]);
+    assert_eq!(read.giteas[0].id, "");
+}
+
+/// A job whose runner was registered and whose machine did not start: that runner is taken out before it gets another.
+#[test]
+fn a_runner_whose_machine_never_started_is_taken_out_before_the_next() {
+    let (w, c) = (World::new(), config());
+    w.lab.queued(1);
+    w.job(1, 1, "waiting", j!({ "runner_id": 311 }));
+    w.runner(311, 1);
+    w.upkeep(&c, MINUTE);
+    assert!(w.record(1)["state"] == "launched" && w.record(1)["runner_id"] == 301, "{}", w.record(1));
+    assert_eq!((w.lab.asked("DELETE", "/actions/runners/311"), w.has("gtrunner:311")), (1, false));
+}
+
+/// What events did not say is asked for every three minutes, not at each look (jobs that wait bring one every 20 seconds).
+#[test]
+fn gitea_is_asked_every_three_minutes_what_its_events_did_not_say() {
+    let (w, mut c) = (World::new(), config());
+    w.told(&c, w.lab.queued(1));
+    let on = w.ask(&c, "POST", "/gitea/repos", j!({ "gitea": "", "repo": "acme/app", "on": true }));
+    assert_eq!(on.status, 200, "{}", on.body_text());
+    c.app = Some(app());
+    // (A job of GitHub's beside it.)
+    w.keep("job:77", j!({ "job_id": 77, "run_id": 3, "repo": "acme/app", "state": "running", "at_ms": T - 10 * MINUTE, "installation_id": 42, "cloud": "aws-on-demand", "seen_in_progress": true }));
+    w.restarted();
+    let asks = || w.lab.clouds.calls.borrow().iter().filter(|c| c.0 == "GET" && c.1.starts_with(AT) && c.1.contains("/actions/jobs?")).count();
+    w.upkeep(&c, MINUTE);
+    let first = asks();
+    assert!(first > 0);
+    w.upkeep(&c, 3 * MINUTE - 1);
+    assert_eq!(asks(), first);
+    w.upkeep(&c, 1);
+    assert_eq!(asks(), 2 * first);
+}
+
+/// A spot machine AWS took back: the log says where its job runs again, which for a Gitea's is not where only GitHub's do.
+#[test]
+fn a_gitea_job_taken_back_is_said_to_run_again_only_where_a_gitea_job_can() {
+    let (w, mut c) = (World::new(), config());
+    c.launchers = vec![Launcher { cloud: "modal".into(), url: "https://runners.acme.workers.dev".into() }];
+    c.routing.order = vec![Pool::of("aws"), Pool { off: true, ..Pool::of("aws-on-demand") }, Pool::of("modal")];
+    w.told(&c, w.lab.queued(1));
+    let j = w.record(1);
+    let said = w.send(&c, Request::new("POST", &format!("{PLANE_URL}/interrupted?gt=1&t={}", j["notice"].as_str().unwrap_or_default()))).body_text();
+    assert!(said.contains("on a spot machine again as nothing else in the order can run it"), "{j}: {said}");
+}
+
 #[test]
 fn giteas_jobs_are_listed_among_the_others() {
     let (w, mut c) = (World::new(), config());
@@ -530,11 +622,20 @@ fn giteas_jobs_are_listed_among_the_others() {
     w.job("1-r1", 1, "done", j!({ "at_ms": T - 1_000, "gitea_again": 1 }));
     w.job(2, 2, "done", j!({ "at_ms": T - 5_000 }));
     w.keep("job:gl5", j!({ "job_id": 5, "run_id": 9, "repo": "acme/lab", "state": "done", "at_ms": T - 6_000, "installation_id": 0, "cloud": "aws-on-demand", "provider": "gitlab", "project_id": 7, "seen_in_progress": true }));
+    // (Another code host's with the same number as one of GitHub's: none of its business.)
+    w.job(8, 8, "done", j!({ "at_ms": T - 4_500 }));
+    w.keep("job:gl7", j!({ "job_id": 7, "run_id": 9, "repo": "acme/lab", "name": "tests", "state": "done", "at_ms": T - 3_500, "installation_id": 0, "cloud": "aws-on-demand", "provider": "gitlab", "project_id": 7, "seen_in_progress": true }));
+    w.keep("moved:1:0000000000001-a", j!({ "kind": "cache", "way": "read", "name": "deps", "bytes": 1, "ms": 1 }));
     w.upkeep(&c, 1_000);
     let ids = |q: &str, c: &Config| { let r = w.ask(c, "GET", &format!("/jobs{q}"), j!({})); assert_eq!(r.status, 200, "{}", r.body_text()); json(&r)["jobs"].as_array().unwrap().iter().map(|j| j["job_id"].as_u64().unwrap()).collect::<Vec<_>>() };
-    assert_eq!(ids("", &c).len(), 6);
+    assert_eq!(ids("", &c).len(), 8);
+    let all = json(&w.ask(&c, "GET", "/jobs", j!({})));
+    for g in all["jobs"].as_array().unwrap().iter().filter(|j| j["provider"].is_null()) { assert!(g["started_for"].is_u64() && g["name"].is_null(), "{g}") }
+    // What GitHub's job of that number moved is not this one's, and what it would take elsewhere is not known of it.
+    let log = json(&w.ask(&c, "GET", "/job/log?id=gt1", j!({})));
+    assert_eq!((&log["moved"], &log["record"], &log["estimates"]), (&Value::Null, &Value::Null, &j!([])), "{log}");
     // (After the last time it was queued.)
-    assert_eq!((ids("?after=1", &c).len(), ids("?after=2", &c), ids("?after=5", &c).len()), (5, vec![5], 0));
+    assert_eq!((ids("?after=1", &c).len(), ids("?after=2", &c), ids("?after=5", &c).len()), (7, vec![5], 0));
     assert_eq!(w.ask(&without(&c), "GET", "/jobs?after=1", j!({})).status, 404);
     assert_eq!(w.ask(&c, "GET", "/jobs?after=12", j!({})).status, 404);
     assert_eq!(w.ask(&c, "GET", "/status", j!({})).status, 200);
@@ -545,11 +646,13 @@ fn runners_past_their_machines_time_are_taken_out_and_one_gitea_keeps_is_tried_a
     let (w, c) = (World::new(), config());
     for id in [311, 312, 313] { w.runner(id, id) }
     for (id, but) in [(311, j!({ "at_ms": T - 8 * 86_400_000 })), (312, j!({ "at_ms": T - 8 * 86_400_000, "gitea": "gone" }))] { let mut r = w.kept(&format!("gtrunner:{id}")); for (k, v) in but.as_object().unwrap() { r[k] = v.clone() } w.keep(&format!("gtrunner:{id}"), r) }
+    // (As long as its machine may be there, and ten minutes.)
+    for (id, past) in [(314, 0), (315, 1)] { w.runner(id, id); let mut r = w.kept(&format!("gtrunner:{id}")); r["at_ms"] = (T + past - 370 * MINUTE).into(); w.keep(&format!("gtrunner:{id}"), r) }
     w.store.0.borrow_mut().insert("gtrunner:bad".into(), "not json".into());
     w.lab.says.borrow_mut().push(("DELETE", "/actions/runners/311", 500));
     w.upkeep(&c, 0);
     let kept = || w.store.0.borrow().keys().filter(|k| k.starts_with("gtrunner:")).cloned().collect::<Vec<_>>();
-    assert_eq!(kept(), ["gtrunner:311", "gtrunner:313", "gtrunner:bad"]);
+    assert_eq!(kept(), ["gtrunner:311", "gtrunner:313", "gtrunner:315", "gtrunner:bad"]);
     w.lab.says.borrow_mut().clear();
     w.upkeep(&c, MINUTE);
     assert_eq!((kept(), w.lab.asked("DELETE", "/actions/runners/312")), (vec!["gtrunner:313".to_string(), "gtrunner:bad".into()], 0));
@@ -645,6 +748,10 @@ pub(super) const ALL: &[Swept] = tests![
     a_machine_is_told_whether_its_job_may_run_by_the_queue_as_it_is_now,
     a_gitea_job_that_runs_nowhere_here_is_given_up_on_and_said,
     a_job_of_a_gitea_disconnected_meanwhile_gets_no_machine,
+    a_gitea_jobs_record_says_whose_it_is_from_the_first,
+    a_runner_whose_machine_never_started_is_taken_out_before_the_next,
+    gitea_is_asked_every_three_minutes_what_its_events_did_not_say,
+    a_gitea_job_taken_back_is_said_to_run_again_only_where_a_gitea_job_can,
     giteas_jobs_are_listed_among_the_others,
     runners_past_their_machines_time_are_taken_out_and_one_gitea_keeps_is_tried_again,
     repositories_are_switched_and_their_waiting_jobs_asked_for,

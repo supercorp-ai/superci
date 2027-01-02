@@ -22,6 +22,8 @@ use crate::records::{lock, Records};
 use crate::{Now, Result, Said};
 
 const MINUTE: u64 = 60_000;
+/// When the next sweep is, where nothing asks for one sooner.
+fn in_a_minute() -> u64 { now_ms() + MINUTE }
 /// How soon a sweep that failed is made again; and from when on one that has not ended is said to be stuck.
 const AGAIN_MS: u64 = 10_000;
 const STUCK_MS: u64 = 10 * MINUTE;
@@ -123,7 +125,7 @@ impl Timer for Of<'_> {
     async fn woken(&self) -> bool {
         let (mut next, now) = (lock(&self.here.next), now_ms());
         let due = *next <= now;
-        if due { *next = now + MINUTE }
+        if due { *next = in_a_minute() }
         due
     }
     /// On a thread of its own: what is done beside it goes on.
@@ -240,9 +242,9 @@ impl Here {
                     if left == 0 { break }
                     // (A clock set back is no reason to wait longer than a minute.)
                     next = self.wakes.wait_timeout(next, Duration::from_millis(left.min(MINUTE))).unwrap_or_else(std::sync::PoisonError::into_inner).0;
-                    if *next > now_ms() + MINUTE { *next = now_ms() + MINUTE }
+                    *next = (*next).min(in_a_minute());
                 }
-                *next = now_ms() + MINUTE;
+                *next = in_a_minute();
             }
             self.sweep();
         }
@@ -397,6 +399,7 @@ pub mod tests {
         let held = std::thread::spawn(move || { let began = Instant::now(); holder.holds(&Left { hold: true, ..Left::default() }); began.elapsed() });
         here.at_work.fetch_add(1, SeqCst);
         std::thread::sleep(Duration::from_millis(50));
+        assert!(!held.is_finished(), "an answer that says to wait was not held");
         assert!(!here.stops(Duration::from_millis(50)));
         here.at_work.fetch_sub(1, SeqCst);
         assert!(here.stops(ENDS_WITHIN) && held.join().unwrap() < Duration::from_secs(10));
@@ -416,9 +419,12 @@ pub mod tests {
         let t = Of { here: &here, later: RefCell::default() };
         block_on(async { t.wake_in(5).await.unwrap(); t.pause(1).await; t.hold(1).await; });
         assert!(until(|| swept() != was));
-        assert!(until(|| *lock(&here.next) > now_ms()) && !block_on(t.woken()));
+        let soon = || { let next = *lock(&here.next); next > now_ms() && next <= in_a_minute() };
+        assert!(until(soon) && !block_on(t.woken()));
         *lock(&here.next) = 0;
-        assert!(block_on(t.woken()) && *lock(&here.next) > now_ms());
+        assert!(block_on(t.woken()) && soon());
+        // What is left for after an answer is, and nothing of it is done before.
+        assert!(t.later("a") && *t.later.borrow() == ["a"]);
         // (Its clock was an hour and more ahead, and is right again.)
         *lock(&here.next) = now_ms() + 100 * MINUTE;
         assert!(until(|| { here.wakes.notify_all(); *lock(&here.next) <= now_ms() + MINUTE }));
@@ -436,11 +442,14 @@ pub mod tests {
         assert_eq!(here.unreached(), None);
         for why in ["it answered 200 and not as this control plane", "it answered 200 and not as this control plane", "nothing answered"] { here.looks_for_itself(); assert!(here.unreached().unwrap().contains(why), "{why}: {:?}", here.unreached()) }
         here.is_heard();
+        assert_eq!(here.unreached(), None);
         here.looks_for_itself();
         here.is_heard();
         assert_eq!(here.unreached(), None);
-        // (Now and then, until it ends.)
+        // (Now and then, until it ends: not all the time.)
         here.heard.store(false, SeqCst);
+        let began = Instant::now();
+        assert!(here.goes_on_for(Duration::from_millis(200)) && began.elapsed() >= Duration::from_millis(200));
         std::thread::scope(|s| {
             let looks = s.spawn(|| here.looks_now_and_then(Duration::from_millis(1), Duration::from_millis(20)));
             assert!(until(|| here.unreached().is_some()) && !looks.is_finished());

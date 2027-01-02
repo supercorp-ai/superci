@@ -283,6 +283,24 @@ mod tests {
         assert_eq!(beside.broken(), None);
     }
 
+    /// One of this version's is opened as this version keeps it, however it was left (a copy put back by hand, say); one of a
+    /// version to come is not changed by looking at it.
+    #[test]
+    fn a_database_is_set_as_this_version_keeps_it_and_a_later_ones_is_left_alone() {
+        let f = Folder::new();
+        drop(make(&f));
+        let raw = || Connection::open(f.0.join(FILE)).unwrap();
+        let mode = || raw().query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0)).unwrap();
+        let left = |layout: i64| { let c = raw(); c.query_row("PRAGMA journal_mode = DELETE", [], |_| Ok(())).unwrap(); c.pragma_update(None, "user_version", layout).unwrap() };
+        left(LAYOUT);
+        assert_eq!(mode(), "delete");
+        drop(open(&f).unwrap());
+        assert_eq!(mode(), "wal");
+        left(LAYOUT + 1);
+        assert!(open(&f).is_err());
+        assert_eq!(mode(), "delete");
+    }
+
     /// Many at once want the same job: one has it. And of counts read and written over each other, none is lost.
     #[test]
     fn side_by_side_a_job_is_claimed_once_and_no_count_is_lost() {
