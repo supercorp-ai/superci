@@ -548,20 +548,20 @@ fn a_gitea_jobs_record_says_whose_it_is_from_the_first() {
     c.giteas.push(connection("work"));
     let first = std::rc::Rc::new(RefCell::new(None));
     let seen = first.clone();
-    w.store.meddling(move |_, _, map| { if let Some(j) = map.get("job:gtwork--1") { seen.borrow_mut().get_or_insert_with(|| serde_json::from_str::<Value>(j).unwrap()); } });
+    w.store.meddling(move |_, _, map| { if let Some(j) = map.get("job:gtwork-1") { seen.borrow_mut().get_or_insert_with(|| serde_json::from_str::<Value>(j).unwrap()); } });
     w.lab.queued(1);
     let its = || w.lab.jobs.borrow()[&1].clone();
     w.told(&c, event_signed(&its(), &format!("{SECRET}-work")));
     let at_first = first.borrow().clone().unwrap();
     assert_eq!((at_first["state"].as_str(), at_first["gitea"].as_str(), at_first["name"].as_str()), (Some("launching"), Some("work"), Some("tests")), "{at_first}");
-    assert!(w.record("work--1")["state"] == "launched" && !w.has("gitea:tries:work--1") && w.record(1).is_null(), "{}", w.record("work--1"));
+    assert!(w.record("work-1")["state"] == "launched" && !w.has("gitea:tries:work-1") && w.record(1).is_null(), "{}", w.record("work-1"));
     // (Its machine starts with no cache of SuperCI's: a Gitea's jobs have Gitea's own.)
     assert!(!w.lab.clouds.calls.borrow().iter().any(|c| c.0 == "HEAD" && c.1.contains(".amazonaws.com/")));
     w.lab.ended(1, "failure");
     w.told(&c, event_signed(&its(), &format!("{SECRET}-work")));
     w.lab.queued(1);
     w.told(&c, event_signed(&its(), &format!("{SECRET}-work")));
-    assert!(w.has("gitea:tries:work--1") && w.record("work--1-r1")["gitea"] == "work", "{}", w.record("work--1-r1"));
+    assert!(w.has("gitea:tries:work-1") && w.record("work-1-r1")["gitea"] == "work", "{}", w.record("work-1-r1"));
     // The first connection is the one with no name, whatever its setting says.
     let mut read = Config::new(PLANE_ID.into());
     read.read_settings(&[("GITEA".into(), serde_json::to_string(&connection("odd")).unwrap())]);
@@ -601,16 +601,20 @@ fn gitea_is_asked_every_three_minutes_what_its_events_did_not_say() {
     assert_eq!(asks(), 2 * first);
 }
 
-/// A spot machine AWS took back: the log says where its job runs again, which for a Gitea's is not where only GitHub's do.
+/// A spot machine AWS took back: its record says where its job runs again, which for a Gitea's is not where only GitHub's do.
 #[test]
 fn a_gitea_job_taken_back_is_said_to_run_again_only_where_a_gitea_job_can() {
     let (w, mut c) = (World::new(), config());
     c.launchers = vec![Launcher { cloud: "modal".into(), url: "https://runners.acme.workers.dev".into() }];
     c.routing.order = vec![Pool::of("aws"), Pool { off: true, ..Pool::of("aws-on-demand") }, Pool::of("modal")];
     w.told(&c, w.lab.queued(1));
+    let notice = w.record(1)["notice"].as_str().unwrap().to_string();
+    w.told(&c, w.lab.begun(1, 301));
+    assert_eq!(w.send(&c, Request::new("POST", &format!("{PLANE_URL}/interrupted?gt=1&t={notice}"))).status, 200);
+    w.told(&c, w.lab.ended(1, "failure"));
+    w.upkeep(&c, MINUTE);
     let j = w.record(1);
-    let said = w.send(&c, Request::new("POST", &format!("{PLANE_URL}/interrupted?gt=1&t={}", j["notice"].as_str().unwrap_or_default()))).body_text();
-    assert!(said.contains("on a spot machine again as nothing else in the order can run it"), "{j}: {said}");
+    assert!(j["rerun"]["state"] == "asked" && j["error"].as_str().unwrap().contains("on a spot machine again as nothing else in the order can run it"), "{j}");
 }
 
 #[test]
@@ -632,7 +636,7 @@ fn giteas_jobs_are_listed_among_the_others() {
     let all = json(&w.ask(&c, "GET", "/jobs", j!({})));
     for g in all["jobs"].as_array().unwrap().iter().filter(|j| j["provider"].is_null()) { assert!(g["started_for"].is_u64() && g["name"].is_null(), "{g}") }
     // What GitHub's job of that number moved is not this one's, and what it would take elsewhere is not known of it.
-    let log = json(&w.ask(&c, "GET", "/job/log?id=gt1", j!({})));
+    let log = json(&w.ask(&c, "GET", "/job/log?id=1&gt=", j!({})));
     assert_eq!((&log["moved"], &log["record"], &log["estimates"]), (&Value::Null, &Value::Null, &j!([])), "{log}");
     // (After the last time it was queued.)
     assert_eq!((ids("?after=1", &c).len(), ids("?after=2", &c), ids("?after=5", &c).len()), (7, vec![5], 0));

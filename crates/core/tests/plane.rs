@@ -4259,7 +4259,7 @@ fn a_job_taken_back_with_nothing_but_spot_in_the_order_says_it_is_run_again_on_s
     // With Modal after AWS in the order, which runs GitHub's jobs: run again there, not said as a spot machine again.
     let mut further = config.clone();
     further.launchers = vec![Launcher { cloud: "modal".into(), url: "https://runners.acme.workers.dev".into() }];
-    further.routing.order = vec![Pool::of("aws"), Pool::of("modal")];
+    further.routing.order = vec![Pool::of("aws"), Pool { off: true, ..Pool::of("aws-on-demand") }, Pool::of("modal")];
     // (With GitLab connected as well: a GitLab job would have only a spot machine again, Modal running no Docker.)
     further.gitlab = Some(superci_core::gitlab::GitLab { url: "https://gitlab.example".into(), token: "glpat-test".into(), hook_secret: "hook-secret-0123456789".into(), id: String::new() });
     // (In a store of its own: no machine taken back yet, so the job starts on a spot machine as the first in the order.)
