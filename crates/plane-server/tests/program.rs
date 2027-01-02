@@ -435,7 +435,7 @@ fn a_version_that_does_not_work_changes_nothing() {
     e.out.has("0.1.5", &Releases::that_does("0.1.5", &format!("{spoils}; echo 'It cannot read what is kept.' >&2; exit 3")));
     e.out.has("0.1.6", &Releases::that_does("0.1.6", &format!("{spoils}; exit 4")));
     e.out.has("0.1.7", &Releases::that_does("0.1.7", &format!("{spoils}; exec sleep 60")));
-    for (v, why) in [("0.1.0", "could not be downloaded"), ("0.1.1", "is not signed by SuperCI"), ("0.1.2", "says it is"), ("0.1.3", "does not start here"), ("0.1.4", "noexec"), ("0.1.5", "It cannot read what is kept"), ("0.1.6", "it ended as it started (4)"), ("0.1.7", "did not say within 3 seconds")] {
+    for (v, why) in [("0.1.0", "could not be downloaded"), ("0.1.1", "is not signed by SuperCI"), ("0.1.2", "says it is"), ("0.1.3", "does not start here"), ("0.1.4", "noexec"), ("0.1.5", "It cannot read what is kept"), ("0.1.6", "it did not start (it ended with 4)"), ("0.1.7", "did not say within 3 seconds")] {
         assert_eq!(plane.told(v).status, 200, "{v}");
         assert!(comes_to(|| plane.stands()["failed"]["version"] == v), "{v}: {} {:?}", plane.stands(), plane.heard());
         let now = plane.stands();

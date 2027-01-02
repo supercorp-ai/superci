@@ -131,5 +131,56 @@ fn people_sign_in_with_a_gitea_that_is_one() {
     lab.ask("DELETE", "/orgs/Acme/members/ben", Value::Null);
     until("Ben to be out", || (ben.get("/").header("location") == "/signin" && role("ben").is_none()).then_some(()));
     assert_eq!(ann.get("/").status, 200);
+    at_a_server(&lab, &served.aws.url, &home);
     let _ = std::fs::remove_dir_all(home);
+}
+
+/// And at a control plane on a server: from their own computers, each as the person they were added as, and nobody else.
+fn at_a_server(lab: &Lab, outside: &str, browsers: &Path) {
+    let (dir, port) = (common::temp("server"), std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port());
+    let at = format!("http://127.0.0.1:{port}");
+    let program = Path::new(env!("CARGO_BIN_EXE_superci")).with_file_name("superci-control-plane");
+    let server = |args: &[&str]| { let mut c = Command::new(&program); c.args(args).env("SUPERCI_ADDRESS", &at).env("SUPERCI_DATA", &dir).env("SUPERCI_LISTEN", format!("127.0.0.1:{port}")).env("SUPERCI_STAND_IN", outside); c };
+    struct Runs(std::process::Child);
+    impl Drop for Runs { fn drop(&mut self) { let _ = (self.0.kill(), self.0.wait()); } }
+    let _runs = Runs(server(&[]).stdout(Stdio::null()).spawn().unwrap());
+    until("the control plane", || Command::new("curl").args(["-q", "-sf", "-m", "5", &format!("{at}/ready")]).output().ok().filter(|o| o.status.success()));
+    let code = said(server(&["code"]).stdout(Stdio::piped())).split_once("--code=").unwrap().1.split_whitespace().next().unwrap().to_string();
+    let computer = || { let home = common::temp("computer"); std::fs::write(home.join("aws-at"), outside).unwrap(); home };
+    let does = |home: &Path, args: &[&str], secret: &str| { let o = common::command(home).args(args).env("SUPERCI_CLIENT_SECRET", secret).output().unwrap(); (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))) };
+    let first = computer();
+    let (ok, words) = does(&first, &["join", &at, &format!("--code={code}"), "--no-browser"], "");
+    assert!(ok, "{words}");
+    let app = lab.ask("POST", "/user/applications/oauth2", json!({ "name": "SuperCI server", "redirect_uris": [format!("{at}/signin/done")], "confidential_client": true }));
+    let (id, secret) = (format!("--client-id={}", app["client_id"].as_str().unwrap()), app["client_secret"].as_str().unwrap());
+    let create = ["sign_ins", "create", "gitea", &format!("--url={AT}"), &id];
+    let (ok, words) = does(&first, &create, "another");
+    assert!(!ok && words.contains("does not know this application with this secret"), "{words}");
+    let (ok, words) = does(&first, &create, secret);
+    assert!(ok, "{words}");
+    let (ok, words) = does(&first, &["people", "create", "gitea", "ben", "--role=operator"], "");
+    assert!(ok, "{words}");
+
+    let joins = |login: &str| {
+        let home = computer();
+        let (browser, opened) = (home.join("browser.sh"), home.join("opened"));
+        std::fs::write(&browser, format!("#!/bin/sh\nprintf %s \"$1\" > '{0}.new' && mv '{0}.new' '{0}'\n", opened.display())).unwrap();
+        std::fs::set_permissions(&browser, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let child = common::command(&home).args(["join", &at]).env("SUPERCI_BROWSER", &browser).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let link = until("the browser to open", || std::fs::read_to_string(&opened).ok());
+        let person = Browser::of(browsers, login);
+        let (back, asked) = person.agrees(&person.goes(&link, None).0);
+        assert!(!asked.contains("write to all your account"), "{asked}");
+        let (to, page) = person.goes(&back, None);
+        assert!(to.starts_with("http://127.0.0.1:"), "{login}: {back} {to} {}", common::words(&page));
+        person.goes(&to, None);
+        let o = child.wait_with_output().unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)), home)
+    };
+    let (ok, words, ben) = joins("ben");
+    assert!(ok && words.contains("Operator"), "{words}");
+    assert!(does(&ben, &["status"], "").0);
+    let (ok, words, ann) = joins("ann");
+    assert!(!ok && words.contains("is not one of this CI's people"), "{words}");
+    for d in [dir, first, ben, ann] { let _ = std::fs::remove_dir_all(d); }
 }

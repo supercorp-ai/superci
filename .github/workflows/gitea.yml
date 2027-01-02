@@ -83,4 +83,7 @@ jobs:
         env:
           SUPERCI_REAL_GITEA: ${{ matrix.version }}
           SUPERCI_STALE_OK: "1"
-        run: cargo test --locked -p superci --test real_gitea -- --ignored --nocapture
+        # (The control plane's own program too, which a server of somebody's runs.)
+        run: |
+          cargo build --locked -p superci-plane-server
+          cargo test --locked -p superci --test real_gitea -- --ignored --nocapture

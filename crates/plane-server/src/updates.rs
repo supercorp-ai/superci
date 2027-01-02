@@ -340,7 +340,7 @@ mod its {
                     if is_asked_to_end() { std::process::exit(0) }
                     std::thread::sleep(Duration::from_millis(200));
                     let last = lock(&self.last).chars().take(300).collect::<String>();
-                    break if last.is_empty() { format!("it ended as it started ({code})") } else { format!("it ended as it started: {}", last.trim_end_matches('.')) }
+                    break if last.is_empty() { format!("it did not start (it ended with {code})") } else { format!("it did not start: {}", last.trim_end_matches('.')) }
                 }
                 if is_ready(listen) { return Ok(()) }
                 if Instant::now() > until { break format!("it did not say within {} seconds that it works", within.as_secs()) }
