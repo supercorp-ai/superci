@@ -220,21 +220,17 @@ open()
 must("it is back", wait { window().map(whole) ?? false })
 
 say("Its window in the Dock, and SuperCI opened again")
-// (A window still opening takes no such asking, and says nothing of it: left to open, and asked until it is there. What
-// it says of itself is read, and it is asked only while it is not: asked time after time on its way, it stays on it, and
-// its small picture in the Dock is a window of its own on the screen.)
+// (Asked once it has settled, and once alone: macOS has SuperCI wait for the Dock, which on a machine just started can
+// take ten seconds, and until it answers SuperCI says nothing of its windows. What it says of itself is read: its small
+// picture in the Dock can be a window of its own on the screen.)
 rest(1)
 func ownWindow() -> AXUIElement? { running().flatMap { (value(AXUIElementCreateApplication($0), kAXWindowsAttribute) as? [AXUIElement])?.first } }
 func inTheDock() -> Bool? { ownWindow().flatMap { value($0, kAXMinimizedAttribute) as? Bool } }
-must("the window is there", wait(8) {
-    if inTheDock() == true { return true }
-    if let w = ownWindow() { AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanTrue) }
-    rest(1)
-    return false
-})
+must("it is asked to go there", wait { ownWindow().map { AXUIElementSetAttributeValue($0, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success } ?? false })
+must("the window is there", wait(40) { inTheDock() == true })
 rest(1)
 open()
-must("it is back", wait { inTheDock() == false && window().map(whole) ?? false })
+must("it is back", wait(40) { inTheDock() == false && window().map(whole) ?? false })
 quit()
 
 say("A link of the dashboard's that starts SuperCI")
