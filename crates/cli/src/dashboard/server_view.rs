@@ -37,7 +37,7 @@ impl Dashboard {
         let known = self.planes.iter().any(|p| p.plane_id() == plane.plane_id());
         // (Before its code is used: a workspace looks after one CI, and this one may be another.)
         if !known && !self.planes.is_empty() && view::plane_view(&plane, None).serves_its_own() {
-            return Err(format!("The control plane at {at} is another CI's: GitHub or GitLab sends it jobs. It goes in a workspace of its own: `superci join {at} --code=CODE --workspace=NAME`. Nothing was done."))
+            return Err(format!("The control plane at {at} is another CI's: a code host sends it jobs. It goes in a workspace of its own: `superci join {at} --code=CODE --workspace=NAME`. Nothing was done."))
         }
         // (A key not handed to anyone yet may last as long as one does there; one in use elsewhere goes on, and is renewed.)
         if self.keyed.is_empty() { self.status_secret = key_name(server_plane::KEY_DAYS) }

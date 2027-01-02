@@ -50,7 +50,7 @@ pub struct Said { pub at: String, pub dir: PathBuf, listen: String, key_file: Op
 impl Said {
     fn of(env: &dyn Fn(&str) -> Option<String>) -> Result<Said> {
         let said = |name: &str| env(name).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-        let at = address(&said("SUPERCI_ADDRESS").ok_or("SUPERCI_ADDRESS says where this control plane is reached, as https://ci.acme.dev: GitHub and GitLab send jobs there.")?)?;
+        let at = address(&said("SUPERCI_ADDRESS").ok_or("SUPERCI_ADDRESS says where this control plane is reached, as https://ci.acme.dev: your code hosts send jobs there.")?)?;
         let admin_key = said("SUPERCI_ADMIN_KEY_FILE").map(|file| {
             let key = std::fs::read_to_string(&file).map_err(|e| format!("SUPERCI_ADMIN_KEY_FILE: {file} cannot be read: {e}"))?.trim().to_string();
             if key.len() < 32 { return Err(format!("SUPERCI_ADMIN_KEY_FILE: the key in {file} is too short: 32 characters at least (openssl rand -hex 32 makes one).")) }

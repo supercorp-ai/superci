@@ -7748,7 +7748,7 @@ fn setting_one_up_and_sign_ins_that_ended_are_said_only_where_they_apply() {
     let home = common::aws_only(&account);
     let (mut child, link) = common::dashboard(&home);
     let said = page(&link, "p=overview&new=1");
-    assert!(said.contains("The always-on part GitHub and GitLab send jobs to") && !said.contains("No SuperCI in your"), "{said}");
+    assert!(said.contains("The always-on part your code hosts send jobs to") && !said.contains("No SuperCI in your"), "{said}");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
     // An AWS sign-in that ended, nothing else kept: no control plane to look at, so nothing to say of it; Settings

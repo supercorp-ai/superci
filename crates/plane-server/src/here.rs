@@ -275,8 +275,8 @@ impl Here {
             all_told(&r)
         }).and_then(|(done, _)| done).and_then(|()| self.records.note("at", &self.said.at));
         match told {
-            Ok(()) => { *lock(&self.was_at) = None; println!("The control plane was at {was} and is at {} now: GitHub and GitLab send its jobs there. Your own computers join again, and AWS is connected again, if you have those.", self.said.at) }
-            Err(e) => eprintln!("The control plane is at {} now, and GitHub or GitLab could not be told yet: {e}", self.said.at),
+            Ok(()) => { *lock(&self.was_at) = None; println!("The control plane was at {was} and is at {} now: your code hosts send its jobs there. Your own computers join again, and AWS is connected again, if you have those.", self.said.at) }
+            Err(e) => eprintln!("The control plane is at {} now, and a code host could not be told yet: {e}", self.said.at),
         }
     }
 
@@ -300,7 +300,7 @@ impl Here {
         let here = found.as_ref().is_ok_and(|r| serde_json::from_slice::<Value>(&r.body).is_ok_and(|v| v["plane"] == self.plane_id.as_str()));
         let why = match found { Ok(_) if here => None, Ok(r) => Some(format!("it answered {} and not as this control plane", r.status)), Err(_) => Some("nothing answered".to_string()) };
         let mut now = lock(&self.unreached);
-        if let (Some(w), None) = (&why, &*now) { eprintln!("The control plane's address {} was asked from this server, and {w}. GitHub and GitLab send jobs there: whatever takes https for it passes on everything to this program. (Nothing is wrong if only this server cannot reach it.)", self.said.at) }
+        if let (Some(w), None) = (&why, &*now) { eprintln!("The control plane's address {} was asked from this server, and {w}. Your code hosts send jobs there: whatever takes https for it passes on everything to this program. (Nothing is wrong if only this server cannot reach it.)", self.said.at) }
         *now = why;
     }
     #[cfg(test)]

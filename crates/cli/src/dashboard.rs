@@ -284,7 +284,7 @@ enum Deploying {
 /// A move: to which control plane, the step it is at, and how it ended (with what did not come along).
 struct Move { to: String, at: usize, result: Option<Result<Vec<String>>>, ended_ms: u64 }
 
-const MOVE_STEPS: [&str; 4] = ["Copying your settings and history", "Bringing your runner providers", "Switching GitHub and GitLab over", "Checking it answers"];
+const MOVE_STEPS: [&str; 4] = ["Copying your settings and history", "Bringing your runner providers", "Switching your code hosts over", "Checking it answers"];
 
 /// Writes control planes' secrets from a background thread, with the sign-ins it was given.
 /// A control plane found in a signed-in cloud, as it says of itself to that cloud's sign-in (its name and whose jobs
@@ -4151,7 +4151,7 @@ impl Dashboard {
                 // One that GitHub or GitLab sends jobs to is a CI of its own (another team's, reached with the same
                 // sign-ins): never deleted from beside it. One that moved away, or stands by for a move, is not.
                 if view::plane_view(&plane, None).serves_its_own() {
-                    return Ok(message(409, "This control plane serves a code host", &format!("GitHub or GitLab sends jobs to it. `superci leave --plane={} --confirm` stops it and deletes it. Nothing was deleted.", esc(plane.plane_id()))))
+                    return Ok(message(409, "This control plane serves a code host", &format!("A code host sends jobs to it. `superci leave --plane={} --confirm` stops it and deletes it. Nothing was deleted.", esc(plane.plane_id()))))
                 }
                 let status = cloudflare::status(plane.url(), &key).unwrap_or_default();
                 let running = status["jobs"].as_array().into_iter().flatten().filter(|j| ["launching", "launched", "running"].contains(&j["state"].as_str().unwrap_or_default())).count();
@@ -4184,7 +4184,7 @@ impl Dashboard {
                 let another_ci = others.iter().any(|o| o.serves_its_own());
                 let status = cloudflare::status(used.url(), &key).unwrap_or_default();
                 let app = status["app"].clone();
-                let let_go = cloudflare::plane_post(used.url(), &key, "/leave", &serde_json::json!({})).map_err(|e| format!("GitHub and GitLab could not be let go of yet ({e}); nothing was deleted."))?;
+                let let_go = cloudflare::plane_post(used.url(), &key, "/leave", &serde_json::json!({})).map_err(|e| format!("Your code hosts could not be let go of yet ({e}); nothing was deleted."))?;
                 // (A repository's SUPERCI variable it could not delete: said, to delete by hand.)
                 let mut left: Vec<String> = let_go["github_failed"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).filter(|f| f.contains("SUPERCI variables"))
                     .map(|f| format!("{f} (delete them in each repository's Settings → Variables)")).collect();
@@ -5844,7 +5844,7 @@ mark();load()})();</script>"#;
             (0, _) => r#"<a class="solo-other" href="/?p=overview&amp;new=0">Use one you already have</a>"#.to_string(),
             (n, _) => format!(r#"<a class="solo-other" href="/?p=overview&amp;new=0">{} Use {}</a>"#, if n == 1 { "There is one in your accounts already.".to_string() } else { format!("There are {n} in your accounts already.") }, if n == 1 { "it" } else { "one of them" }),
         };
-        solo(0, &format!(r#"{copying}<div><h1>Where should your control plane run?</h1><p class="lede">The always-on part GitHub and GitLab send jobs to. The jobs themselves can run anywhere.</p></div><div class="picks">{}</div>{}{there}{}"#, self.plane_rows(), place::here().before_it_is_there(), if stuck || !copying.is_empty() { self.aws_account_section() } else { String::new() }))
+        solo(0, &format!(r#"{copying}<div><h1>Where should your control plane run?</h1><p class="lede">The always-on part your code hosts send jobs to. The jobs themselves can run anywhere.</p></div><div class="picks">{}</div>{}{there}{}"#, self.plane_rows(), place::here().before_it_is_there(), if stuck || !copying.is_empty() { self.aws_account_section() } else { String::new() }))
     }
 
     /// Whether a control plane is set up anew here, as far as is known: what was chosen, or, where it was not, what
@@ -5933,7 +5933,7 @@ mark();load()})();</script>"#;
         let which = format!(r#"<nav class="seg-links gate-which" aria-label="Your control plane">{}{}</nav>"#, which(1, "Set up a new one", new), which(0, "Use one I have", !new));
         let server = if place::here().looks_after_planes() { format!(r#"<a class="pick" href="/?p=server">{}<span><strong>My own server</strong><small>{}</small></span><span class="pick-end">{}</span></a>"#, logo("server", 36), if new { "In Docker. No cloud account needed" } else { "Its address, and a code from it" }, icon("arrow")) } else { String::new() };
         let panel = if new {
-            format!(r#"{which}<div><h2>Where should your control plane run?</h2><p class="lede">The always-on part GitHub and GitLab send jobs to. The jobs themselves can run anywhere.</p></div>
+            format!(r#"{which}<div><h2>Where should your control plane run?</h2><p class="lede">The always-on part your code hosts send jobs to. The jobs themselves can run anywhere.</p></div>
 <div class="picks">{}{}{}{server}</div>{}<p class="gate-foot">You sign in there first. Nothing is made until you press Set up; it takes about 5 minutes in all.</p>"#,
                 pick("cloudflare", "A Worker with its own storage"), pick("aws", "A Lambda function with a table"), pick("modal", "A web endpoint with a Dict"), place::here().before_it_is_there())
         } else {
@@ -5968,7 +5968,7 @@ mark();load()})();</script>"#;
             format!(r#"<div class="deploy-do"><form method="post" action="/plane/{}">{}<button class="button primary">Try again</button></form><form method="post" action="/plane/start-over"><button class="button secondary">Choose another place</button></form><span class="note">Anything already created is reused.</span></div>"#,
                 d.cloud, d.form.iter().map(|(k, v)| format!(r#"<input type="hidden" name="{k}" value="{}">"#, esc(v))).collect::<String>())
         };
-        let after = if running { format!(r#"<p class="gate-foot">This is the always-on part GitHub and GitLab send jobs to, made in your own account. Next: {}. It goes on by itself if you close the page.</p>"#, if place::here().sets_up() { "how your team signs in" } else { "GitHub or GitLab" }) } else { retry };
+        let after = if running { format!(r#"<p class="gate-foot">This is the always-on part your code hosts send jobs to, made in your own account. Next: {}. It goes on by itself if you close the page.</p>"#, if place::here().sets_up() { "how your team signs in" } else { "GitHub or GitLab" }) } else { retry };
         Some(format!(r#"{}<section class="card deploy{}"><div class="deploy-head">{}<div><h1>{}</h1><p class="note">{sub}</p></div></div><div class="deploy-bar"><i style="width:{}%"></i></div><ol class="progress">{steps}</ol>{after}</section>"#,
             if running { r#"<div data-refresh="1"></div>"# } else { "" }, if running { "" } else { " stopped" }, logo(d.cloud, 40), esc(&title), (d.at * 100 + 50) / d.steps.len()))
     }
@@ -5994,7 +5994,7 @@ mark();load()})();</script>"#;
             // One button: where it goes is chosen on "Set up a control plane" (a row per cloud).
             None => {
                 let names = connected.iter().map(|c| provider_name(c)).collect::<Vec<_>>().join(" or ");
-                format!(r#"<h3>Set up a control plane</h3><p>No SuperCI in your {names} account yet, and nothing was created. Its control plane is the always-on part GitHub and GitLab send jobs to; runners can come from other providers too.</p><div class="do"><a class="button primary" href="/?p=plane">Set up control plane</a></div>"#)
+                format!(r#"<h3>Set up a control plane</h3><p>No SuperCI in your {names} account yet, and nothing was created. Its control plane is the always-on part your code hosts send jobs to; runners can come from other providers too.</p><div class="do"><a class="button primary" href="/?p=plane">Set up control plane</a></div>"#)
             }
         };
         SetUp { done: 0, repos: None, plane: None, runners: None, now: first }.card()
@@ -6620,7 +6620,7 @@ impl Dashboard {
     fn repos_page(&self, v: Option<&PlaneView>) -> String {
         let bar = r#"<div class="bar"><h1 class="page-title">Repositories</h1></div>"#;
         let Some(v) = v else {
-            return format!(r#"{bar}<div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("lock"), "Set up a control plane first", "GitHub and GitLab send their jobs to your control plane.", r#"<a class="button primary" href="/?p=plane">Set up a control plane</a>"#))
+            return format!(r#"{bar}<div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("lock"), "Set up a control plane first", "Your code hosts send their jobs to your control plane.", r#"<a class="button primary" href="/?p=plane">Set up a control plane</a>"#))
         };
         // GitHub: create the App, install it, then where it is. One App per organization (a private App belongs to one
         // account): the first, then any added; each a card, and one button to connect another.
@@ -7626,7 +7626,7 @@ jobs:
             }
         });
         let row = |class: &str, v: &PlaneView, end: String| {
-            let address = format!(r#"<a class="addr" href="{}/health" target="_blank" rel="noopener" title="Its address: GitHub and GitLab send jobs here">{}</a>"#, esc(v.plane.url()), esc(v.plane.url().trim_start_matches("https://")));
+            let address = format!(r#"<a class="addr" href="{}/health" target="_blank" rel="noopener" title="Its address: your code hosts send jobs here">{}</a>"#, esc(v.plane.url()), esc(v.plane.url().trim_start_matches("https://")));
             let (sub, end) = match busy(v) { Some((sub, spin)) => (sub, format!("{spin}{end}")), None => (address, end) };
             // (An AWS region by its name, as every other page says it.)
             let place = match &v.plane { Plane::Aws { account_id, region, .. } => format!("AWS · {account_id} · {}", superci_core::page::region_said(region, "\u{1}").split('\u{1}').next().unwrap_or(region)), _ => v.plane.place() };
@@ -7655,7 +7655,7 @@ jobs:
         // The one in use, as the page's head: the CI's name, where it runs and its address, how it stands.
         let hero = {
             let place = match &v.plane { Plane::Aws { account_id, region, .. } => format!("AWS · {account_id} · {}", superci_core::page::region_said(region, "\u{1}").split('\u{1}').next().unwrap_or(region)), _ => v.plane.place() };
-            let sub = busy(v).map(|(sub, _)| sub).unwrap_or_else(|| format!(r#"<a class="addr" href="{}/health" target="_blank" rel="noopener" title="Its address: GitHub and GitLab send jobs here">{}</a>"#, esc(v.plane.url()), esc(v.plane.url().trim_start_matches("https://"))));
+            let sub = busy(v).map(|(sub, _)| sub).unwrap_or_else(|| format!(r#"<a class="addr" href="{}/health" target="_blank" rel="noopener" title="Its address: your code hosts send jobs here">{}</a>"#, esc(v.plane.url()), esc(v.plane.url().trim_start_matches("https://"))));
             let health = if !v.online { String::new() } else { format!(r#"<span class="hero-ok">{}Operational</span>"#, superci_core::icons::icon("CheckCircle", true)) };
             let checks = format!(r#"<button type="button" class="button secondary sm" onclick="this.disabled=true;location.reload()">{}Run checks</button>"#, superci_core::icons::icon("ArrowsClockwise", false));
             format!(r#"<section class="plane-hero"><span class="plane-mark">{MARK}</span><span class="plane-main"><strong>{}</strong><small>{}{}</small><small>{sub}</small></span><span class="pick-end">{health}{state}{checks}{leave}</span></section>"#,
@@ -7738,7 +7738,7 @@ jobs:
             let ended = match m.as_ref().map(|m| (m, m.result.as_ref())) {
                 Some((m, Some(Ok(left)))) => {
                     let to = views.iter().find(|v| v.plane.plane_id() == m.to).map(|v| provider_name(v.plane.cloud())).unwrap_or("the new control plane");
-                    format!(r#"<div class="notice">{}<span>Moved to {to}: GitHub and GitLab send their jobs there now.{}</span></div>"#, icon("check"), esc(&left.iter().map(|l| format!(" {l}")).collect::<String>()))
+                    format!(r#"<div class="notice">{}<span>Moved to {to}: your code hosts send their jobs there now.{}</span></div>"#, icon("check"), esc(&left.iter().map(|l| format!(" {l}")).collect::<String>()))
                 }
                 _ => String::new(),
             };
@@ -15851,7 +15851,7 @@ mod rest_tests {
         assert!(send(&mut d, "/plane/leave", &[("confirm", "superci")]).unwrap_err().contains("the Modal workspace acme"));
         // With its own: a control plane that cannot let GitHub go yet is not deleted.
         d.modal = Some(modal_session("acme"));
-        assert!(send(&mut d, "/plane/leave", &[("confirm", "superci")]).unwrap_err().starts_with("GitHub and GitLab could not be let go of yet"));
+        assert!(send(&mut d, "/plane/leave", &[("confirm", "superci")]).unwrap_err().starts_with("Your code hosts could not be let go of yet"));
     }
 
     #[test]

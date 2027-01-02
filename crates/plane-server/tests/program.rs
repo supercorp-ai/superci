@@ -221,7 +221,7 @@ fn at_another_address_github_is_told() {
     assert_eq!(plane.stops(1).0, Some(0));
     p.served.github.fail("PATCH", "/app/hook/config", 500, "An error");
     let mut plane = p.runs_at("https://hooks.acme.dev/");
-    assert!(plane.said("GitHub or GitLab could not be told yet"), "{:?}", plane.heard());
+    assert!(plane.said("a code host could not be told yet"), "{:?}", plane.heard());
     p.served.github.fail_none();
     assert_eq!(plane.stops(1).0, Some(0));
     let plane = p.runs_at("https://hooks.acme.dev");
