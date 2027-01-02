@@ -149,6 +149,15 @@ fn takes(c: &Config, now: u64, key: &str) -> bool { key.len() >= KEY_LEAST && c.
 mod tests {
     use super::*;
 
+    /// A key is taken while its time lasts, whole, and by no other.
+    #[test]
+    fn a_key_is_taken_until_its_time_is_over() {
+        let (key, other) = ("k".repeat(KEY_LEAST), "o".repeat(KEY_LEAST));
+        let mut c = Config::new("acme".into());
+        c.device_keys = vec![(1_000, key.clone()), (u64::MAX, "short".into())];
+        assert!(takes(&c, 999, &key) && !takes(&c, 1_000, &key) && !takes(&c, 999, &other) && !takes(&c, 999, "short"));
+    }
+
     /// Whatever a control plane reads of its settings can be put here, but for what is written another way: where jobs run
     /// and the launchers (`POST /settings`, its own record), the token of a move (on the server itself), and whether one in
     /// AWS runs jobs there.

@@ -372,12 +372,12 @@ impl Writer {
             .ok_or_else(|| if self.own.modal_ended.iter().any(|w| w == workspace) { modal_ended_in(workspace) } else { format!("Sign in with Modal to the workspace {workspace} first: {}.", sign_in("modal --add")) })
     }
 
-    /// The names of a control plane's settings, where its cloud lists them (Modal's Dict is not listed: none).
+    /// The names of a control plane's settings, where its cloud lists them (Modal's Dict is not listed: none). Asked for
+    /// what older versions called otherwise, which none on a server ever did.
     fn names(&self, plane: &Plane) -> Vec<String> {
         match plane {
             Plane::Cloudflare { account_id, script, .. } => self.cf.as_ref().and_then(|c| c.secret_names(account_id, script).ok()).unwrap_or_default(),
             Plane::Aws { account_id, region, plane_id, .. } => self.aws_of(account_id).ok().and_then(|c| aws_plane::secret_names(c, region, plane_id).ok()).unwrap_or_default(),
-            Plane::Server { url, .. } => server_plane::names(url, &self.key).unwrap_or_default(),
             _ => vec![],
         }
     }
@@ -7643,10 +7643,11 @@ jobs:
                 else { format!(r#"<a class="button secondary sm" href="/?p=move&to={}">Move here</a>"#, esc(o.plane.plane_id())) };
             let before = "";
             let items = if signed_in(o) && !o.serves_its_own() { vec![("Delete…", format!("delete-{i}"))] } else { vec![] };
-            let what = match o.plane { Plane::Cloudflare { .. } => "its Worker, its storage and its containers", Plane::Aws { .. } => "its function, table, schedule, parameters and role", Plane::Server { .. } => "it from this workspace, not", _ => "its app and its Dicts" };
+            let what = match o.plane { Plane::Cloudflare { .. } => "its Worker, its storage and its containers", Plane::Aws { .. } => "its function, table, schedule, parameters and role", _ => "its app and its Dicts" };
+            let what = if matches!(o.plane, Plane::Server { .. }) { format!("This takes it out of this workspace. Its program goes on until it is ended on its server: <code>{}</code>.", server_plane::END) } else { format!("This deletes {what} from {}, and the launchers made for it.", provider_name(provider(o))) };
             if !o.serves_its_own() {
-                dialogs.push_str(&format!(r#"<dialog class="dlg" id="delete-{i}" onclick="if(event.target===this)this.close()"><form method="post" action="/plane/delete" class="dlg-body" onsubmit="var b=this.querySelector('.danger');b.disabled=true;b.textContent='Deleting…'"><input type="hidden" name="plane" value="{}"><div class="dlg-head">{}<span><strong>Delete {}?</strong><small>{}</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div><p class="note">This deletes {what} from {}, and the launchers made for it. The control plane in use, your jobs and your history are not touched.</p><div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button danger sm">Delete</button></div></form></dialog>"#,
-                esc(o.plane.plane_id()), logo(provider(o), 36), esc(&o.plane.place()), esc(o.plane.url().trim_start_matches("https://")), provider_name(provider(o))));
+                dialogs.push_str(&format!(r#"<dialog class="dlg" id="delete-{i}" onclick="if(event.target===this)this.close()"><form method="post" action="/plane/delete" class="dlg-body" onsubmit="var b=this.querySelector('.danger');b.disabled=true;b.textContent='Deleting…'"><input type="hidden" name="plane" value="{}"><div class="dlg-head">{}<span><strong>Delete {}?</strong><small>{}</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div><p class="note">{what} The control plane in use, your jobs and your history are not touched.</p><div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button danger sm">Delete</button></div></form></dialog>"#,
+                esc(o.plane.plane_id()), logo(provider(o), 36), esc(&o.plane.place()), esc(o.plane.url().trim_start_matches("https://"))));
             }
             let end = if upd.is_empty() || end == upd { end } else { format!("{upd}{end}") };
             rows.push_str(&row("", o, format!("{before}{end}{}", menu(&items))));
@@ -7673,13 +7674,13 @@ jobs:
         // (Folded under one line: the page is the one in use, unless one means to move it.)
         let mut setup = String::new();
         let setting_up = deploying.is_some();
-        for (cloud, what, action) in self.setup_actions(&listed).into_iter().filter(|(cloud, ..)| signed(cloud) || !listed.iter().any(|p| p.cloud() == *cloud)) {
+        self.setup_actions(&listed).into_iter().filter(|(cloud, ..)| signed(cloud) || !listed.iter().any(|p| p.cloud() == *cloud)).for_each(|(cloud, what, action)| {
             match (&deploying, action) {
                 (Some((c, html)), _) if *c == cloud => setup.push_str(html),
                 (_, Some(action)) => setup.push_str(&format!(r#"<div class="pick act idle">{}<span><strong>{}</strong><small>{}</small></span><span class="pick-end">{action}</span></div>"#, logo(cloud, 36), provider_name(cloud), esc(&what))),
                 _ => {}
             }
-        }
+        });
         setup.push_str(&more_clouds(&soon(|c| c.control_plane)));
         let setup = format!(r#"<div class="picks page wide" style="margin-top:16px"><div class="qsecs"><details class="qsec"{}><summary><span class="qsec-main"><strong>Move it to another provider</strong><small>Set one up with another provider, then Move here: everything comes along</small></span><span class="qsec-open">Show</span></summary><div class="qsec-body"><div class="picks page">{setup}</div></div></details></div></div>"#, if setting_up { " open" } else { "" });
 

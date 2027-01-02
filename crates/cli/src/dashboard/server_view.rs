@@ -120,3 +120,68 @@ impl Dashboard {
         format!(r#"{crumb}<div class="bar"><h1 class="page-title">{title}</h1></div><p class="lede">{says}</p>{then}{rest}"#)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::rest_tests::{seen_as, NOWHERE};
+
+    fn on_a_server(id: &str) -> Plane { Plane::Server { url: format!("{NOWHERE}/{id}"), plane_id: id.into(), label: "superci".into() } }
+
+    /// Before a key is renewed, what another SuperCI on this computer did meanwhile is taken: the key it renewed, or a
+    /// team's CI joined here instead. And a workspace joined in a team's CI renews none.
+    #[test]
+    fn a_key_another_superci_renewed_meanwhile_is_taken_and_none_made() {
+        let root = std::env::temp_dir().join(format!("superci-renewed-{}", std::process::id()));
+        let store = crate::store::Store::under(&root, "acme");
+        let dir = root.join("workspaces/acme");
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = |days: u64, of: &str| format!("DEVICE_KEY_{}_{of}", now_ms() / 1000 + days * 86_400);
+        let (old, new) = (name(40, "OLDER"), name(89, "NEWER"));
+        let keeps = |name: &str, joined: bool| {
+            let mut k = serde_json::json!({ "key": { "name": name, "value": format!("{}{name}", cloudflare::FOLDER_KEY), "planes": ["p1"] }, "plane": { "Server": { "url": format!("{NOWHERE}/p1"), "plane_id": "p1", "label": "superci" } } });
+            if joined { k["joined"] = serde_json::json!({ "at": "https://team.acme.dev", "id": "gh:1", "name": "Ann", "key": "k", "until_ms": u64::MAX }) }
+            std::fs::write(dir.join("sign-ins.json"), k.to_string()).unwrap();
+        };
+        let begun = |joined: bool| { keeps(&old, joined); Dashboard::signed_in(Some(store.clone())) };
+        let mut d = begun(false);
+        keeps(&new, false);
+        d.renews_at_servers();
+        assert_eq!((d.status_secret.as_str(), d.status_key.folder.ends_with(&new)), (new.as_str(), true));
+        let mut d = begun(false);
+        keeps(&old, true);
+        d.renews_at_servers();
+        assert!(d.joined.is_some());
+        let mut d = begun(true);
+        d.renews_at_servers();
+        assert!(d.joined.is_some() && std::fs::read_to_string(dir.join("sign-ins.json")).unwrap().contains(&old));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The page that connects one has an address in it already only where one known here takes this computer no more: it
+    /// said so itself, or its key was never renewed there. One that is well, or does not answer now, is not asked for again.
+    #[test]
+    fn the_address_of_one_that_takes_this_computer_no_more_is_filled_in() {
+        let mut d = Dashboard::new();
+        d.planes = vec![on_a_server("p1"), on_a_server("p2")];
+        d.keyed = ["p1", "p2"].map(String::from).into();
+        let well = |id: &str| seen_as(on_a_server(id), serde_json::json!({}));
+        let filled = |d: &Dashboard, views: &[PlaneView]| { let html = d.server_page(views); ["p1", "p2"].into_iter().find(|id| html.contains(&format!(r#"value="{NOWHERE}/{id}""#))) };
+        assert_eq!(filled(&d, &[well("p1"), well("p2")]), None);
+        assert_eq!(filled(&d, &[well("p1"), PlaneView { online: false, status: None, ..well("p2") }]), None);
+        assert_eq!(filled(&d, &[well("p1"), PlaneView { status: None, ..well("p2") }]), Some("p2"));
+        d.keyed.remove("p1");
+        assert_eq!(filled(&d, &[]), Some("p1"));
+    }
+
+    /// Up to date, what it has with providers is brought along from here, where it has any; behind, its program comes first.
+    #[test]
+    fn what_it_has_with_providers_is_updated_from_here_once_its_program_is() {
+        let d = Dashboard::new();
+        let v = || seen_as(on_a_server("p1"), serde_json::json!({}));
+        let offers = |v: PlaneView| d.server_update_page(&v).contains("Its parts with providers");
+        let launcher = serde_json::json!({ "launchers": [{ "cloud": "modal", "url": "https://acme--superci-runners.modal.run" }] });
+        assert!(!offers(v()) && offers(PlaneView { aws: true, ..v() }) && offers(seen_as(on_a_server("p1"), launcher)));
+        assert!(!offers(PlaneView { aws: true, version: Some("0.1.0".into()), ..v() }));
+    }
+}

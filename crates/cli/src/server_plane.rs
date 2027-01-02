@@ -38,14 +38,6 @@ pub fn set(url: &str, key: &str, name: &str, value: Option<&str>) -> Result<()> 
     match plane_send("POST", url, key, "/config", &json!({ name: value })) { (200, _) => Ok(()), (status, said) => Err(no(url, status, &said)) }
 }
 
-/// The names of the settings it keeps.
-pub fn names(url: &str, key: &str) -> Result<Vec<String>> {
-    match plane_send("GET", url, key, "/config", &Value::Null) {
-        (200, v) => Ok(v["settings"].as_array().into_iter().flatten().filter_map(|s| s["name"].as_str().map(str::to_string)).collect()),
-        (status, said) => Err(no(url, status, &said)),
-    }
-}
-
 /// Whether one takes this computer's key now; none where it does not say (it does not answer, or not as itself).
 pub fn takes(url: &str, key: &str) -> Option<bool> {
     match plane_send("GET", url, key, "/config", &Value::Null).0 { 200 => Some(true), 401 => Some(false), _ => None }
@@ -64,5 +56,31 @@ pub fn lets_in(url: &str, code: &str, name: &str, key: &str) -> Result<()> {
         (200, _) => Ok(()),
         (404, _) => Err(format!("That code is over, or was used already. On the server, `{CODE}` prints another.")),
         (status, said) => Err(no(url, status, &said)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// What one answers is said as it meant it: a key it does not take with the way back in, its own words where it had any,
+    /// and else the number; and a key is said not to be taken only where it said so itself.
+    #[test]
+    fn what_a_server_answers_is_said_as_it_meant_it() {
+        let says = Arc::new(Mutex::new((200, "{}")));
+        let its = says.clone();
+        let at = superci_testkit::front_refusing("http://127.0.0.1:9", move |_, _| { let (status, said) = *its.lock().unwrap(); Some((status, said.into())) });
+        for (answer, put, taken) in [
+            ((200, "{}"), None, Some(true)),
+            ((401, r#"{"error":"Not signed in"}"#), Some(key_over(&at)), Some(false)),
+            ((400, r#"{"error":"There is no such setting."}"#), Some("There is no such setting.".to_string()), None),
+            ((503, "a page of what is in front of it"), Some(format!("The control plane at {at} answered 503.")), None),
+        ] {
+            *says.lock().unwrap() = answer;
+            assert_eq!((set(&at, "key", "NAME", Some("Acme")).err(), takes(&at, "key"), lets_in(&at, "a-code", "DEVICE_KEY_1_A", "key").err()), (put.clone(), taken, put), "{answer:?}");
+        }
+        *says.lock().unwrap() = (404, r#"{"error":"Not found"}"#);
+        assert!(lets_in(&at, "a-code", "DEVICE_KEY_1_A", "key").unwrap_err().contains("is over, or was used already"));
     }
 }

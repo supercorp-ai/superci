@@ -384,6 +384,8 @@ mod tests {
             let (html, changes) = (d.planes_page(std::slice::from_ref(&v)), changes_page(std::slice::from_ref(&v), &[]));
             for words in not_here { assert!(!html.contains(words), "{words}: {html}") }
             assert!(html.contains("Take it home") && html.contains(r#"href="/home""#), "{html}");
+            // (Nor a server of one's own to connect, whatever address is typed.)
+            assert!(!d.render_page("server", std::slice::from_ref(&v), None).contains("superci-control-plane"));
             for words in nor_there { assert!(!changes.contains(words), "{words}: {changes}") }
             assert!(changes.contains("Up to date"), "{changes}");
             // A new version comes to it by itself, to some later than to others: said so while it has not, with nothing to press.
