@@ -69,7 +69,9 @@ fn folder(home: &Path, workspace: &str) -> String { kept(home, workspace)["key"]
 fn until(name: &Value) -> u64 { name.as_str().unwrap().split('_').nth(2).unwrap().parse().unwrap() }
 /// Whether a command did what it was told, and what it said.
 fn said(home: &Path, args: &[&str]) -> (bool, String) { let o = superci(home, args); (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))) }
+#[track_caller]
 fn did(home: &Path, args: &[&str]) -> String { let (did, said) = said(home, args); assert!(did, "{args:?}: {said}"); said }
+#[track_caller]
 fn refused(home: &Path, args: &[&str]) -> String { let (did, said) = said(home, args); assert!(!did, "{args:?}: {said}"); said }
 
 /// Let in once by its code, a computer looks after it as it would after one in a cloud; signed out, it is out there too,
@@ -470,7 +472,8 @@ fn a_key_is_renewed_at_a_server_and_in_a_cloud_or_at_neither() {
     let neither = |why: &str, of: &str| {
         let name = left(40, of);
         let was = (in_aws(), there());
-        did(&home, &["status"]);
+        let (did, status) = said(&home, &["status"]);
+        assert!(did, "{why}: {status}{}, in AWS {:?}, there {:?}", kept(&home, "default")["key"]["name"], in_aws(), there());
         assert_eq!(kept(&home, "default")["key"]["name"], name, "{why}");
         assert_eq!((in_aws(), there()), was, "{why}");
     };
