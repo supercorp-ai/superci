@@ -14,15 +14,18 @@ const DAY: u64 = 86_400;
 fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() }
 
 /// A server with a control plane on it: its address, its folder, and the program while it runs.
-struct Server { at: String, listens: u16, dir: PathBuf, outside: String, runs: Option<Child> }
+struct Server { at: String, listens: u16, dir: PathBuf, outside: String, runs: Option<Child>,
+    /// Its program where it is not the one built beside this, and what it is started with besides.
+    program: Option<PathBuf>, with: Vec<(&'static str, String)> }
 impl Server {
-    fn new(served: &Served) -> Server { let port = free_port(); Server { at: format!("http://127.0.0.1:{port}"), listens: port, dir: common::temp("server"), outside: served.aws.url.clone(), runs: None } }
+    fn new(served: &Served) -> Server { let port = free_port(); Server { at: format!("http://127.0.0.1:{port}"), listens: port, dir: common::temp("server"), outside: served.aws.url.clone(), runs: None, program: None, with: vec![] } }
     fn started(served: &Served) -> Server { let mut s = Server::new(served); s.starts(); s }
     fn program(&self, said: &[&str]) -> Command {
         // (Another package's program: beside this one's, where the whole workspace is built.)
         let program = Path::new(env!("CARGO_BIN_EXE_superci")).with_file_name("superci-control-plane");
         assert!(program.exists(), "{} is not built: cargo build -p superci-plane-server", program.display());
-        let mut c = Command::new(program);
+        let mut c = Command::new(self.program.as_ref().unwrap_or(&program));
+        c.env_remove("SUPERCI_UPDATES").envs(self.with.iter().cloned());
         c.args(said).env("SUPERCI_ADDRESS", &self.at).env("SUPERCI_DATA", &self.dir).env("SUPERCI_LISTEN", format!("127.0.0.1:{}", self.listens)).env("SUPERCI_STAND_IN", &self.outside).env_remove("SUPERCI_ADMIN_KEY_FILE").env_remove("SUPERCI_ENCRYPTION_KEY_FILE");
         c
     }
@@ -366,13 +369,14 @@ fn stopping_one_of_two_cis_on_servers_leaves_the_other() {
     assert_eq!((two.asks(&mine, "GET", "/config", json!({})).0, one.asks(&mine, "GET", "/config", json!({})).0, one.health()["github"].clone()), (401, 200, json!(true)));
 }
 
-/// An older one is updated where it runs: nothing here pretends to do it.
+/// An older one that does not bring itself to another version is updated where it runs: nothing here pretends to do it.
 #[test]
 fn an_older_server_says_how_it_is_updated() {
     let served = serve(|_| {});
     let (mut server, home) = (Server::new(&served), computer(&served));
     let older = format!("0.1{}.0", "0".repeat(env!("CARGO_PKG_VERSION").len() - 5));
     of_version(&mut server, &older);
+    server.with = vec![("SUPERCI_UPDATES", "image".into())];
     server.starts();
     did(&home, &["join", &server.at, &format!("--code={}", server.code()), "--workspace=default", "--no-browser"]);
     let words_said = refused(&home, &["planes", "update", "--confirm"]);
@@ -385,6 +389,49 @@ fn an_older_server_says_how_it_is_updated() {
     }
     let it = words(&get(&link, "/?p=update&fragment=1").2);
     assert!(it.contains(&format!("It runs {older}")) && it.contains("docker compose pull && docker compose up -d"), "{it}");
+}
+
+/// An older one that brings itself to another version does so from here: from a terminal, and by the button; where the new
+/// one does not work, that is said, and it goes on as it was.
+#[test]
+fn an_older_server_is_updated_from_here() {
+    // (A release has a program for a server on Linux alone.)
+    if cfg!(not(target_os = "linux")) { return }
+    let served = serve(|_| {});
+    let (mut server, home, out) = (Server::new(&served), computer(&served), superci_testkit::Releases::new());
+    let (built, own) = (Path::new(env!("CARGO_BIN_EXE_superci")).with_file_name("superci-control-plane"), common::temp("early"));
+    let (program, now) = (own.join("superci-control-plane"), env!("CARGO_PKG_VERSION"));
+    std::fs::write(&program, superci_testkit::Releases::of_version(&built, "0.35.9")).unwrap();
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    (server.program, server.with) = (Some(program), out.envs().into());
+    server.starts();
+    did(&home, &["join", &server.at, &format!("--code={}", server.code()), "--workspace=default", "--no-browser"]);
+    let version = |s: &Server| s.health()["version"].as_str().unwrap_or_default().to_string();
+    // One that is not out yet.
+    let no = refused(&home, &["planes", "update", "--confirm"]);
+    assert!(no.contains("could not be downloaded") && no.contains("It goes on with the version it had") && version(&server) == "0.35.9", "{no}");
+    let (_open, link) = dashboard(&home);
+    let page = || get(&link, "/?p=update&fragment=1").2;
+    let it = page();
+    assert!(it.contains(r#"action="/plane/update""#) && words(&it).contains(&format!("{now} did not work")) && words(&it).contains("Try again") && words(&it).contains("docker compose pull"), "{}", words(&it));
+    assert!(get(&link, "/?p=planes&fragment=1").2.contains(r#"action="/plane/update""#));
+    // One that does not start: said where it was asked for.
+    out.has(now, &superci_testkit::Releases::that_does(now, "echo 'It cannot read what is kept.' >&2; exit 3"));
+    let id = server.id();
+    assert_eq!(post(&link, "/plane/update", &[("plane", &id), ("next", "?p=update")]).0, 303);
+    let comes = |what: &str| { for _ in 0..600 { let it = page(); if words(&it).contains(what) { return it } std::thread::sleep(std::time::Duration::from_millis(100)) } panic!("{what}: {}", words(&page())) };
+    let it = words(&comes("The update stopped"));
+    assert!(it.contains("It cannot read what is kept") && it.contains("It runs 0.35.9") && version(&server) == "0.35.9", "{it}");
+    // And one that does.
+    {
+        out.has(now, &superci_testkit::Releases::of_version(&built, now));
+        let _held = out.held();
+        assert_eq!(post(&link, "/plane/update", &[("plane", &id), ("next", "?p=update")]).0, 303);
+        assert!(words(&comes("Updating to")).contains("No job is lost"));
+    }
+    comes("Up to date");
+    assert!(version(&server) == now && server.id() == id, "{}", version(&server));
+    let _ = std::fs::remove_dir_all(own);
 }
 
 /// A team's dashboard is another program, which may be anywhere: put up with nothing, its Admin lets it in at the server,

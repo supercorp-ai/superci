@@ -82,6 +82,9 @@ pub struct Config {
     pub giteas: Vec<crate::gitea::Gitea>,
     /// What a computer may sign in to it with, where it keeps its settings itself (see `signin`).
     pub sign_ins: Vec<crate::signin::Application>,
+    /// What its program says it is, and how it takes newer ones itself, where it does (see `updates`).
+    pub version: String,
+    pub updates: Option<std::sync::Arc<dyn crate::updates::Updates>>,
     pub aws_region: Option<String>,
     pub aws_connect_token: Option<String>,
     /// The AWS regions machines go to, in order, set from the dashboard: the next one when a region has no spot
@@ -311,6 +314,8 @@ impl Config {
             more_gitlabs: Vec::new(),
             giteas: Vec::new(),
             sign_ins: Vec::new(),
+            version: VERSION.into(),
+            updates: None,
             more_apps: Vec::new(),
             aws_region: None,
             aws_connect_token: None,
@@ -2682,7 +2687,7 @@ impl<'a> ControlPlane<'a> {
                 // (Runners: a cloud's, your own computers' or a runner service's row in an order: each can take a job.)
                 let runners = aws || !self.config.launchers.is_empty() || !self.config.sandbox_keys.is_empty() || self.own_containers() || !self.computer_runners().is_empty() || self.label_rows_on();
                 let moved_to = get_json::<String>(self.store, "moved_to").await?;
-                let mut health = serde_json::json!({ "plane": self.config.plane_id, "label": self.config.label, "version": VERSION, "build": BUILD, "github": self.config.app.is_some(), "gitlab": self.config.gitlabs().next().is_some(), "gitea": self.config.giteas().next().is_some(), "installed": self.installed().await, "aws": aws, "runners": runners });
+                let mut health = serde_json::json!({ "plane": self.config.plane_id, "label": self.config.label, "version": self.config.version, "build": BUILD, "github": self.config.app.is_some(), "gitlab": self.config.gitlabs().next().is_some(), "gitea": self.config.giteas().next().is_some(), "installed": self.installed().await, "aws": aws, "runners": runners });
                 // Moved: another control plane took over (the dashboard shows it as not in use). Standby: taking over,
                 // not yet in use.
                 if let Some(to) = moved_to { health["moved_to"] = to.into() }
@@ -2690,6 +2695,8 @@ impl<'a> ControlPlane<'a> {
                 Ok(Response::json(&health))
             }
             ("GET", "/status") => self.status(&req, &who).await,
+            ("GET", "/update") => Ok(Response::json(&crate::updates::stands(self.config))),
+            ("POST", "/update") => Ok(crate::updates::begins(self.config, &req.body)),
             // The devices that look after this CI, each with its key (which says what it is called once).
             ("POST", "/settings") => self.write_settings(&req).await,
             ("POST", "/keys/hello") => {
@@ -3865,6 +3872,7 @@ impl<'a> ControlPlane<'a> {
             // (Somebody with a key of theirs: who that is here, and what they may do now.)
             "you": (who.by == By::Person).then(|| serde_json::json!({ "id": who.id, "name": who.name, "role": who.role })),
             "sign_ins": self.config.keeps.is_some().then(|| self.config.sign_ins.iter().map(|a| serde_json::json!({ "with": a.with.word(), "at": a.at, "slug": a.slug })).collect::<Vec<_>>()),
+            "updates": self.config.updates.as_ref().map(|u| u.stands()),
             "plane": self.config.plane_id, "label": self.config.label, "labels": self.config.labels(), "name": self.config.name(),
             "app": self.config.app.as_ref().map(|a| serde_json::json!({ "id": a.id, "slug": self.app_slug(a), "owner": a.owner, "org": a.owner_is_org, "host": a.host })),
             "apps": apps,

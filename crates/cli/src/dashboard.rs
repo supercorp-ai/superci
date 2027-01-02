@@ -274,12 +274,14 @@ impl Update {
 const UPDATE_CLOUDFLARE: [&str; 3] = ["Uploading the new version", "Giving it its address", "Waiting for the new version"];
 const UPDATE_AWS: [&str; 6] = ["Updating its role", "Checking its table", "Uploading the new functions (the control plane and its Docker image converter)", "Checking its address", "Checking its schedule", "Waiting for the new version"];
 const UPDATE_SERVER: [&str; 2] = ["Updating what it has with providers", "Checking that it answers"];
+const UPDATE_ITSELF: [&str; 4] = ["Taking the new version", "Trying it", UPDATE_SERVER[0], UPDATE_SERVER[1]];
 const UPDATE_MODAL: [&str; 3] = ["Building the new version", "Deploying it", "Waiting for the new version"];
 
 /// What an update deploys, with the sign-in of the cloud its control plane runs in.
 enum Deploying {
-    /// (Its program is updated on its server: what it has with providers is, from here.)
-    Server { url: String },
+    /// (Its program brings itself to this version (`itself`), or was brought there on its server; what it has with providers
+    /// is updated from here.)
+    Server { url: String, itself: bool },
     Cloudflare { account_id: String, script: String, label: String },
     Aws { creds: superci_core::aws::Credentials, account_id: String, region: String, plane_id: String, label: String },
     /// `recreate`: its old container stopped as the new one starts, where it can be (see `modal::deploy_plane`).
@@ -4286,8 +4288,9 @@ impl Dashboard {
                 if let Some(v) = plane_version.as_ref().filter(|v| view::older(Some(DASHBOARD_VERSION), v)) {
                     return Ok(message(409, "The control plane is newer than this SuperCI", &esc(&crate::commands::newer_plane(v))))
                 }
-                // (One on a server is updated there, by whoever runs it.)
-                if matches!(plane, Plane::Server { .. }) && view::older(plane_version.as_deref(), DASHBOARD_VERSION) {
+                // (One on a server brings itself to it, or is updated there by whoever runs it.)
+                let itself = matches!(plane, Plane::Server { .. }) && view::older(plane_version.as_deref(), DASHBOARD_VERSION);
+                if itself && status["updates"]["can"] != true {
                     return Ok(message(409, "Update it on its server first", &format!("It runs {}. Beside its Compose file there: <code>{}</code>. Then update once more here, for what it has with providers.", esc(plane_version.as_deref().unwrap_or("an older version")), server_plane::UPDATE)))
                 }
                 let running = status["jobs"].as_array().into_iter().flatten().filter(|j| j["cloud"] == "cloudflare" && ["launching", "launched", "running"].contains(&j["state"].as_str().unwrap_or_default())).count();
@@ -4310,7 +4313,7 @@ impl Dashboard {
                 // (Each with its own account's or workspace's sign-in, whichever is in hand.)
                 let modal_session = match &plane { Plane::Modal { workspace, .. } => self.modal_for(workspace).cloned(), _ => None };
                 let (steps, deploying): (&'static [&'static str], Deploying) = match (plane.clone(), modal_session) {
-                    (Plane::Server { url, .. }, _) => (&UPDATE_SERVER, Deploying::Server { url }),
+                    (Plane::Server { url, .. }, _) => (if itself { &UPDATE_ITSELF } else { &UPDATE_SERVER }, Deploying::Server { url, itself }),
                     (Plane::Cloudflare { account_id, script, label, .. }, _) => (&UPDATE_CLOUDFLARE, Deploying::Cloudflare { account_id, script, label }),
                     (Plane::Aws { account_id, region, plane_id, label, .. }, _) => (&UPDATE_AWS, Deploying::Aws { creds: self.aws_creds_of(&account_id)?, account_id, region, plane_id, label }),
                     // (Its old container stopped as the new one starts, where no job runs in its own app: see
@@ -4387,7 +4390,7 @@ impl Dashboard {
                     let result = (|| -> Result<()> {
                         for (name, value) in &puts { writer.put(&plane, name, value)? }
                         let url = match &deploying {
-                            Deploying::Server { url } => url.clone(),
+                            Deploying::Server { url, itself } => { if *itself { server_plane::updates(url, &key, DASHBOARD_VERSION, &step)?; step(2) } url.clone() }
                             Deploying::Cloudflare { account_id, script, label } => cf.as_ref().ok_or("Sign in with Cloudflare first.")?.deploy_with(account_id, script, label, containers, Some(plane.plane_id()), &step)?.url,
                             Deploying::Aws { creds, account_id, region, plane_id, label } => aws_plane::deploy_with(creds, account_id, region, plane_id, label, aws_runners, &step)?.url,
                             Deploying::Modal { session, plane_id, label, recreate } => modal::deploy_plane(session, plane_id, label, *recreate, &step)?,
@@ -7654,7 +7657,7 @@ jobs:
             // Updated, the old version still answering: said, and looked at again until the new one does.
             else if updating.as_ref().is_some_and(|u| u.restarting(v)) { r#"<span class="note upd-step"><span class="mini-spin"></span>Restarting…</span><div data-refresh="3"></div>"#.to_string() }
             // (Behind is said only of one that answers.)
-            else if !v.outdated() { String::new() } else if matches!(v.plane, Plane::Server { .. }) {
+            else if !v.outdated() { String::new() } else if v.is_updated_there() {
                 if i == used { format!(r#"<a class="button primary sm" href="/?p=update">Update to {DASHBOARD_VERSION}</a>"#) } else { r#"<span class="note">Older than this dashboard</span>"#.to_string() }
             } else if signed_in(v) {
             format!(r#"<form method="post" action="/plane/update" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Updating…'"><input type="hidden" name="plane" value="{}"><input type="hidden" name="next"><button class="button {} sm">Update to {DASHBOARD_VERSION}</button></form>"#, esc(v.plane.plane_id()), if i == used { "primary" } else { "secondary" })
@@ -8720,7 +8723,7 @@ fn cloud_name(cloud: &str) -> &str { named(&CLOUD_NAMES, cloud) }
 fn side_update(v: &PlaneView, updating: Option<&Update>, aws_lacks: &[&'static superci_core::permissions::Need], signed_in: bool) -> String {
     let action = if let Some(u) = updating.filter(|u| u.plane == v.plane.plane_id() && !matches!(u.result, Some(Ok(())))) { update_progress(u) }
         else if matches!(v.plane, Plane::Seen { .. }) { r#"<small>Sign in where it runs to update it.</small>"#.to_string() }
-        else if matches!(v.plane, Plane::Server { .. }) { format!(r#"<a class="button primary sm" href="/?p=update">Update to {DASHBOARD_VERSION}</a>"#) }
+        else if v.is_updated_there() { format!(r#"<a class="button primary sm" href="/?p=update">Update to {DASHBOARD_VERSION}</a>"#) }
         // Its cloud's sign-in has ended: signing in comes first, and back here.
         else if !signed_in { signin_button(v.plane.cloud(), &format!("Sign in with {} to update", provider_name(v.plane.cloud())), true).replace(r#"class="button primary""#, r#"class="button primary sm""#) }
         else { format!(r#"<form method="post" action="/plane/update" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Updating…'"><input type="hidden" name="next"><button class="button primary sm">Update to {DASHBOARD_VERSION}</button></form>"#) };

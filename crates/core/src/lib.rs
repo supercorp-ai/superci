@@ -48,6 +48,7 @@ pub mod sandboxes;
 pub mod signin;
 pub mod secrets;
 pub mod settings;
+pub mod updates;
 pub mod vendors;
 pub mod ways;
 pub mod wire;

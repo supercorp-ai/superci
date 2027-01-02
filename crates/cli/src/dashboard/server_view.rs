@@ -132,19 +132,33 @@ impl Dashboard {
             back.0, superci_core::icons::icon("ArrowLeft", false), back.1, esc(&at), command(server_plane::CODE))
     }
 
-    /// How a control plane on a server is updated: its program there, by whoever runs it; then, from here, what it has
-    /// with providers.
+    /// How a control plane on a server is updated: it brings itself to this version, or its program is changed there by
+    /// whoever runs it; then, from here, what it has with providers.
     pub(super) fn server_update_page(&self, v: &PlaneView) -> String {
         let crumb = format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=planes">{}Control plane</a></div>"#, superci_core::icons::icon("ArrowLeft", false));
-        let behind = v.outdated();
-        let (title, says) = if behind { (format!("Update to {DASHBOARD_VERSION}"), format!("It runs {}. On its server, beside its Compose file:", esc(&v.version_name()))) }
-            else { ("Up to date".to_string(), format!("The control plane runs {}.", esc(&v.version_name()))) };
-        let then = if behind { format!(r#"<div class="server-steps"><section>{}<p class="note" style="margin-top:12px">It is back in a few seconds, and no job is lost. This page sees it by itself.</p></section></div><div data-refresh="5"></div>"#, command(server_plane::UPDATE)) } else { String::new() };
+        let (behind, runs, id) = (v.outdated(), esc(&v.version_name()), esc(v.plane.plane_id()));
+        let button = |says: &str| format!(r#"<form method="post" action="/plane/update"><input type="hidden" name="plane" value="{id}"><input type="hidden" name="next" value="?p=update"><button class="button primary" data-busy="Updating…">{says}</button></form>"#);
+        // (Under way, from here: how far it is, and how it ended.)
+        let now = lock(&self.updating).as_ref().filter(|u| u.plane == v.plane.plane_id() && !matches!(u.result, Some(Ok(_)))).map(|u| (u.result.is_none(), update_progress(u)));
+        let (title, says, then) = match (now, behind) {
+            (Some((true, how)), _) => (format!("Updating to {DASHBOARD_VERSION}"), "It is away for some seconds while the new version is tried. No job is lost.".to_string(), format!(r#"<div class="server-steps"><section>{how}</section></div><div data-refresh="2"></div>"#)),
+            (Some((false, how)), _) => (format!("Update to {DASHBOARD_VERSION}"), format!("It runs {runs}."), format!(r#"<div class="server-steps"><section>{how}</section></div>{}"#, there("Or on its server, beside its Compose file:"))),
+            (None, false) => ("Up to date".to_string(), format!("The control plane runs {runs}."), String::new()),
+            (None, true) if v.is_updated_there() => (format!("Update to {DASHBOARD_VERSION}"), format!("It runs {runs}. On its server, beside its Compose file:"), format!(r#"<div class="server-steps"><section>{}<p class="note" style="margin-top:12px">It is back in a few seconds, and no job is lost. This page sees it by itself.</p></section></div><div data-refresh="5"></div>"#, command(server_plane::UPDATE))),
+            (None, true) => {
+                // (What became of the last one, whoever asked for it.)
+                let last = v.status.as_ref().map(|s| &s["updates"]["failed"]).filter(|f| f.is_object()).map(|f| format!(r#"<p class="bad-text">{} did not work: {}. It went on with {runs}.</p>"#, esc(f["version"].as_str().unwrap_or_default()), esc(f["why"].as_str().unwrap_or_default().trim_end_matches('.')))).unwrap_or_default();
+                (format!("Update to {DASHBOARD_VERSION}"), format!("It runs {runs}. The new version is tried first: if it does not work, this one goes on."), format!(r#"<div class="server-steps"><section>{last}{}</section></div>{}"#, button(if last.is_empty() { "Update" } else { "Try again" }), there("Or on its server, beside its Compose file:")))
+            }
+        };
         let has = !v.launchers().is_empty() || v.aws;
-        let rest = if has && !behind { format!(r#"<div class="mv-rows"><div class="mv-row"><span><strong>Its parts with providers</strong><small>What starts its jobs in AWS, Cloudflare and Modal is updated from here</small></span><span class="pick-end"><form method="post" action="/plane/update"><input type="hidden" name="plane" value="{}"><button class="button primary sm" data-busy="Updating…">Update</button></form></span></div></div>"#, esc(v.plane.plane_id())) } else { String::new() };
+        let rest = if has && !behind { format!(r#"<div class="mv-rows"><div class="mv-row"><span><strong>Its parts with providers</strong><small>What starts its jobs in AWS, Cloudflare and Modal came along with the update, where you were signed in there. This brings the rest.</small></span><span class="pick-end"><form method="post" action="/plane/update"><input type="hidden" name="plane" value="{id}"><button class="button secondary sm" data-busy="Updating…">Update</button></form></span></div></div>"#) } else { String::new() };
         format!(r#"{crumb}<div class="bar"><h1 class="page-title">{title}</h1></div><p class="lede">{says}</p>{then}{rest}"#)
     }
 }
+
+/// How it is done on its server, where it may be done from here too.
+fn there(says: &str) -> String { format!(r#"<div class="server-steps"><section><p class="note">{says}</p>{}</section></div>"#, command(server_plane::UPDATE)) }
 
 #[cfg(test)]
 mod tests {

@@ -52,6 +52,7 @@ const NEEDS: &[(&str, &str, Need)] = &[
     ("POST", "/hosts/join", Need::Nobody), ("POST", "/hosts/join/poll", Need::Nobody), ("POST", "/hosts/leave", Need::Nobody), ("POST", "/hosts/hello", Need::Nobody), ("POST", "/hosts/xcodes/again", Need::Nobody),
     ("*", "/runner/**", Need::Nobody), ("GET", "/cache/**", Need::Nobody), ("POST", "/cache/**", Need::Nobody),
     ("POST", "/join", Need::Nobody), ("POST", "/join/poll", Need::Nobody), ("POST", "/join/code", Need::Nobody),
+    ("GET", "/update", Need::Viewer), ("POST", "/update", Need::Admin),
     ("GET", "/signin", Need::Nobody), ("GET", "/signin/*", Need::Nobody), ("POST", "/signin/key", Need::Nobody),
 
     ("GET", "/me", Need::Viewer), ("GET", "/status", Need::Viewer), ("GET", "/job", Need::Viewer), ("GET", "/job/log", Need::Viewer), ("GET", "/jobs", Need::Viewer),

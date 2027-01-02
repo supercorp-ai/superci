@@ -29,6 +29,10 @@ pub struct PlaneView {
 }
 
 impl PlaneView {
+    /// Whether its version is changed on its server alone: one on a server of somebody's own that does not bring itself to
+    /// another (an older one, or one that is told not to).
+    pub fn is_updated_there(&self) -> bool { matches!(self.plane, Plane::Server { .. }) && self.status.as_ref().is_none_or(|s| s["updates"]["can"] != true) }
+
     /// Online, but older than this dashboard: an update brings it to this dashboard's version.
     /// (One known by its address is updated where it is looked after.)
     pub fn outdated(&self) -> bool { !matches!(self.plane, Plane::Given { .. }) && self.online && older(self.version.as_deref(), DASHBOARD_VERSION) }
@@ -304,11 +308,7 @@ pub fn in_use(views: &[PlaneView]) -> usize {
 
 /// Whether version `a` (none: unknown) comes before `b`: by their numbers, a release after its candidates
 /// (`0.22.0-rc.1` before `0.22.0`), `-rc.1` before `-rc.2`.
-pub fn older(a: Option<&str>, b: &str) -> bool {
-    let numbers = |v: &str| v.split('.').map(|n| n.trim_start_matches(|c: char| !c.is_ascii_digit()).parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
-    let key = |v: &str| { let (release, candidate) = v.split_once('-').unwrap_or((v, "")); (numbers(release), candidate.is_empty(), numbers(candidate)) };
-    a.is_none_or(|a| key(a) < key(b))
-}
+pub fn older(a: Option<&str>, b: &str) -> bool { a.is_none_or(|a| superci_core::updates::compare(a, b).is_lt()) }
 
 /// In how many seconds a page is asked for again where several people change one CI (`place::Place::look_again`): soon
 /// while something of it is under way, and not at all where nothing changes by itself.

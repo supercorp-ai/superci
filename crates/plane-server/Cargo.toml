@@ -15,6 +15,7 @@ superci-core = { path = "../core" }
 # (By the certificate authorities this computer goes by, a company's own among them.)
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 async-trait.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
 futures = { version = "0.3", default-features = false, features = ["executor"] }

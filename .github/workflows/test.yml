@@ -157,6 +157,20 @@ jobs:
           mkdir -p control-plane/amd64 && cp target/x86_64-unknown-linux-musl/release/superci-control-plane control-plane/amd64/
           docker build -t tried control-plane
           control-plane/check.sh tried target/debug/superci "$(control-plane/amd64/superci-control-plane version | cut -d' ' -f2)"
+      # (A debug build goes by another key and another page than SuperCI's, and says it is the version written at its end.)
+      - name: A container brings itself to a newer version
+        run: |
+          cargo build --locked --target x86_64-unknown-linux-musl -p superci-plane-server
+          built=target/x86_64-unknown-linux-musl/debug/superci-control-plane version=$(control-plane/amd64/superci-control-plane version | cut -d' ' -f2)
+          page="$RUNNER_TEMP/page/v$version" k="$RUNNER_TEMP/key.pem"
+          mkdir -p "$page" && cp "$built" "$page/superci-control-plane-linux-x64"
+          openssl ecparam -name prime256v1 -genkey -noout -out "$k"
+          openssl dgst -sha256 -sign "$k" "$page/superci-control-plane-linux-x64" | base64 | tr -d '\n' > "$page/superci-control-plane-linux-x64.sig"
+          by=$(openssl ec -in "$k" -pubout -outform DER 2>/dev/null | tail -c 65 | od -An -tx1 | tr -d ' \n')
+          cp "$built" control-plane/amd64/superci-control-plane && printf '\nsuperci-is:0.35.9' >> control-plane/amd64/superci-control-plane
+          docker build -t early control-plane
+          python3 -m http.server 18743 --directory "$RUNNER_TEMP/page" > /dev/null 2>&1 &
+          control-plane/check-update.sh early target/debug/superci "$version" --add-host page:host-gateway -e SUPERCI_RELEASES=http://page:18743 -e "SUPERCI_SIGNED_BY=$by"
       # (What the Compose file says to Docker, each way it can be put up.)
       - working-directory: control-plane
         run: |

@@ -230,6 +230,7 @@ O POST /interrupted | O POST /hello | O POST /carrier | O POST /runner-check | O
 O GET /runner/a-token-of-a-runner/x | O PATCH /runner/a-token-of-a-runner/x | O GET /cache/a-token/cache | O POST /cache/a-token/v1 | O POST /join | O POST /join/poll | O POST /join/code
 O GET /signin | O GET /signin/github | O GET /signin/done | O POST /signin/key
 V GET /me | V GET /status | V GET /job | V GET /job/log | V GET /jobs | V GET /run | V GET /runs | V GET /runs/12 | V GET /runs/12/log | V GET /runs/12/artifacts | V GET /workflows | V GET /labels/check
+V GET /update | A POST /update
 V GET /hosts | V GET /caches | V GET /images | V GET /github/deliveries | V GET /gitlab/projects | V GET /gitea/repos | V GET /people
 P GET /keys | P POST /keys | P DELETE /keys/0123456789abcdef | P POST /join/approve
 R POST /runs | R POST /runs/tree | R POST /runs/12/cancel

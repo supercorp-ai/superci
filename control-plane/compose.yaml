@@ -6,7 +6,8 @@
 #   docker compose logs control-plane     # the command that connects your computer to it, good for an hour
 #
 # ci.example.com leads to this server, with ports 80 and 443 open to GitHub: Caddy gets the certificate by itself.
-# Updated with: docker compose pull && docker compose up -d
+# It brings itself to a newer version when you press Update in your dashboard, or by `npx @superci/cli planes update`; here it
+# is done with: docker compose pull && docker compose up -d. With SUPERCI_VERSION in .env it stays what that says.
 #
 # With a proxy of your own, leave COMPOSE_PROFILES out and have it pass everything on to 127.0.0.1:8978. With a Cloudflare
 # Tunnel no port is open: COMPOSE_PROFILES=tunnel and TUNNEL_TOKEN=…, and the tunnel's hostname leads to
@@ -21,6 +22,7 @@ services:
     restart: unless-stopped
     environment:
       SUPERCI_ADDRESS: ${SUPERCI_ADDRESS:?Say where it is reached, SUPERCI_ADDRESS=https://ci.example.com}
+      SUPERCI_UPDATES: ${SUPERCI_VERSION:+image}
     volumes:
       # All it keeps. On this server's own disk: a database's file is not for a disk shared over a network.
       - control-plane:/data

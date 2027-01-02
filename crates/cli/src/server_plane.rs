@@ -3,7 +3,7 @@
 //! itself (`superci_core::keeps`); its program is looked after on its server, and nothing here reaches that.
 use serde_json::{json, Value};
 
-use crate::cloudflare::{asked_for, health, plane_key, plane_send};
+use crate::cloudflare::{asked_for, health, plane_get, plane_key, plane_post, plane_send};
 use crate::plane::Plane;
 use crate::Result;
 
@@ -34,6 +34,22 @@ fn no(url: &str, with: &str, status: u16, said: &Value) -> String {
         _ => format!("The control plane at {url} answered {status}."),
     }
 }
+
+/// Brings the program of one that does so itself to that version: it takes it, tries it, and goes on as it was where that
+/// does not work, which is said as an error. `step`: 0 while it is taken, 1 while it is tried.
+pub fn updates(url: &str, key: &str, to: &str, step: &dyn Fn(usize)) -> Result<()> {
+    plane_post(url, key, "/update", &json!({ "version": to }))?;
+    // (It answers nobody while one is tried.)
+    for _ in 0..UPDATES_WITHIN_S {
+        crate::aws::pause(1000);
+        if health(url).is_some_and(|h| h["version"] == to) { return Ok(()) }
+        let said = plane_get(url, key, "/update").unwrap_or_default();
+        if let Some(why) = said["failed"]["why"].as_str() { return Err(format!("{}. It goes on with the version it had.", why.trim_end_matches('.'))) }
+        step(usize::from(said["step"] != "taking"));
+    }
+    Err(format!("The control plane at {url} did not come back as {to} in ten minutes. Its log says why: docker compose logs control-plane"))
+}
+const UPDATES_WITHIN_S: usize = 600;
 
 /// Puts a setting, or (none) takes it away.
 pub fn set(url: &str, key: &str, name: &str, value: Option<&str>) -> Result<()> {
