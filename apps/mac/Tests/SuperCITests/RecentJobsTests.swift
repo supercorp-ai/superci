@@ -23,7 +23,7 @@ final class RecentJobsTests: XCTestCase {
         let job = try XCTUnwrap(RecentJob(log: log, console: start + "SuperCI run acme/tools 42 VGVzdA==\n"))
         XCTAssertEqual(job.source, "acme/tools · Test")
         XCTAssertEqual(job.run?.absoluteString, "https://github.com/acme/tools/actions/runs/42")
-        XCTAssertEqual(job.allocation, "4 CPUs · 16 GB memory · 20 GB disk limit")
+        XCTAssertEqual(job.allocation, "4 cores · 16 GB memory · 20 GB disk limit")
         for bad in ["acme/.. 12", "https://example.org 1", "acme/tools 0", "a/b/c 12", "a/b nope"] {
             XCTAssertNil(RecentJob(log: log, console: start + "SuperCI run " + bad)?.run)
         }

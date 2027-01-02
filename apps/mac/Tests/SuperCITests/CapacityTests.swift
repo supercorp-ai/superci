@@ -47,9 +47,12 @@ final class CapacityTests: XCTestCase {
         let before = s
         s.allowJob(publicRepo: true, on: Resources(cpus: 8, memoryGB: 8))
         XCTAssertEqual(s, before)
-        XCTAssertEqual(s.short, true)
+        // (Why none fits: what there is too little of, and the limit that is; on a Mac that has less, that.)
+        XCTAssertNil(s.short(publicRepo: false, on: mac))
+        XCTAssertEqual(s.short(publicRepo: true, on: mac), .init(why: "Needs 16 GB of memory. You allow 8 GB per job.", allow: "Allow 16 GB per job"))
+        XCTAssertEqual(s.short(publicRepo: true, on: Resources(cpus: 8, memoryGB: 8)), .init(why: "Needs 16 GB of memory. This Mac has 8 GB.", allow: nil))
         s.allowJob(publicRepo: true, on: mac)
-        XCTAssertNil(s.short)
+        XCTAssertNil(s.short(publicRepo: true, on: mac))
         XCTAssertEqual(s.total, Resources(cpus: 7, memoryGB: 16))
         XCTAssertEqual(s.cpus, 7)
         XCTAssertEqual(s.memoryGB, 16)
@@ -59,14 +62,18 @@ final class CapacityTests: XCTestCase {
         XCTAssertTrue(s.flags.contains("--jobs=1"))
         // A Mac of 8 GB gives a job half of it at first: too little for a private repository's, and each limit counts.
         var air = Settings(jobs: 0, cpus: 4, memoryGB: 4, diskGB: 14, macosJobs: 0, slim: true, total: Resources(cpus: 4, memoryGB: 4), totalDiskGB: 60)
-        XCTAssertEqual(air.short, false)
-        air.allowJob(publicRepo: false, on: Resources(cpus: 8, memoryGB: 8))
+        let eight = Resources(cpus: 8, memoryGB: 8)
+        XCTAssertEqual(air.short(publicRepo: false, on: eight), .init(why: "Needs 8 GB of memory. You allow 4 GB per job.", allow: "Allow 8 GB per job"))
+        air.allowJob(publicRepo: false, on: eight)
         XCTAssertEqual([air.total, Resources(cpus: air.cpus, memoryGB: air.memoryGB)], [Resources(cpus: 4, memoryGB: 8), Resources(cpus: 4, memoryGB: 8)])
-        XCTAssertEqual(air.short, true)
+        XCTAssertNil(air.short(publicRepo: false, on: eight))
         (air.cpus, air.memoryGB) = (1, 8)
-        XCTAssertEqual(air.short, false)
+        XCTAssertEqual(air.short(publicRepo: false, on: eight), .init(why: "Needs 2 cores. You allow 1 core per job.", allow: "Allow 2 cores per job"))
         (air.cpus, air.total.cpus) = (2, 1)
-        XCTAssertEqual(air.short, false)
+        XCTAssertEqual(air.short(publicRepo: false, on: eight), .init(why: "Needs 2 cores. You allow 1 core per job.", allow: "Allow 2 cores per job"))
+        (air.cpus, air.memoryGB, air.total) = (2, 12, Resources(cpus: 7, memoryGB: 12))
+        XCTAssertEqual(air.short(publicRepo: true, on: mac), .init(why: "Needs 4 cores and 16 GB of memory. You allow 2 cores and 12 GB per job.", allow: "Allow 4 cores and 16 GB per job"))
+        XCTAssertEqual(air.short(publicRepo: true, on: Resources(cpus: 2, memoryGB: 12)), .init(why: "Needs 4 cores and 16 GB of memory. This Mac has 2 cores and 12 GB.", allow: nil))
     }
 
     func testExistingSettingsKeepHalfUntilChanged() throws {
@@ -110,11 +117,11 @@ final class CapacityTests: XCTestCase {
         XCTAssertEqual(s.capacity(freeGB: 122).githubJobs(publicRepo: false), 1)
         XCTAssertEqual(s.capacity(freeGB: 122).roomFor(publicRepo: false), 3)
         XCTAssertEqual(s.capacity(freeGB: 122).roomFor(publicRepo: true), 0)
-        XCTAssertEqual(s.held(freeGB: 122), "122 GB is free on this disk. 10 GB of it stays free, and each job counts as 60 GB.")
+        XCTAssertEqual(s.held(freeGB: 122), "122 GB is free on this disk. That fits 1 job: each needs 60 GB, and 10 GB stays free.")
         XCTAssertNil(s.diskForAll(freeGB: 122), "this disk has no more")
         // (With room on the disk: the limit on what jobs may use of it, and what it would be for as many as the rest has room for.)
         s.totalDiskGB = 100
-        XCTAssertEqual(s.held(freeGB: 500), "Job disks are limited to 100 GB, and each job counts as 60 GB.")
+        XCTAssertEqual(s.held(freeGB: 500), "Job disks are limited to 100 GB. That fits 1 job: each needs 60 GB.")
         XCTAssertEqual(s.diskForAll(freeGB: 500), 120, "two jobs at once, 60 GB each")
         XCTAssertNil(s.diskForAll(freeGB: 125), "no room for a second")
         s.jobs = 0
@@ -126,7 +133,7 @@ final class CapacityTests: XCTestCase {
         XCTAssertNil(s.diskForAll(freeGB: 500))
         (s.jobs, s.totalDiskGB) = (2, 160)
         s.diskGB = 30
-        XCTAssertEqual(s.held(freeGB: 122), "Set to 2 jobs at once.")
+        XCTAssertEqual(s.held(freeGB: 122), "Limited to 2 jobs at once.")
         s.jobs = 3
         XCTAssertNil(s.held(freeGB: 122))
         XCTAssertEqual(s.capacity(freeGB: 122).githubJobs(publicRepo: false), 3)
@@ -134,9 +141,9 @@ final class CapacityTests: XCTestCase {
         XCTAssertEqual(s.capacity(freeGB: 122).roomFor(publicRepo: false), 6)
         XCTAssertEqual(s.capacity(freeGB: 122).roomFor(publicRepo: true), 3)
         // (The jobs at once and the disk both let in three: the one a click takes away is said first.)
-        XCTAssertEqual(s.held(freeGB: 122), "Set to 3 jobs at once.")
+        XCTAssertEqual(s.held(freeGB: 122), "Limited to 3 jobs at once.")
         s.jobs = 0
-        XCTAssertEqual(s.held(freeGB: 122), "122 GB is free on this disk. 10 GB of it stays free, and each job counts as 30 GB.")
+        XCTAssertEqual(s.held(freeGB: 122), "122 GB is free on this disk. That fits 3 jobs: each needs 30 GB, and 10 GB stays free.")
         XCTAssertNil(s.diskForAll(freeGB: 122))
         // (No room for one: said apart, as what to free.)
         XCTAssertNil(s.held(freeGB: 20))
@@ -154,7 +161,10 @@ final class CapacityTests: XCTestCase {
         XCTAssertTrue(s.flags.contains("--disk-grow-gb=60"))
         s.jobs = 2
         XCTAssertTrue(s.jobsHold(freeGB: 122))
-        XCTAssertEqual(s.held(freeGB: 122), "Set to 2 jobs at once.")
+        XCTAssertEqual(s.held(freeGB: 122), "Limited to 2 jobs at once.")
+        s.jobs = 1
+        XCTAssertEqual(s.held(freeGB: 122), "Limited to 1 job at once.")
+        s.jobs = 2
         // (A disk that grows no further than what it is counted at does not grow.)
         s.growGB = 14
         XCTAssertFalse(s.flags.contains { $0.hasPrefix("--disk-grow-gb") })

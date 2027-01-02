@@ -372,18 +372,30 @@ impl Kept {
 }
 
 /// What the numbers of Resources are, under them in every app (SettingsPages.swift's).
-pub const JOB_DISKS: &str = "The most that running jobs may use of this disk together. Nothing is set aside: a job's disk is made when it starts and deleted when it ends.";
-pub const GITHUB_SIZES: &str = "Jobs that ask for no size get GitHub's, by whether their repository is private or public. Each line: if every job were that kind.";
+pub const JOB_DISKS: &str = "The most disk space all running jobs can use together. Each job's disk is created when it starts and deleted when it ends.";
+pub const GITHUB_SIZES: &str = "Jobs get the same size as on GitHub, unless their workflow sets another. Each count is for that kind of job alone.";
 
 /// What the image jobs start from is, under it in every app: GitHub's for x64 has more in it than the one for arm64.
 pub fn image_words(arch: &str) -> String {
     format!("What jobs start from, kept once for all of them. Full has GitHub's tools and takes about {} GB; Slim has fewer and takes about 3 GB.", if arch == "aarch64" { 32 } else { 55 })
 }
 
-/// Whose jobs a size of GitHub's is of, and what one takes: "private repositories' jobs", "2 cores and 8 GB of memory".
-fn size_words(public_repo: bool) -> (&'static str, String) {
-    let job = github_size(public_repo);
-    (if public_repo { "public repositories' jobs" } else { "private repositories' jobs" }, format!("{} cores and {} GB of memory", job.cpus, job.memory_gb))
+/// What a job needs that is more than there is of it, and how much there is: "4 cores and 16 GB of memory", "2 cores and
+/// 12 GB"; none where it has enough of both.
+fn short_of(job: Resources, has: Resources) -> Option<(String, String)> {
+    let (cores, memory) = (job.cpus > has.cpus, job.memory_gb > has.memory_gb);
+    let said = |r: Resources, of: &str| [cores.then(|| format!("{} core{}", r.cpus, if r.cpus == 1 { "" } else { "s" })), memory.then(|| format!("{} GB{of}", r.memory_gb))].into_iter().flatten().collect::<Vec<_>>().join(" and ");
+    (cores || memory).then(|| (said(job, " of memory"), said(has, "")))
+}
+
+/// A job of GitHub's size that gets no room by the cores and memory given, on a computer that has them: of a public
+/// repository, or a private one; why; and the words of the button that allows it (`allow_job`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Allow { pub public: bool, pub why: String, pub label: String }
+
+/// Why it gets none, and with how much: "A job from a public repository needs 16 GB of memory. You allow 12 GB per job."
+fn needs(public_repo: bool, needs: &str, has: &str) -> String {
+    format!("A job from a {} repository needs {needs}. {has}.", if public_repo { "public" } else { "private" })
 }
 
 impl Settings {
@@ -397,10 +409,11 @@ impl Settings {
     pub fn held(&self, free_gb: Option<u32>) -> Option<String> {
         let (plan, disks, each) = (self.capacity(free_gb), self.disks(free_gb), self.linux_disk_gb());
         if ![false, true].iter().any(|p| plan.github_jobs(*p) == plan.slots && plan.room_for(*p) > plan.slots) { return None }
-        if self.jobs <= disks { return Some(format!("Set to {} job{} at once.", self.jobs, if self.jobs == 1 { "" } else { "s" })) }
+        let fits = match disks { 0 => "no jobs".to_string(), 1 => "1 job".into(), n => format!("{n} jobs") };
+        if self.jobs <= disks { return Some(format!("Limited to {} job{} at once.", self.jobs, if self.jobs == 1 { "" } else { "s" })) }
         Some(match free_gb.filter(|f| f.saturating_sub(10) < self.total_disk_gb) {
-            Some(f) => format!("{f} GB is free on this disk. 10 GB of it stays free, and each job counts as {each} GB."),
-            None => format!("Job disks are limited to {} GB, and each job counts as {each} GB.", self.total_disk_gb),
+            Some(f) => format!("{f} GB is free on this disk. That fits {fits}: each needs {each} GB, and 10 GB stays free."),
+            None => format!("Job disks are limited to {} GB. That fits {fits}: each needs {each} GB.", self.total_disk_gb),
         })
     }
 
@@ -413,18 +426,18 @@ impl Settings {
     }
 
     /// Whose jobs of GitHub's size get no room by the cores and memory given, on a computer that has them: a private
-    /// repository's before a public one's, which take more; and the words of the button that makes it (`allow_job`).
-    pub fn room_to_make(&self, machine: Resources) -> Option<(bool, String)> {
-        let each = Resources { cpus: self.cpus, memory_gb: self.memory_gb };
-        let public_repo = [false, true].into_iter().find(|p| { let job = github_size(*p); machine.fits(job) && !(self.total.fits(job) && each.fits(job)) })?;
-        let (whose, size) = size_words(public_repo);
-        Some((public_repo, format!("Make room for {whose}: {size}")))
+    /// repository's before a public one's, which take more.
+    pub fn room_to_make(&self, machine: Resources) -> Option<Allow> {
+        let gets = Resources { cpus: self.total.cpus.min(self.cpus), memory_gb: self.total.memory_gb.min(self.memory_gb) };
+        [false, true].into_iter().filter(|p| machine.fits(github_size(*p))).find_map(|public| {
+            let (more, has) = short_of(github_size(public), gets)?;
+            Some(Allow { public, why: needs(public, &more, &format!("You allow {has} per job")), label: format!("Allow {more} per job") })
+        })
     }
 
     /// Whose jobs of GitHub's size no computer of this one's size can run, however it is set.
     pub fn beyond(machine: Resources, computer: &str) -> Option<String> {
-        let (whose, size) = size_words([false, true].into_iter().find(|p| !machine.fits(github_size(*p)))?);
-        Some(format!("{}{} need {size}: more than this {computer} has.", whose[..1].to_uppercase(), &whose[1..]))
+        [false, true].into_iter().find_map(|public| short_of(github_size(public), machine).map(|(more, has)| needs(public, &more, &format!("This {computer} has {has}"))))
     }
 
     /// Raises only the limits that a job of GitHub's size needs (a private repository's: 2 CPUs, 8 GB; a public one's: 4

@@ -306,7 +306,7 @@ must("what is taken on the disk is said", find("On this disk now") != nil && fin
 must("with the way to have a macOS image's room back", find("Its image still takes 61 GB.") != nil && find("Delete it") != nil)
 picture("on-this-disk")
 follow("superci://resources")
-must("and the one for what a job gets, where that is set", wait { find("How many fit at once") != nil && window().map(whole) ?? false })
+must("and the one for what a job gets, where that is set", wait { find("How many jobs fit at once") != nil && window().map(whole) ?? false })
 picture("what-a-job-gets")
 
 // (Issue 346: a window left open stayed as it was when it was opened, its list of jobs empty while this Mac ran some.)

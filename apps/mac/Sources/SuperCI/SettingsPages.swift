@@ -17,28 +17,31 @@ struct ResourcesPage: View {
         PageFrame(title: "Resources") {
             Button { w.advanced = true } label: { Label("Advanced limits", systemImage: "gauge.with.dots.needle.33percent") }.buttonStyle(SoftButton())
         } content: {
-            let plan = w.draft.capacity(freeGB: freeGB), peak = plan.peak
-            hero(peak)
+            let plan = w.draft.capacity(freeGB: freeGB)
+            hero(w.draft)
             VStack(spacing: 14) {
-                slider("CPU", "cpu", $w.draft.total.cpus, 1...max(1, mac.cpus), "cores")
-                slider("Memory", "memorychip", $w.draft.total.memoryGB, 2...max(2, mac.memoryGB), "GB")
+                slider("CPU", "cpu", $w.draft.total.cpus, 1...max(1, mac.cpus), "of \(mac.cpus) cores")
+                slider("Memory", "memorychip", $w.draft.total.memoryGB, 2...max(2, mac.memoryGB), "of \(mac.memoryGB) GB")
                 slider("Job disks", "internaldrive", $w.draft.totalDiskGB, 14...max(w.draft.totalDiskGB, min(16000, max(100, (freeGB ?? 990) - 10))), "GB", step: 10)
             }.padding(.top, 16)
-            Text(Settings.jobDisks).font(.inter(12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 8)
-            warnings(plan, peak).padding(.top, 10)
+            Text("\(freeGB.map { "\($0) GB is free now. " } ?? "")A job's disk is created when it starts and deleted when it ends.").font(.inter(12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 8)
+            warnings(plan).padding(.top, 10)
             Divider().padding(.top, 14)
-            Text("How many fit at once").font(.inter(14, .semibold)).padding(.top, 14)
+            Text("How many jobs fit at once").font(.inter(14, .semibold)).padding(.top, 14)
             Text(Settings.githubSizes).font(.inter(12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 4).padding(.bottom, 6)
-            capacityRow("Linux, private repositories", "2 CPU · 8 GB memory", plan.githubJobs(publicRepo: false), of: plan.roomFor(publicRepo: false), linux: true)
-            capacityRow("Linux, public repositories", "4 CPU · 16 GB memory", plan.githubJobs(publicRepo: true), of: plan.roomFor(publicRepo: true), linux: true)
-            capacityRow("macOS", "\(plan.standard.cpus) CPU · \(plan.standard.memoryGB) GB memory · 100 GB disk", w.draft.macosRoom(freeGB: freeGB), linux: false, off: !w.draft.macosOn)
+            ForEach([false, true], id: \.self) { of in
+                let job = Resources.github(publicRepo: of)
+                capacityRow("\(of ? "Public" : "Private") GitHub repository", "\(job.cpus) cores · \(job.memoryGB) GB memory", plan.githubJobs(publicRepo: of), of: plan.roomFor(publicRepo: of), linux: true)
+                if w.draft.valid, let s = w.draft.short(publicRepo: of, on: mac) { lacks(s) { w.draft.allowJob(publicRepo: of, on: mac) } }
+            }
+            capacityRow("macOS", "\(plan.standard.cpus) cores · \(plan.standard.memoryGB) GB · 100 GB disk", w.draft.macosRoom(freeGB: freeGB), linux: false, off: !w.draft.macosOn)
             if let held = w.draft.held(freeGB: freeGB) {
                 HStack(spacing: 5) {
                     RoundedRectangle(cornerRadius: 2.5).strokeBorder(superBlue.opacity(0.6), lineWidth: 1).frame(width: 11, height: 11)
                     Text(held).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if w.draft.jobsHold(freeGB: freeGB) { Button("Remove this limit") { w.draft.jobs = 0 }.buttonStyle(.link) }
                     else if let more = w.draft.diskForAll(freeGB: freeGB) { Button("Raise it to \(more) GB") { w.draft.totalDiskGB = more }.buttonStyle(.link) }
-                    else if w.draft.diskGB > 14 { Button("Advanced limits") { w.advanced = true }.buttonStyle(.link).help("Count each job at less.") }
+                    else if w.draft.diskGB > 14 { Button("Advanced limits") { w.advanced = true }.buttonStyle(.link).help("Give each job less disk space, and more of them fit.") }
                 }.font(.inter(12)).padding(.top, 8)
             }
         } foot: {
@@ -47,17 +50,23 @@ struct ResourcesPage: View {
         .sheet(isPresented: $w.advanced) { advanced }
     }
 
-    /// What stays free for this Mac at peak Linux load, beside the notebook.
-    func hero(_ peak: Resources) -> some View {
-        ZStack(alignment: .leading) {
+    /// What the handles below give all running jobs together, beside the notebook.
+    func hero(_ d: Settings) -> some View {
+        let all: [(n: String, of: String)] = [("\(d.total.cpus)", d.total.cpus == 1 ? "core" : "cores"), ("\(d.total.memoryGB) GB", "memory"), ("\(d.totalDiskGB) GB", "disk space")]
+        return ZStack(alignment: .leading) {
             RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.hero)
             DotField().clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Kept free at peak Linux load").font(.inter(12)).foregroundStyle(.secondary)
-                    (Text("\(max(0, mac.cpus - peak.cpus)) cores") + Text("  ·  ").foregroundColor(.secondary) + Text("\(max(0, mac.memoryGB - peak.memoryGB)) GB RAM"))
-                        .font(.inter(19, .semibold)).monospacedDigit().contentTransition(.numericText())
-                    Text("\(mac.cpus) cores · \(mac.memoryGB) GB RAM\(freeGB.map { " · \($0) GB free" } ?? "")").font(.inter(11.5)).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("All running jobs together can use up to").font(.inter(12)).foregroundStyle(.secondary)
+                    HStack(alignment: .top, spacing: 26) {
+                        ForEach(all.indices, id: \.self) { i in
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(all[i].n).font(.inter(19, .semibold)).contentTransition(.numericText()).offset(x: -1)
+                                Text(all[i].of).font(.inter(11.5)).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                 }
                 Spacer()
                 Notebook().frame(width: 136, height: 80)
@@ -65,7 +74,7 @@ struct ResourcesPage: View {
         }
         .frame(height: 92)
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.line, lineWidth: 1))
-        .animation(.quick, value: peak)
+        .animation(.quick, value: [d.total.cpus, d.total.memoryGB, d.totalDiskGB])
     }
 
     func slider(_ name: String, _ symbol: String, _ value: Binding<Int>, _ range: ClosedRange<Int>, _ unit: String, step: Int = 1) -> some View {
@@ -75,33 +84,27 @@ struct ResourcesPage: View {
             Slider(value: number(value, step: step), in: Double(range.lowerBound)...Double(range.upperBound)).tint(superBlue)
             HStack(spacing: 4) {
                 TextField(name, value: value, format: .number.grouping(.never)).textFieldStyle(.plain).multilineTextAlignment(.trailing).font(.inter(13, .semibold)).monospacedDigit()
-                Text(unit).font(.inter(11.5)).foregroundStyle(.secondary)
+                Text(unit).font(.inter(11.5)).foregroundStyle(.secondary).fixedSize()
             }
-            .padding(.horizontal, 9).frame(width: 84, height: 28)
+            .padding(.horizontal, 9).frame(width: 112, height: 28)
             .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.card))
             .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.line))
         }
     }
 
     /// What is wrong with the numbers, or worth knowing about them.
-    @ViewBuilder func warnings(_ plan: Capacity, _ peak: Resources) -> some View {
+    @ViewBuilder func warnings(_ plan: Capacity) -> some View {
         let d = w.draft
         VStack(alignment: .leading, spacing: 5) {
             if !(14...16000).contains(d.totalDiskGB) {
                 warn("Choose between 14 and 16,000 GB for job disks.")
             } else if !d.valid {
-                warn("Raise the total or lower the per-job limit in Advanced limits.")
+                warn("One job can use more than all of them together. Raise the limits above, or lower the ones per job in Advanced limits.")
             } else {
                 if plan.slots == 0 { warn("Free at least \(d.linuxDiskGB + 10) GB to start a Linux job.") }
-                if plan.slots > 0, let of = d.short {
-                    let job = Resources.github(publicRepo: of), size = "\(job.cpus) CPUs and \(job.memoryGB) GB of memory"
-                    if mac.fits(job) {
-                        Button("Make room for \(of ? "public" : "private") repositories' jobs: \(size)") { w.draft.allowJob(publicRepo: of, on: mac) }.buttonStyle(.link)
-                            .help("Raises the total and per-job limits as needed. Review them before saving.")
-                    } else { warn("\(of ? "Public" : "Private") repositories' jobs need \(size): more than this Mac has.") }
-                }
-                if peak.cpus == mac.cpus || peak.memoryGB == mac.memoryGB { warn("Using all CPUs or memory can slow down this Mac and its jobs.") }
-                if d.macosJobs > 0 && d.totalDiskGB < 100 { warn("A macOS job needs 100 GB of the job disks.") }
+                let peak = plan.peak, all = [peak.cpus == mac.cpus ? "cores" : nil, peak.memoryGB == mac.memoryGB ? "memory" : nil].compactMap { $0 }
+                if !all.isEmpty { warn("Jobs can use all of this Mac's \(all.joined(separator: " and ")), so it may be slow while they run.") }
+                if d.macosJobs > 0 && d.totalDiskGB < 100 { warn("A macOS job needs 100 GB of disk space. Raise Job disks to run one.") }
             }
         }.font(.inter(12))
     }
@@ -120,26 +123,38 @@ struct ResourcesPage: View {
                     .overlay(RoundedRectangle(cornerRadius: 2.5).strokeBorder(superBlue.opacity(i < n ? 0 : 0.6), lineWidth: 1))
                     .frame(width: 11, height: 11).transition(.scale.combined(with: .opacity))
             } }
-            Text(off ? "Off" : n == 0 ? "None" : "\(n) job\(n == 1 ? "" : "s")").font(.inter(12.5, .semibold)).monospacedDigit().frame(width: 46, alignment: .trailing)
+            Text(off ? "Off" : n == 0 ? "None" : "\(n) job\(n == 1 ? "" : "s")").font(.inter(12.5, .semibold)).monospacedDigit().fixedSize().frame(minWidth: 46, alignment: .trailing)
         }
         .padding(.vertical, 6)
         .animation(.quick, value: [n, room])
+    }
+
+    /// Why none of that kind fits, right under its row, with what allows it; beneath each other where a line has no room
+    /// for both.
+    func lacks(_ s: Settings.Short, allow: @escaping () -> Void) -> some View {
+        let why = Text(s.why).foregroundStyle(.secondary)
+        let button = s.allow.map { Button($0, action: allow).buttonStyle(.link).help("Raises the limits it needs. Nothing changes until you save.") }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 7) { why; button }.fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: 3) { why.fixedSize(horizontal: false, vertical: true); button }
+        }
+        .font(.inter(12)).padding(.leading, 26).padding(.bottom, 6)
     }
 
     /// Advanced limits: each job's CPUs, memory and Linux disk; and how many at once, where that was limited before.
     var advanced: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Advanced limits").font(.inter(15, .semibold)).padding(.bottom, 4)
-            Text("Per-job limits, inside the totals.").foregroundStyle(.secondary).padding(.bottom, 14)
+            Text("The most one job can use.").foregroundStyle(.secondary).padding(.bottom, 14)
             Card {
                 VStack(spacing: 10) {
                     if w.draft.jobs > 0 {
                         limit("Jobs at once", "\(w.draft.jobs)", $w.draft.jobs, 1...16) {
-                            Button("Remove") { w.draft.jobs = 0 }.buttonStyle(.link).help("As many jobs as the CPUs, memory and disk have room for.")
+                            Button("Remove") { w.draft.jobs = 0 }.buttonStyle(.link).help("Run as many jobs as the cores, memory and disk have room for.")
                         }
                         Divider()
                     }
-                    limit("CPUs per job", "\(w.draft.cpus)", $w.draft.cpus, 1...max(1, mac.cpus))
+                    limit("Cores per job", "\(w.draft.cpus)", $w.draft.cpus, 1...max(1, mac.cpus))
                     Divider()
                     limit("Memory per job", "\(w.draft.memoryGB) GB", $w.draft.memoryGB, 2...max(2, mac.memoryGB))
                     Divider()
@@ -149,7 +164,7 @@ struct ResourcesPage: View {
                           Binding(get: { w.draft.linuxDiskMostGB }, set: { w.draft.growGB = $0 }), w.draft.linuxDiskGB...1000, step: 10)
                 }.monospacedDigit()
             }
-            Text("A job's disk grows while this Mac has room. With less than 10 GB left, the job furthest past its share is stopped.")
+            Text("A job's disk can grow while this Mac has space. With less than 10 GB left, the job that grew the most is stopped.")
                 .font(.inter(12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 10)
             HStack { Spacer(); Button("Done") { w.advanced = false }.buttonStyle(SoftButton(primary: true)).keyboardShortcut(.defaultAction) }.padding(.top, 14)
         }
@@ -201,15 +216,15 @@ struct ImagesPage: View {
                 // (Whatever it is, a job has another by naming it: `image=ubuntu-slim`, or one of its repository's.)
                 // (What it takes: once made, as it is; until then, or for the other one picked, about how much.)
                 let here = w.draft.slim == Settings.saved.slim && s?.image?.state == "made" ? t?.linux ?? 0 : 0
-                row("Default Linux image", "For jobs that name none, kept once for all of them · \(w.draft.slim ? "Fewer tools" : "GitHub’s tools") · \(here > 0 ? "takes \(gb(here))" : w.draft.slim ? "about 3 GB" : "about 32 GB")\(w.draft.slim ? " · Your own images need Full" : "")", s?.image) {
+                row("Default Linux image", "For jobs that don't set their own. All of them share it · \(w.draft.slim ? "Fewer tools" : "GitHub’s tools") · \(here > 0 ? "takes \(gb(here))" : w.draft.slim ? "about 3 GB" : "about 32 GB")\(w.draft.slim ? " · Your own images need Full" : "")", s?.image) {
                     Picker("", selection: $w.draft.slim) { Text("Full").tag(false); Text("Slim").tag(true) }.pickerStyle(.segmented).labelsHidden().frame(width: 110, alignment: .trailing)
                 }
                 Divider().padding(.vertical, 10)
-                row("Run x64 Linux jobs", "By Rosetta · Another image, built for x64 · \(takes(w.draft.x64Jobs, s?.x64_image, t?.x64, "about \(w.draft.slim ? 3 : 55) GB"))", w.draft.x64Jobs ? s?.x64_image : nil, left: .x64) {
+                row("Run x64 Linux jobs", "With Rosetta · Needs a second image, for x64 · \(takes(w.draft.x64Jobs, s?.x64_image, t?.x64, "about \(w.draft.slim ? 3 : 55) GB"))", w.draft.x64Jobs ? s?.x64_image : nil, left: .x64) {
                     Toggle("", isOn: $w.draft.x64Jobs).toggleStyle(OnOff())
                 }
                 Divider().padding(.vertical, 10)
-                row("macOS jobs", "Their image: \(takes(w.draft.macosOn, s?.macos_image, t?.macos, "about 60 GB")) · A running job: up to 100 GB, gone when it ends", w.draft.macosJobs > 0 ? s?.macos_image : nil, left: .macos) {
+                row("macOS jobs", "Image: \(takes(w.draft.macosOn, s?.macos_image, t?.macos, "about 60 GB")) · Each running job: up to 100 GB, deleted when it ends", w.draft.macosJobs > 0 ? s?.macos_image : nil, left: .macos) {
                     Toggle("", isOn: $w.draft.macosOn).toggleStyle(OnOff())
                 }
             }
@@ -235,7 +250,7 @@ struct ImagesPage: View {
                 }.pickerStyle(.segmented).labelsHidden()
                 Text("GB").foregroundStyle(.secondary)
             }
-            Text("The most they may keep. Automatic uses up to half the free disk, leaving at least 30 GB free.").font(.inter(12)).foregroundStyle(.secondary).padding(.top, 8)
+            Text("The most disk space they can use. Automatic uses up to half the free space and leaves at least 30 GB.").font(.inter(12)).foregroundStyle(.secondary).padding(.top, 8)
         } foot: {
             SaveFoot(w: w, fresh: model.status?.room?.github_sizing == true)
         }

@@ -443,17 +443,18 @@ struct Settings: Equatable {
     func disks(freeGB: Int?) -> Int { diskRoom(freeGB: freeGB) / linuxDiskGB }
 
     /// What the job disks' limit is, said under it.
-    static let jobDisks = "The most that running jobs may use of this disk together. Nothing is set aside: a job's disk is made when it starts and deleted when it ends."
-    /// Whose sizes the kinds of job have, said over them.
-    static let githubSizes = "Jobs that ask for no size get GitHub's, by whether their repository is private or public. Each line: if every job were that kind."
+    static let jobDisks = "The most disk space all running jobs can use together. Each job's disk is created when it starts and deleted when it ends."
+    /// What the kinds of job are, and what each count is of, said over them.
+    static let githubSizes = "Linux jobs get the same size as on GitHub, unless their workflow sets another. Each count is for that kind of job alone."
 
     /// What keeps Linux jobs from using all the CPUs and memory given, with its numbers; nil when nothing does.
     func held(freeGB: Int?) -> String? {
         let plan = capacity(freeGB: freeGB), disks = disks(freeGB: freeGB)
         guard disks > 0, [false, true].contains(where: { plan.githubJobs(publicRepo: $0) == plan.slots && plan.roomFor(publicRepo: $0) > plan.slots }) else { return nil }
-        if jobsHold(freeGB: freeGB) { return "Set to \(jobs) job\(jobs == 1 ? "" : "s") at once." }
-        if let free = freeGB, free - 10 < totalDiskGB { return "\(free) GB is free on this disk. 10 GB of it stays free, and each job counts as \(linuxDiskGB) GB." }
-        return "Job disks are limited to \(totalDiskGB) GB, and each job counts as \(linuxDiskGB) GB."
+        if jobsHold(freeGB: freeGB) { return "Limited to \(jobs) job\(jobs == 1 ? "" : "s") at once." }
+        let fits = "That fits \(disks) job\(disks == 1 ? "" : "s"): each needs \(linuxDiskGB) GB"
+        if let free = freeGB, free - 10 < totalDiskGB { return "\(free) GB is free on this disk. \(fits), and 10 GB stays free." }
+        return "Job disks are limited to \(totalDiskGB) GB. \(fits)."
     }
 
     /// Whether the jobs-at-once limit is what does, before the disk.
@@ -486,11 +487,19 @@ struct Settings: Equatable {
         memoryGB = max(job.memoryGB, memoryGB)
     }
 
-    /// Whose jobs of GitHub's size get no room by the CPUs and memory given: a private repository's before a public one's,
-    /// which take more.
-    var short: Bool? {
-        let each = Resources(cpus: cpus, memoryGB: memoryGB)
-        return [false, true].first { let job = Resources.github(publicRepo: $0); return !(total.fits(job) && each.fits(job)) }
+    /// Why no job of GitHub's size from a public repository, or a private one, gets room by the cores and memory given; and
+    /// the words of what allows it (`allowJob`), on a Mac that has enough. Nil where one does.
+    struct Short: Equatable { let why: String; let allow: String? }
+    func short(publicRepo: Bool, on machine: Resources) -> Short? {
+        let job = Resources.github(publicRepo: publicRepo)
+        let each = Resources(cpus: min(cpus, total.cpus), memoryGB: min(memoryGB, total.memoryGB))
+        guard !each.fits(job) else { return nil }
+        let enough = machine.fits(job), has = enough ? each : machine
+        // (Only what there is too little of.)
+        func said(_ r: Resources, _ of: String = "") -> String {
+            [job.cpus > has.cpus ? "\(r.cpus) core\(r.cpus == 1 ? "" : "s")" : nil, job.memoryGB > has.memoryGB ? "\(r.memoryGB) GB\(of)" : nil].compactMap { $0 }.joined(separator: " and ")
+        }
+        return Short(why: "Needs \(said(job, " of memory")). \(enough ? "You allow \(said(has)) per job." : "This Mac has \(said(has)).")", allow: enough ? "Allow \(said(job)) per job" : nil)
     }
 
     static var saved: Settings { load(.standard, machine: .machine, joined: HostProgram.joined) }

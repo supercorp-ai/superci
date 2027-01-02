@@ -273,7 +273,7 @@ impl App {
 
 /// How many jobs of a private repository, and of a public one, fit at once with some settings, in words; what keeps more
 /// out, if anything; and whose get no room by the cores and memory given (a public one's?), with the words of the button
-/// that makes it.
+/// that allows them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fits { pub private: String, pub public: String, pub held: Option<String>, pub make: Option<(bool, String)> }
 
@@ -282,8 +282,10 @@ pub fn fits(s: &Settings, machine: Resources, word: &str, status: Option<&Status
     let free = status.and_then(|s| s.room.as_ref()).and_then(|r| r.free_disk_gb).map(|f| u32::try_from(f).unwrap_or(u32::MAX));
     let c = s.capacity(free);
     let said = |n: u32| match n { 0 => "None".into(), 1 => "1 job".into(), n => format!("{n} jobs") };
-    let why: Vec<String> = if s.valid() { s.held(free).into_iter().chain(Settings::beyond(machine, word)).collect() } else { vec![] };
-    Fits { private: said(c.github_jobs(false)), public: said(c.github_jobs(true)), held: Some(why.join(" ")).filter(|w| !w.is_empty()), make: s.room_to_make(machine).filter(|_| s.valid()) }
+    // (Settings that cannot be: what is wrong with them is said, and not this.)
+    let make = s.room_to_make(machine).filter(|_| s.valid());
+    let why: Vec<String> = if s.valid() { make.iter().map(|m| m.why.clone()).chain(s.held(free)).chain(Settings::beyond(machine, word)).collect() } else { vec![] };
+    Fits { private: said(c.github_jobs(false)), public: said(c.github_jobs(true)), held: Some(why.join(" ")).filter(|w| !w.is_empty()), make: make.map(|m| (m.public, m.label)) }
 }
 
 /// Its lock, held: one a thread panicked holding still taken (what it guards is whole between calls).
