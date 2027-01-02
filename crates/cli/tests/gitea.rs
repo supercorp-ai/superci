@@ -380,6 +380,9 @@ fn a_gitea_is_connected_switched_on_and_disconnected_from_the_command_line() {
     served.gitea.version("1.25.5");
     let (code, said) = run(&create, gitea::TOKEN);
     assert!(code != 0 && said.contains("1.26.2 or newer") && kept().is_none(), "{said}");
+    served.gitea.version("17.0.5+gitea-1.22.0");
+    let (code, said) = run(&create, gitea::TOKEN);
+    assert!(code != 0 && said.contains("this is Forgejo 17.0.5, not a Gitea") && kept().is_none(), "{said}");
     served.gitea.version("28.5.0");
     assert!(run(&create, "another-token").0 != 0 && kept().is_none());
     let (code, said) = run(&create, gitea::TOKEN);
@@ -462,6 +465,11 @@ fn a_gitea_that_cannot_be_connected_or_taken_out_says_why() {
     let (status, said) = connect(gitea::TOKEN);
     assert!(status == 400 && said.contains("That Gitea cannot be connected") && said.contains("502"), "{status} {said}");
     served.gitea.fail_none();
+    // A Forgejo, which says it is one by its version.
+    served.gitea.version("17.0.5+gitea-1.22.0");
+    let (status, said) = connect(gitea::TOKEN);
+    assert!(status == 400 && said.contains("That Gitea cannot be connected") && said.contains("this is Forgejo 17.0.5, not a Gitea"), "{status} {said}");
+    served.gitea.version("29.0.0");
     assert_eq!(connect("another").0, 400);
     let denied = superci_testkit::json_error("AccessDeniedException", "User is not authorized to perform: ssm:PutParameter");
     served.aws.fail("AmazonSSM.PutParameter|/GITEA", 400, &denied, None);
