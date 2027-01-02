@@ -655,7 +655,7 @@ pub fn run_words(r: &serde_json::Value) -> serde_json::Value {
 /// A control plane as commands say it.
 pub fn plane_json(v: &PlaneView) -> serde_json::Value {
     serde_json::json!({ "id": v.plane.plane_id(), "cloud": v.plane.cloud(), "where": v.plane.place(), "url": v.plane.url(), "label": v.label(),
-        "online": v.online, "version": v.version, "update_to": if v.outdated() { Some(DASHBOARD_VERSION) } else { None }, "ready": v.ready(), "repositories": (v.github && v.installed) || v.gitlab, "runners": v.runners })
+        "online": v.online, "version": v.version, "update_to": if v.outdated() { Some(DASHBOARD_VERSION) } else { None }, "ready": v.ready(), "repositories": v.has_code_host(), "runners": v.runners })
 }
 
 /// A page's words without its markup: tags gone (a list's items one after another), entities as their characters.
@@ -4211,7 +4211,7 @@ impl Dashboard {
                     else { ("SuperCI is stopped", "Its control planes and what was made for them are deleted from your clouds.".to_string()) };
                 // Workflows change back only where it served any: all of them when SuperCI is stopped, those of its
                 // own repositories when another control plane goes on.
-                let served = !app.is_null() || !status["gitlab"].is_null() || status["gitlabs"].as_array().is_some_and(|g| !g.is_empty());
+                let served = !app.is_null() || !status["gitlab"].is_null() || ["gitlabs", "giteas"].iter().any(|all| status[all].as_array().is_some_and(|g| !g.is_empty()));
                 let back = if !served { "" }
                     else if another_ci { "<li>Change <code>runs-on</code> back in the workflows of the repositories it served, taking out any route job (and <code>tags:</code> in GitLab).</li>" }
                     else { "<li>Change <code>runs-on</code> back in your workflows, taking out any route job (and <code>tags:</code> in GitLab).</li>" };
@@ -7769,6 +7769,7 @@ jobs:
         let mut services = String::new();
         if v.github { services.push_str(&svc(logo("github", 18), "GitHub App", format!("{repos} {}", if repos == 1 { "repository" } else { "repositories" }), healthy(v.online, "Not answering"), "/?p=repos&manage=1")) }
         if v.gitlab_url().is_some() { services.push_str(&svc(logo("gitlab", 18), "GitLab", format!("{} {}", v.gitlabs().len(), if v.gitlabs().len() == 1 { "connection" } else { "connections" }), healthy(v.online, "Not answering"), "/?p=repos&manage=1")) }
+        if v.gitea { let n = v.giteas().unwrap_or_default().len(); services.push_str(&svc(logo("gitea", 18), "Gitea", format!("{n} {}", if n == 1 { "connection" } else { "connections" }), healthy(v.online, "Not answering"), "/?p=repos&manage=1")) }
         services.push_str(&svc(ph("Stack"), "Routing", format!("{} {}", queues.len(), if queues.len() == 1 { "queue" } else { "queues" }), healthy(v.online, "Not answering"), "/?p=routing"));
         services.push_str(&svc(ph("Cloud"), "Runner connections", format!("{} {}", order.len(), if order.len() == 1 { "runner" } else { "runners" }), healthy(not_ready == 0, &format!("{not_ready} not ready")), "/?p=providers"));
         if v.aws { services.push_str(&svc(ph("Database"), "Workflow cache", "GitHub's cache, in your AWS".into(), healthy(v.online, "Not answering"), "/?p=settings&tab=cache")) }
@@ -12029,8 +12030,12 @@ fn move_plane(w: &Writer, key: &str, leave: &str, from: &Plane, to: &Plane, old:
         (if n > 0 && takes_one { w.put(to, "MOVE_TOKEN", &token) } else { Ok(()) }).and_then(|()| call(to, &token, "/move/import", serde_json::json!({ "state": some }))).map(|_| ())
     })?;
     let (has_app, has_gitlab) = (!out["app"].is_null(), !out["gitlab"].is_null());
-    // It has taken them all: the first App, each further one, GitLab.
-    let all_apps = |s: &serde_json::Value| { let have: Vec<u64> = status_apps(s).iter().filter_map(|a| a["id"].as_u64()).collect(); coming.iter().all(|id| have.contains(id)) };
+    // It has taken them all: the first App, each further one, GitLab, each Gitea.
+    let giteas = |s: &serde_json::Value| -> Vec<serde_json::Value> { s["giteas"].as_array().into_iter().flatten().map(|g| g["id"].clone()).collect() };
+    let all_apps = |s: &serde_json::Value| {
+        let (have, at_gitea): (Vec<u64>, _) = (status_apps(s).iter().filter_map(|a| a["id"].as_u64()).collect(), giteas(s));
+        coming.iter().all(|id| have.contains(id)) & giteas(&out).iter().all(|id| at_gitea.contains(id))
+    };
     tries(30, 0, || {
         let taken = cloudflare::status(to.url(), key).is_some_and(|s| (!has_app || !s["app"].is_null()) && all_apps(&s) && (!has_gitlab || !s["gitlab"].is_null()));
         if !taken { move_pause() }

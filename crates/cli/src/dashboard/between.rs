@@ -48,7 +48,7 @@ fn moves(d: &mut Dashboard, other: Given, comes: bool, go: Option<&dyn Fn(usize)
     if !to.takes_a_move_from(from.plane.url()) {
         return not(if comes { format!("The workspace at {} has a code host already, and a move would replace it. Make another one there, and move to that one.", there.place()) } else { "Your control plane serves a code host already, and a move would replace it. Set up another one, in a workspace of its own.".into() })
     }
-    if comes && !its.serves_its_own() && its.moved_to.as_deref() != Some(there.url()) { return not("Your control plane is in use by nobody: neither GitHub nor GitLab sends it jobs. There is nothing to move.".into()) }
+    if comes && !its.serves_its_own() && its.moved_to.as_deref() != Some(there.url()) { return not("Your control plane is in use by nobody: no code host sends it jobs. There is nothing to move.".into()) }
 
     // Every sign-in the move needs, made sure of before anything is changed.
     let in_aws = match &own { Plane::Aws { account_id, .. } => d.aws_creds_of(account_id).map(|_| ()), _ => Ok(()) };

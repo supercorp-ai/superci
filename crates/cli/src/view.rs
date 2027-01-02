@@ -230,7 +230,7 @@ pub const DASHBOARD_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Whether a control plane is a CI's, by what it says of itself to anyone: a code host sends it jobs, or did before it
 /// moved away; not while it stands by for a move, whatever it was given. One not answering is taken as one.
 pub fn a_ci(health: &serde_json::Value) -> bool {
-    health.is_null() || (health["standby"] != true && (["github", "gitlab"].iter().any(|host| health[host] == true) || health["moved_to"].is_string()))
+    health.is_null() || (health["standby"] != true && (["github", "gitlab", "gitea"].iter().any(|host| health[host] == true) || health["moved_to"].is_string()))
 }
 
 impl PlaneView {
