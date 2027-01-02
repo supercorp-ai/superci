@@ -3,7 +3,7 @@
 use superci_core::io::Response;
 use superci_core::page::esc;
 
-use super::kept::{Session, Setup};
+use super::kept::{Group, Session, Setup};
 use super::ways::Came;
 use crate::asking;
 use crate::dashboard::{ago_words, alone, given::whose};
@@ -35,7 +35,7 @@ pub fn picks(setup: &Setup, next: &str, tailscale: Option<&Came>) -> String {
     let pick = |with: &str, says: &str| format!(r#"<a class="pick" href="/signin/{with}{next}">{}<span><strong>Continue with {}</strong><small>{}</small></span><span class="pick-end">{}</span></a>"#, crate::logos::logo(with, 36), with_name(with), esc(says), arrow());
     let mut out = String::new();
     if let Some(g) = &setup.github { out.push_str(&pick("github", &if g.owner_is_org { format!("Members of {}", g.owner) } else { format!("{}, and whoever was added", g.owner) })) }
-    if let Some(g) = &setup.gitlab { out.push_str(&pick("gitlab", &format!("Members of {}, and whoever was added", g.group))) }
+    for g in Group::all(setup) { out.push_str(&pick(g.with(), &format!("Members of {}, and whoever was added", g.group()))) }
     if setup.tailscale {
         out.push_str(&match tailscale {
             Some(c) => format!(r#"<form method="post" action="/signin/tailscale{next}"><button class="pick">{}<span><strong>Continue as {}</strong><small>{} on Tailscale</small></span><span class="pick-end">{}</span></button></form>"#, crate::logos::logo("tailscale", 36), esc(&c.name), esc(&c.login), arrow()),
@@ -76,7 +76,7 @@ pub fn is_called(name: &str) -> String {
 pub enum Ci { None, Old, Quiet(String), There { called: String, place: String } }
 
 /// Set-up, as far as it is: the one step that is next.
-pub fn set_up(ci: &Ci, setup: &Setup, at: &str, org: &str, tailscale: Result<Option<Came>, String>) -> Response {
+pub fn set_up(ci: &Ci, setup: &Setup, at: &str, known: &Hosts, tailscale: Result<Option<Came>, String>) -> Response {
     let ways = setup.ways();
     // (The address people will sign in at; and a way out, for whoever began by mistake.)
     let foot = format!(r#"<div class="solo-foot"><span>{}</span><form method="post" action="/setup/end" onsubmit="return confirm('Stop setting up? What is done so far stays. Start the server again for another link.')"><button>Stop setting up</button></form></div>"#, esc(at));
@@ -88,7 +88,7 @@ pub fn set_up(ci: &Ci, setup: &Setup, at: &str, org: &str, tailscale: Result<Opt
         Ci::Quiet(why) => stage(1, "Waiting for your control plane", &format!("Its control plane does not answer this server: {}", esc(why)), &format!(r#"<p class="waiting-for"><span class="mini-spin"></span>Asking again every few seconds.</p><div class="do"><a class="button secondary" href="/?p=planes">Look at it</a></div>{foot}"#)).with_header("refresh", "4"),
         Ci::There { called, place } => {
             let there = format!(r#"<p class="solo-ready">{}<span><strong>{}</strong> is running · {}</span></p>"#, crate::logos::icon("check"), esc(called), esc(place));
-            if ways.is_empty() { return stage(2, "How does your team sign in?", "One is enough. More can be added later.", &format!("{there}{}{foot}", adds(setup, at, org, &tailscale))) }
+            if ways.is_empty() { return stage(2, "How does your team sign in?", "One is enough. More can be added later.", &format!("{there}{}{foot}", adds(setup, at, known, &tailscale))) }
             stage(3, "Sign in", "You become its first Admin.", &format!(r#"{}<div class="solo-kept">{}</div>{foot}"#, picks(setup, "/", tailscale.as_ref().ok().and_then(Option::as_ref)), kept(setup, May::All)))
         }
     }
@@ -105,29 +105,37 @@ fn kept(setup: &Setup, may: May) -> String {
     let rows: String = ways.iter().map(|w| {
         let says = match *w {
             "github" => setup.github.as_ref().map(|g| format!("{} of {}, through the App {}", if g.owner_is_org { "Members" } else { "The account" }, match &g.host { Some(h) => format!("{} on {h}", g.owner), None => g.owner.clone() }, g.slug)).unwrap_or_default(),
-            "gitlab" => setup.gitlab.as_ref().map(|g| format!("Members of {} on {}", g.group, g.host)).unwrap_or_default(),
+            "gitlab" | "gitea" => Group::of(setup, w).map(|g| format!("Members of {} on {}", g.group(), g.place())).unwrap_or_default(),
             _ => "Whoever your tailnet lets reach this address, once an Admin added them or their domain".into(),
         };
         // (GitHub says an organization by its number: whatever it is called, it is still the same one.)
-        let named = if *w == "gitlab" && may == May::Change { people_view::opens("group-name", "Renamed?", "secondary") } else { String::new() };
+        let named = if Group::of(setup, w).is_some() && may == May::Change { people_view::opens(&format!("{w}-name"), "Renamed?", "secondary") } else { String::new() };
         let end = if may == May::Look || (may == May::Change && ways.len() < 2) { String::new() } else { format!(r#"<form method="post" action="/setup/remove" onsubmit="return confirm('Remove {}? Whoever came in with it is out now, with their keys and computers.')"><input type="hidden" name="with" value="{w}"><button class="button secondary sm">Remove</button></form>"#, with_name(w)) };
         row(&crate::logos::bare(w, 18), with_name(w), &esc(&says), &format!("{named}{end}"))
     }).collect();
-    let name = setup.gitlab.as_ref().filter(|_| may == May::Change).map(|g| dialog("group-name", "What the group is called now", "Whoever came in from it stays, with their role and their keys.",
-        &format!(r#"<form method="post" action="/setup/gitlab/group" class="secret-form"><label>Your group<input type="text" name="group" value="{}" required maxlength="200" autocomplete="off" spellcheck="false" autocapitalize="none"></label><div class="limit-do"><button class="button primary">Save</button></div></form>"#, esc(&g.group)))).unwrap_or_default();
+    let name: String = Group::all(setup).iter().filter(|_| may == May::Change).map(|g| dialog(&format!("{}-name", g.with()), if g.with() == "gitea" { "What the organization is called now" } else { "What the group is called now" }, "Whoever came in from it stays, with their role and their keys.",
+        &format!(r#"<form method="post" action="/setup/{}/group" class="secret-form"><label>{}<input type="text" name="group" value="{}" required maxlength="200" autocomplete="off" spellcheck="false" autocapitalize="none"></label><div class="limit-do"><button class="button primary">Save</button></div></form>"#, g.with(), if g.with() == "gitea" { "Your organization" } else { "Your group" }, esc(g.group())))).collect();
     if rows.is_empty() { rows } else { format!(r#"<div class="set-rows">{rows}</div>{name}"#) }
 }
 
+/// What the CI has of code hosts already, filled in where it is asked for: its organization on GitHub, and its Gitea's address.
+#[derive(Default)]
+pub struct Hosts { pub organization: String, pub gitea: String }
+
 /// The ways there are not yet, each with what it takes. `tailscale`: whom it says asks, or why it cannot be used here.
-fn adds(setup: &Setup, at: &str, org: &str, tailscale: &Result<Option<Came>, String>) -> String {
+fn adds(setup: &Setup, at: &str, known: &Hosts, tailscale: &Result<Option<Came>, String>) -> String {
     let opened = |with: &str, title: &str, says: &str, body: &str| format!(r#"<details class="pick-more" name="way"><summary class="pick">{}<span><strong>{title}</strong><small>{says}</small></span><span class="pick-end">{}</span></summary><div class="pick-body">{body}</div></details>"#, crate::logos::logo(with, 36), superci_core::icons::icon("CaretRight", false));
     let mut out = String::new();
     if setup.github.is_none() {
-        out.push_str(&opened("github", "GitHub", "Your organization's members come in by themselves", &format!(r#"<form method="post" action="/setup/github" class="secret-form"><label>Your organization on GitHub<input type="text" name="org" value="{}" required maxlength="39" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="acme"></label><details><summary>It is on a GitHub of your own</summary><label>Its address<input type="text" name="host" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="github.acme.dev"></label></details><small class="note">GitHub asks you to confirm an App of your own, then to install it. It reads who is in the organization, and nothing else. An owner of the organization can make it.</small><div class="limit-do"><button class="button primary" data-busy="Opening GitHub…">Continue to GitHub</button></div></form>"#, esc(org))));
+        out.push_str(&opened("github", "GitHub", "Your organization's members come in by themselves", &format!(r#"<form method="post" action="/setup/github" class="secret-form"><label>Your organization on GitHub<input type="text" name="org" value="{}" required maxlength="39" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="acme"></label><details><summary>It is on a GitHub of your own</summary><label>Its address<input type="text" name="host" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="github.acme.dev"></label></details><small class="note">GitHub asks you to confirm an App of your own, then to install it. It reads who is in the organization, and nothing else. An owner of the organization can make it.</small><div class="limit-do"><button class="button primary" data-busy="Opening GitHub…">Continue to GitHub</button></div></form>"#, esc(&known.organization))));
     }
     if setup.gitlab.is_none() {
         let back = format!("{at}{}", super::ways::GITLAB_DONE);
         out.push_str(&opened("gitlab", "GitLab", "Your group's members come in by themselves", &format!(r#"<ol class="note"><li>On GitLab, open your group's Settings › Applications (or your own Preferences › Applications).</li><li>Add one named SuperCI, with the scopes <code>openid</code> and <code>profile</code>, Confidential, and this redirect URI:</li></ol>{}<form method="post" action="/setup/gitlab" class="secret-form"><label>Your group<input type="text" name="group" required maxlength="200" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="acme"></label><label>Where it is<input type="text" name="host" value="gitlab.com" required autocomplete="off" spellcheck="false" autocapitalize="none"></label><label>Application ID<input type="text" name="client_id" required autocomplete="off" spellcheck="false" autocapitalize="none"></label><label>Secret<input type="password" name="client_secret" required autocomplete="off"></label><div class="limit-do"><button class="button primary">Save</button></div></form>"#, crate::dashboard::people_view::as_it_is(&back))));
+    }
+    if setup.gitea.is_none() {
+        let back = format!("{at}{}", super::ways::GITEA_DONE);
+        out.push_str(&opened("gitea", "Gitea", "Your organization's members come in by themselves", &format!(r#"<ol class="note"><li>On Gitea, open your organization's Settings › Applications (or your own).</li><li>Create an OAuth2 application named SuperCI, leave Confidential Client on, and give it this redirect URI:</li></ol>{}<form method="post" action="/setup/gitea" class="secret-form"><label>Where it is<input type="text" name="url" value="{}" required autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="https://git.acme.dev"></label><label>Your organization<input type="text" name="group" required maxlength="100" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="acme"></label><label>Client ID<input type="text" name="client_id" required autocomplete="off" spellcheck="false" autocapitalize="none"></label><label>Client secret<input type="password" name="client_secret" required autocomplete="off"></label><small class="note">It says who somebody is and which organizations they are in, and nothing else.</small><div class="limit-do"><button class="button primary">Save</button></div></form>"#, crate::dashboard::people_view::as_it_is(&back), esc(&known.gitea))));
     }
     if !setup.tailscale {
         out.push_str(&match tailscale {
@@ -140,9 +148,9 @@ fn adds(setup: &Setup, at: &str, org: &str, tailscale: &Result<Option<Came>, Str
 }
 
 /// How people sign in, for an Admin to change: its own page, in the dashboard's frame.
-pub fn ways_page(setup: &Setup, at: &str, org: &str, tailscale: Result<Option<Came>, String>) -> String {
-    let more = adds(setup, at, org, &tailscale);
-    format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=settings&tab=access">{}Access</a></div><div class="bar"><h1 class="page-title">How people sign in</h1></div><section class="card">{}{}</section>"#, superci_core::icons::icon("ArrowLeft", false), kept(setup, May::Change), if setup.ways().len() == 3 { String::new() } else { format!(r#"<div class="list-head set-head sub"><h2>Add another</h2></div>{more}"#) })
+pub fn ways_page(setup: &Setup, at: &str, known: &Hosts, tailscale: Result<Option<Came>, String>) -> String {
+    let more = adds(setup, at, known, &tailscale);
+    format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=settings&tab=access">{}Access</a></div><div class="bar"><h1 class="page-title">How people sign in</h1></div><section class="card">{}{}</section>"#, superci_core::icons::icon("ArrowLeft", false), kept(setup, May::Change), if setup.ways().len() == crate::people::WITH.len() { String::new() } else { format!(r#"<div class="list-head set-head sub"><h2>Add another</h2></div>{more}"#) })
 }
 
 /// The same in Settings' Access, in short.
@@ -190,6 +198,7 @@ pub fn warns(text: &str, to: &str, go: &str) -> String { format!(r#"<div class="
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn at_acme() -> Hosts { Hosts { organization: "acme".into(), gitea: String::new() } }
     use super::super::kept::{GitHub, GitLab};
 
     /// What a person reads of it.
@@ -219,15 +228,15 @@ mod tests {
         let said = words(&kept(&all, May::Change));
         for says in ["Members of acme, through the App superci-sign-in-acme", "Members of acme/platform on gitlab.acme.dev", "Whoever your tailnet lets reach this address, once an Admin added them or their domain"] { assert!(said.contains(says), "{says}: {said}") }
         assert!(words(&kept(&setup(Some(github(Some("github.acme.dev"), false)), false, false), May::Look)).contains("The account of acme on github.acme.dev, through the App superci-sign-in-acme"));
-        // (The only one there is stays, but while it is set up; and with all three there is none to add.)
+        // (The only one there is stays, but while it is set up; and with all four there is none to add.)
         let one = setup(None, true, false);
         assert_eq!([May::Look, May::Change, May::All].map(|may| kept(&one, may).contains("/setup/remove")), [false, false, true]);
         assert!(kept(&Setup::default(), May::All).is_empty());
-        assert!(!ways_page(&all, "https://ci.acme.dev", "", Err("no".into())).contains("set-ways"));
+        assert!(!ways_page(&all, "https://ci.acme.dev", &Hosts::default(), Err("no".into())).contains("set-ways"));
         // (None is open before it is chosen.)
-        assert!(!ways_page(&Setup::default(), "https://ci.acme.dev", "acme", Ok(None)).contains("<details class=\"pick-more\" name=\"way\" open"));
+        assert!(!ways_page(&Setup::default(), "https://ci.acme.dev", &at_acme(), Ok(None)).contains("<details class=\"pick-more\" name=\"way\" open"));
         for (tailscale, says) in [(Ok(None), "Open this page on a device signed in to your tailnet: it says who you are."), (Err("At an address of your tailnet&#39;s".to_string()), "At an address of your tailnet")] {
-            let said = words(&ways_page(&one, "https://ci.acme.dev", "acme", tailscale));
+            let said = words(&ways_page(&one, "https://ci.acme.dev", &at_acme(), tailscale));
             assert!(said.contains(says) && said.contains("GitHub Your organization's members come in by themselves"), "{said}");
         }
     }
@@ -237,7 +246,7 @@ mod tests {
     fn what_is_left_of_set_up_is_said_on_every_page() {
         let there = || Ci::There { called: "Acme CI".into(), place: "AWS".into() };
         for (ci, says) in [(Ci::None, ""), (there(), ""), (Ci::Old, "once the control plane is updated"), (Ci::Quiet("why".into()), "once the control plane answers")] { let said = words(&next_step(&ci)); assert!(said.contains(says) && said.is_empty() == says.is_empty(), "{says}: {said}") }
-        let page = |ci: Ci, with: Setup| set_up(&ci, &with, "https://ci.acme.dev", "", Ok(None));
+        let page = |ci: Ci, with: Setup| set_up(&ci, &with, "https://ci.acme.dev", &Hosts::default(), Ok(None));
         // With no CI, where it runs is asked for first, on the page that does.
         assert_eq!(page(Ci::None, Setup::default()).header("location"), Some("/"));
         // One question at a time: how the team signs in, and then, with whichever it is, signing in.

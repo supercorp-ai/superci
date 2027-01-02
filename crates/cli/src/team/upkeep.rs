@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use superci_core::io::Http;
 use superci_core::people::{Person, Role};
 
-use super::kept::{GitHub, GitLab, Own, Renewal};
+use super::kept::{GitHub, Group, Own, Renewal};
 use super::ways::{Came, Not, With};
 use super::{lock, now_ms, why, Team, Trouble, DOES_MS, MINUTE};
 use crate::aws::Blocking;
@@ -140,7 +140,7 @@ impl Team {
 
     // ---- Who has left
 
-    /// Asks GitHub and GitLab, each hour, who of those that came in from there are still there: whoever left is out, with
+    /// Asks GitHub, GitLab and Gitea, each hour, who of those that came in from there are still there: whoever left is out, with
     /// their keys. No answer is no reason to take anybody for gone.
     pub(super) fn who_left(&self) {
         let now = now_ms();
@@ -152,7 +152,7 @@ impl Team {
             let theirs: Vec<Person> = known.people.iter().filter(|p| p.role.is_some() && p.from == Some(g.from())).cloned().collect();
             if !theirs.is_empty() { if let Err(e) = self.who_left_github(g, &theirs) { not.push(e) } }
         }
-        if let Some(g) = &setup.gitlab { if let Err(e) = self.who_left_gitlab(&Blocking::new(), g, from_gitlab(&known.people), now) { not.push(e) } }
+        for g in Group::all(&setup) { if let Err(e) = self.who_left_the_group(&Blocking::new(), &g, from_there(&known.people, &g), now) { not.push(e) } }
         let since = {
             let mut s = lock(&self.state);
             if not.is_empty() { (s.looked_ms, s.not_said_ms) = (now, None) } else if s.not_said_ms.is_none() { s.not_said_ms = Some(now) }
@@ -185,10 +185,10 @@ impl Team {
         })
     }
 
-    /// What GitLab says of one of the CI's people, asked with what they left here as they signed in. It takes that once: what
-    /// it gives in its place is kept for the next time. None: it takes theirs no more (they ended it there, or an
+    /// What GitLab or Gitea says of one of the CI's people, asked with what they left here as they signed in. GitLab takes that
+    /// once: what it gives in its place is kept for the next time. None: it takes theirs no more (they ended it there, or an
     /// administrator did): signed out here, they show that they are still there by signing in.
-    fn asked_of(&self, http: &dyn Http, g: &GitLab, p: &Person) -> Result<Option<Came>> {
+    fn asked_of(&self, http: &dyn Http, g: &Group, p: &Person) -> Result<Option<Came>> {
         let Some(r) = lock(&self.state).renewals.get(&p.id).cloned() else { return Ok(None) };
         let came = g.gives(http, &self.at, With::Renewal(&r.token)).and_then(|(token, renews)| {
             self.changes(|s| s.renewals.extend(renews.map(|token| (p.id.clone(), Renewal { token, asked_ms: now_ms() }))));
@@ -197,23 +197,23 @@ impl Team {
         match came {
             Ok(c) => { self.changes(|s| { s.unproven.remove(&p.id); }); Ok(Some(c)) }
             Err(Not::Ended) => { self.changes(|s| { s.renewals.remove(&p.id); s.end(|x| x.person == p.id); }); Ok(None) }
-            Err(Not::Said(e) | Not::Busy(e)) => Err(format!("GitLab does not say who is still in {}: {e}", g.group)),
+            Err(Not::Said(e) | Not::Busy(e)) => Err(format!("{} does not say who is still in {}: {e}", g.called(), g.group())),
         }
     }
 
     /// Whether any of them is in the group: ten are asked about, the first ones first. None: none of them could be.
-    fn any_in(&self, http: &dyn Http, g: &GitLab, of: &[Person]) -> Result<Option<bool>> {
+    fn any_in(&self, http: &dyn Http, g: &Group, of: &[Person]) -> Result<Option<bool>> {
         let mut said = None;
-        for p in of.iter().filter(|p| lock(&self.state).renewals.contains_key(&p.id)).take(10).collect::<Vec<_>>() {
+        for p in of.iter().filter(|p| g.has(&p.id) && lock(&self.state).renewals.contains_key(&p.id)).take(10).collect::<Vec<_>>() {
             if let Some(c) = self.asked_of(http, g, p)? { if c.from.is_some() { return Ok(Some(true)) } said = Some(false) }
         }
         Ok(said)
     }
 
-    pub(super) fn who_left_gitlab(&self, http: &dyn Http, g: &GitLab, mut theirs: Vec<Person>, now: u64) -> Result<()> {
-        let _one = lock(&self.asking_gitlab);
+    pub(super) fn who_left_the_group(&self, http: &dyn Http, g: &Group, mut theirs: Vec<Person>, now: u64) -> Result<()> {
+        let _one = lock(&self.asking_who);
         // (Called something else while this waited: what is said by its old name is of no matter, and the next round asks.)
-        if lock(&self.setup).gitlab.as_ref() != Some(g) { return Ok(()) }
+        if Group::of(&lock(&self.setup), g.with()).as_ref() != Some(g) { return Ok(()) }
         let (mut there, mut left, mut said) = (vec![], vec![], Ok(()));
         let mut asked = BTreeSet::new();
         while let Some(p) = theirs.pop() {
@@ -227,7 +227,7 @@ impl Team {
             // (Whoever came in while the others were asked about is one of them too: without them, one alone seems to have
             // left where the group has another name.)
             if theirs.is_empty() && there.is_empty() && !left.is_empty() {
-                theirs = lock(&self.state).people.as_ref().map(|k| from_gitlab(&k.people)).unwrap_or_default();
+                theirs = lock(&self.state).people.as_ref().map(|k| from_there(&k.people, g)).unwrap_or_default();
                 theirs.retain(|p| !asked.contains(&p.id));
             }
         }
@@ -237,7 +237,7 @@ impl Team {
             self.nobody_is_in(g, now);
             said = Ok(());
         }
-        let nobody = lock(&self.state).nobody_ms;
+        let nobody = *lock(&self.state).nobody(g);
         match nobody {
             None => {
                 for (p, owns) in there { self.is_there(&p, Some(owns), &g.from()) }
@@ -251,43 +251,46 @@ impl Team {
         said
     }
 
-    fn nobody_is_in(&self, g: &GitLab, now: u64) {
-        if lock(&self.state).nobody_ms.is_some() { return }
-        println!("GitLab says that nobody who came in from {} is in it any more: nobody new comes in from there, until an Admin says what it is called now.", g.group);
-        self.changes(|s| s.nobody_ms = Some(now));
+    fn nobody_is_in(&self, g: &Group, now: u64) {
+        if lock(&self.state).nobody(g).is_some() { return }
+        println!("{} says that nobody who came in from {} is in it any more: nobody new comes in from there, until an Admin says what it is called now.", g.called(), g.group());
+        self.changes(|s| *s.nobody(g) = Some(now));
     }
 
     /// What an Admin is to know of that, as long as it is so.
     pub(super) fn nobody_said(&self) -> Option<String> {
-        let group = lock(&self.setup).gitlab.as_ref()?.group.clone();
-        let s = lock(&self.state);
-        let until = s.nobody_ms? + day();
-        let stay = now_ms() < until && s.people.as_ref().is_some_and(|k| !from_gitlab(&k.people).is_empty());
-        Some(format!("GitLab says that nobody who came in from {group} is in it any more, so nobody new comes in from there. Say what it is called now, even if that is the same, under How people sign in{}", if stay { ", within a day: after that they are all out." } else { "." }))
+        let all = Group::all(&lock(&self.setup));
+        let mut s = lock(&self.state);
+        all.iter().find_map(|g| {
+            let until = (*s.nobody(g))? + day();
+            let stay = now_ms() < until && s.people.as_ref().is_some_and(|k| !from_there(&k.people, g).is_empty());
+            Some(format!("{} says that nobody who came in from {} is in it any more, so nobody new comes in from there. Say what it is called now, even if that is the same, under How people sign in{}", g.called(), g.group(), if stay { ", within a day: after that they are all out." } else { "." }))
+        })
     }
 
-    /// What GitLab says of somebody who signs in, by what it says of those who came in from the group before them. It knows a
+    /// What GitLab or Gitea says of somebody who signs in, by what it says of those who came in from the group before them. It knows a
     /// group by its name alone: once it has another, they all look as if they had left, and what is called so from then on
     /// is whoever's took the name. So before someone new comes in from it, and before one of them is out for not being in it,
     /// another of them is asked about. With none of them in it any more, they stay what they were and nobody new comes in,
     /// until an Admin says what the group is called now.
-    pub(super) fn of_the_group(&self, g: &GitLab, mut c: Came) -> Result<Came> {
+    pub(super) fn of_the_group(&self, g: &Group, mut c: Came) -> Result<Came> {
         if !self.knows_people(DOES_MS) { return Err("The CI does not say who its people are now. Try again in a moment".into()) }
         let is = self.one(&c.id);
-        let was = is.clone().filter(|p| p.from.as_deref().is_some_and(|f| f.starts_with(GITLAB)));
-        if lock(&self.state).nobody_ms.is_none() {
+        let was = is.clone().filter(|p| p.from.as_deref().is_some_and(|f| f.starts_with(g.begins())));
+        let nobody = *lock(&self.state).nobody(g);
+        if nobody.is_none() {
             // (As it was: one of them is in it, someone else is not. And whom an Admin added comes from nowhere.)
             if if c.from.is_some() { is.is_some() } else { was.is_none() } { return Ok(c) }
-            let mut others = lock(&self.state).people.as_ref().map(|k| from_gitlab(&k.people)).unwrap_or_default();
+            let mut others = lock(&self.state).people.as_ref().map(|k| from_there(&k.people, g)).unwrap_or_default();
             others.retain(|p| p.id != c.id);
             if others.is_empty() && was.is_none() { return Ok(c) }
             { let s = lock(&self.state); others.sort_by_key(|p| std::cmp::Reverse(s.renewals.get(&p.id).map(|r| r.asked_ms))) }
-            let _one = lock(&self.asking_gitlab);
-            if lock(&self.setup).gitlab.as_ref() != Some(g) { return Err("How people sign in with GitLab was changed just now. Try again".into()) }
+            let _one = lock(&self.asking_who);
+            if Group::of(&lock(&self.setup), g.with()).as_ref() != Some(g) { return Err(format!("How people sign in with {} was changed just now. Try again", g.called())) }
             match self.any_in(&Blocking::new(), g, &others)? {
                 Some(true) => return Ok(c),
                 None if was.is_none() => {
-                    (c.from, c.owner, c.first) = (None, false, Some(format!("Somebody who came in from {} before you signs in first: GitLab says by them whether it is still the same group.", g.group)));
+                    (c.from, c.owner, c.first) = (None, false, Some(format!("Somebody who came in from {} before you signs in first: {} says by them whether it is still the same group.", g.group(), g.called())));
                     return Ok(c)
                 }
                 _ => self.nobody_is_in(g, now_ms()),
@@ -295,7 +298,7 @@ impl Team {
         }
         if c.from.is_some() && is.is_none() {
             let first = if self.has_an_admin_but("") { "an Admin has to say first that it is still your group, under How people sign in." } else { "no Admin is left to say that it is still your group. Start the server again: it prints a link to set it up with." };
-            c.first = Some(format!("Nobody new comes in from {} now: {first}", g.group));
+            c.first = Some(format!("Nobody new comes in from {} now: {first}", g.group()));
         }
         (c.from, c.owner) = was.map_or((None, false), |p| (p.from, p.owner));
         Ok(c)
@@ -305,26 +308,26 @@ impl Team {
     /// are asked about under that name from here on. Somebody who signs in here has to be in it: with one mistyped, all of
     /// them would be out within the hour. `who`: the Admin who says so. (Broken off half way, it is done again by saying it
     /// again; and whoever was left behind goes along the next time they are asked about.)
-    pub(super) fn group_is_now(&self, group: &str, who: &str) -> Result<()> {
-        let _one = lock(&self.asking_gitlab);
-        let was = lock(&self.setup).gitlab.clone().ok_or("People do not sign in with GitLab here")?;
-        let is = GitLab { group: group.into(), ..was.clone() };
+    pub(super) fn group_is_now(&self, with: &str, group: &str, who: &str) -> Result<()> {
+        let _one = lock(&self.asking_who);
+        let was = Group::of(&lock(&self.setup), with).ok_or_else(|| format!("People do not sign in with {} here", crate::people::with_name(with)))?;
+        let is = was.renamed(group);
         let known = Some(()).filter(|_| self.reads_people()).and_then(|_| lock(&self.state).people.clone()).ok_or("The CI does not say who its people are now. Try again in a moment")?;
         // (Whoever says it first of all. With nobody left who could be asked about, their word is enough, as it was when it
         // was added.)
         let mut asked = known.people.clone();
         asked.sort_by_key(|p| p.id != who);
-        if self.any_in(&Blocking::new(), &is, &asked)? == Some(false) { return Err(format!("GitLab does not say of anybody who signs in here that they are in {group}. Look at how its address has it there")) }
+        if self.any_in(&Blocking::new(), &is, &asked)? == Some(false) { return Err(format!("{} does not say of anybody who signs in here that they are in {group}. Look at how its address has it there", is.called())) }
         // (Somebody gone meanwhile stays gone.)
         let tells = |path: &str, v: Value, by: Option<&str>| match self.asks("POST", path, &v, by) { (200, _) => Ok(()), (404, _) if path == "/people/seen" => Ok(()), (_, v) => Err(why(&v)) };
         let from = is.from();
         if from != was.from() { tells("/people/access", json!({ "from": { (from.as_str()): known.access.level(&was.from()) } }), Some(who))? }
-        { let mut s = lock(&self.setup); s.gitlab = Some(is); self.keeps_setup(&s)? }
-        self.changes(|s| s.nobody_ms = None);
-        for p in from_gitlab(&known.people).iter().filter(|p| p.from.as_ref() != Some(&from)) {
+        { let mut s = lock(&self.setup); is.clone().put(&mut s); self.keeps_setup(&s)? }
+        self.changes(|s| *s.nobody(&is) = None);
+        for p in from_there(&known.people, &is).iter().filter(|p| p.from.as_ref() != Some(&from)) {
             tells("/people/seen", json!({ "id": p.id, "name": p.name, "login": p.login, "picture": p.picture, "from": from, "owner": p.owner, "here": false }), None)?;
         }
-        let before: serde_json::Map<String, Value> = known.access.from.keys().filter(|f| f.starts_with(GITLAB) && **f != from).map(|f| (f.clone(), Value::Null)).collect();
+        let before: serde_json::Map<String, Value> = known.access.from.keys().filter(|f| f.starts_with(is.begins()) && **f != from).map(|f| (f.clone(), Value::Null)).collect();
         if !before.is_empty() { tells("/people/access", json!({ "from": before }), Some(who))? }
         self.reads_people();
         Ok(())
@@ -361,15 +364,14 @@ impl Team {
         let (200, v) = self.asks("GET", "/keys", &Value::Null, None) else { return };
         for k in v["people"].as_array().into_iter().flatten().filter(|k| k["person"] == p.id.as_str()) {
             let Some(id) = k["id"].as_str() else { continue };
-            if self.asks("DELETE", &format!("/keys/{id}"), &json!({}), None).0 == 200 { println!("Ended the key {} of {}: GitLab has not said for a day that they are still there.", k["name"].as_str().unwrap_or_default(), p.name) }
+            if self.asks("DELETE", &format!("/keys/{id}"), &json!({}), None).0 == 200 { println!("Ended the key {} of {}: {} has not said for a day that they are still there.", k["name"].as_str().unwrap_or_default(), p.name, if p.id.starts_with("gt:") { "Gitea" } else { "GitLab" }) }
         }
     }
 }
 
-/// What those come from who come in from a group on GitLab. (There is one at a time; of an earlier name of it, whoever was
-/// not told of the new one yet.)
-pub(super) const GITLAB: &str = "gitlab:";
-fn from_gitlab(people: &[Person]) -> Vec<Person> { people.iter().filter(|p| p.role.is_some() && p.from.as_deref().is_some_and(|f| f.starts_with(GITLAB))).cloned().collect() }
+/// Those who came in from a group there. (There is one at a time; of an earlier name of it, whoever was not told of the new
+/// one yet.)
+fn from_there(people: &[Person], g: &Group) -> Vec<Person> { people.iter().filter(|p| p.role.is_some() && p.from.as_deref().is_some_and(|f| f.starts_with(g.begins()))).cloned().collect() }
 
 /// Where a picture is asked for: GitHub makes one as small as it is shown.
 fn small(picture: &str) -> String {

@@ -2700,7 +2700,7 @@ impl<'a> ControlPlane<'a> {
             // The CI's people (see `people`): who they are, who comes in by themselves, their keys and computers, and what
             // was changed by whom.
             ("GET", "/me") => Ok(Response::json(&people::me(&who, &self.called(&who).await))),
-            ("GET", "/people") => Ok(Response::json(&serde_json::json!({ "people": people::listed(self.store).await?.iter().map(people::shown).collect::<Vec<_>>(), "access": people::access(self.store).await?, "now_ms": now }))),
+            ("GET", "/people") => Ok(Response::json(&serde_json::json!({ "people": people::listed(self.store).await?.iter().map(people::shown).collect::<Vec<_>>(), "access": people::access(self.store).await?, "where": people::WHERE, "now_ms": now }))),
             ("POST", "/people/seen") => people::seen(self.store, now, &req.body).await,
             ("POST", "/people/access") => people::set_access(self.store, now, &req.body, &who).await,
             ("POST", "/people") => people::set(self.store, now, &req.body, &who).await,

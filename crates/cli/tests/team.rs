@@ -1,5 +1,5 @@
 //! A team's own server as people use it (`superci server --url=…`): the program itself, set up from the link it prints,
-//! signed in to with GitHub, GitLab or Tailscale (the test kit stands in for the three), each doing there what their role
+//! signed in to with GitHub, GitLab, Gitea or Tailscale (the test kit stands in for the four), each doing there what their role
 //! says; their computers, which join it and work as them; and whoever leaves, out with their keys. The test plays the
 //! browsers and the terminals.
 mod common;
@@ -24,7 +24,7 @@ const HOUR: (&str, &str) = ("SUPERCI_HOUR_MS", "600");
 const DAY_MS: u64 = 86_400_000;
 
 /// A CI, and a computer signed in to its cloud to serve it from. On GitHub Ann owns its organization, Ben and Dana are in
-/// it, Cyd is not; on GitLab Eve owns its group and Finn is in it.
+/// it, Cyd is not; on GitLab Eve owns its group and Finn is in it; on Gitea so are Ivy and Jon of theirs.
 fn ci() -> (Served, PathBuf) {
     let served = serve(|_| {});
     served.connect_github();
@@ -34,6 +34,7 @@ fn ci() -> (Served, PathBuf) {
 }
 fn lives(served: &Served) {
     for (id, login, name, role) in [(11, "ann", "Ann Smith", Some("admin")), (12, "ben", "Ben Okafor", Some("member")), (13, "cyd", "Cyd Lee", None), (14, "dana", "Dana Ruiz", Some("member"))] { served.github.somebody(id, login, name, role) }
+    for (id, login, name, role) in [(31, "ivy", "Ivy Cole", Some("owner")), (32, "jon", "Jon Reed", Some("member"))] { served.gitea.somebody(id, login, name, role) }
     for (id, login, name, role) in [(21, "eve", "Eve Park", Some("owner")), (22, "finn", "Finn Berg", Some("developer"))] { served.gitlab.somebody(id, login, name, role) }
 }
 
@@ -356,6 +357,88 @@ fn a_gitlab_groups_people_show_each_hour_that_they_are_still_in_it() {
     // (She is in it: it is still their group, and someone new comes in from it.)
     served.gitlab.somebody(23, "gus", "Gus Lane", Some("developer"));
     assert!(!first(&eve).contains("GitLab says that nobody") && who(&comes(&served, &t, "gitlab", "gus")) == is("Gus Lane", "Viewer"));
+}
+
+/// The organization `acme` on gitea.com, as an Admin gives it.
+const AT_GITEA: [(&str, &str); 4] = [("url", "https://gitea.com"), ("group", "acme"), ("client_id", superci_testkit::people::AT_GITEA.0), ("client_secret", superci_testkit::people::AT_GITEA.1)];
+
+/// People sign in with a Gitea as with GitLab: its organization's come in by themselves, each hour shows that they are still
+/// there, and one renamed keeps them.
+#[test]
+fn a_gitea_organizations_people_sign_in_and_show_each_hour_that_they_are_still_in_it() {
+    let (served, home) = ci();
+    served.connect_gitea();
+    let mut t = common::team(&home, AT, &[FRESH, HOUR]);
+    let ivy = begins(&mut t);
+    // The Gitea the CI has is filled in, and what comes back is asked for as Gitea is told it.
+    let page = ivy.get("/setup").body;
+    assert!(page.contains(r#"name="url" value="https://gitea.com""#) && page.contains("https://ci.acme.dev/signin/gitea/done"), "{}", words(&page));
+    for (k, v, says) in [("url", "gitea", "Say where your Gitea is, as https://git.acme.dev"), ("group", "acme/platform", "Say your organization as Gitea's addresses have it: acme"), ("client_id", "", "are both on its page on Gitea"), ("client_secret", "", "are both on its page on Gitea"),
+        ("client_id", "another", "gitea.com does not know this application with this secret."), ("client_secret", "another", "gitea.com does not know this application with this secret.")] {
+        let sent: Vec<(&str, &str)> = AT_GITEA.iter().map(|(name, is)| (*name, if *name == k { v } else { *is })).collect();
+        let r = ivy.post("/setup/gitea", &sent);
+        assert!(r.status == 400 && r.words().contains(says), "{k}={v}: {} {}", r.status, r.words());
+    }
+    assert_eq!((ivy.post("/setup/gitea", &AT_GITEA).to(), ivy.signs_in(&served, "gitea", "ivy").to(), who(&ivy)), ("/setup", "/", is("Ivy Cole", "Admin")));
+    let jon = comes(&served, &t, "gitea", "jon");
+    assert_eq!((who(&jon), person(&served, "jon")["id"].as_str()), (is("Jon Reed", "Viewer"), Some("gt:gitea.com:32")));
+    let access = part(&ivy, ACCESS);
+    assert!(words(&access).contains("acme on Gitea") && access.contains(r#"src="/picture/gt:gitea.com:32""#) && jon.get("/picture/gt:gitea.com:32").status == 200, "{}", words(&access));
+    // Somebody outside it is told so; added by name, they come in.
+    served.gitea.somebody(33, "kit", "Kit Moss", None);
+    let kit = Visitor::of(&t);
+    let r = kit.signs_in(&served, "gitea", "kit");
+    assert!(r.status == 403 && r.words().contains("You are not one of this CI's people yet."), "{} {}", r.status, r.words());
+    assert_eq!(ivy.post("/people/add", &[("with", "gitea"), ("login", "nobody"), ("role", "viewer")]).status, 400);
+    assert_eq!(ivy.post("/people/add", &[("with", "gitea"), ("login", "Kit"), ("role", "operator")]).to(), ACCESS);
+    assert_eq!((kit.signs_in(&served, "gitea", "kit").to(), who(&kit)), ("/", is("Kit Moss", "Operator")));
+
+    // Hours go by, also some it does not answer in: everybody stays.
+    std::thread::sleep(Duration::from_millis(1_500));
+    served.gitea.fail("POST", "/login/oauth/access_token", 500);
+    std::thread::sleep(Duration::from_millis(1_000));
+    served.gitea.fail_none();
+    assert_eq!((who(&ivy), who(&jon), who(&kit)), (is("Ivy Cole", "Admin"), is("Jon Reed", "Viewer"), is("Kit Moss", "Operator")));
+
+    // Its organization renamed: said to its Admin, and all go along with what it is called now.
+    served.gitea.organization_is_called("acme-inc");
+    assert!(comes_to(|| first(&ivy).contains("Gitea says that nobody who came in from acme is in it any more")), "{:?}", t.heard());
+    assert!(ivy.get("/setup").words().contains("What the organization is called now") && who(&jon) == is("Jon Reed", "Viewer"));
+    for (group, says) in [("acme/x", "Say your organization as Gitea's addresses have it: acme"), ("acme-ink", "Gitea does not say of anybody who signs in here that they are in acme-ink.")] {
+        let r = ivy.post("/setup/gitea/group", &[("group", group)]);
+        assert!(r.status == 400 && r.words().contains(says), "{} {}", r.status, r.words());
+    }
+    assert_eq!(ivy.post("/setup/gitea/group", &[("group", "acme-inc")]).to(), "/setup");
+    assert_eq!((person(&served, "ivy")["from"].as_str(), person(&served, "jon")["from"].as_str()), (Some("gitea:gitea.com/acme-inc"), Some("gitea:gitea.com/acme-inc")));
+    assert!(!first(&ivy).contains("Gitea says that nobody"));
+
+    // Out of it, they are out.
+    let key = makes_key(&jon, "read", "deploy-bot");
+    served.gitea.somebody(32, "jon", "Jon Reed", None);
+    t.says("Jon Reed is no longer in gitea.com/acme-inc: they are out, with their keys.");
+    assert!(jon.get("/").to() == "/signin" && !takes(&served, &key) && who(&ivy) == is("Ivy Cole", "Admin"));
+}
+
+/// Whom a Gitea's administrator keeps from signing in is signed out here within the hour, as each version says it: a refusal,
+/// or a page in place of an answer. GitLab's people beside them are asked about at GitLab.
+#[test]
+fn whoever_gitea_keeps_from_signing_in_is_signed_out_here() {
+    for version in ["1.26.2", "29.0.0"] {
+        let (served, home) = ci();
+        served.gitea.version(version);
+        let mut t = common::team(&home, AT, &[FRESH, HOUR]);
+        let ivy = begins(&mut t);
+        assert_eq!((ivy.post("/setup/gitea", &AT_GITEA).to(), ivy.signs_in(&served, "gitea", "ivy").to()), ("/setup", "/"));
+        assert_eq!(ivy.post("/setup/gitlab", &GROUP).to(), "/setup");
+        let (jon, eve) = (comes(&served, &t, "gitea", "jon"), comes(&served, &t, "gitlab", "eve"));
+        served.gitea.keeps_out("jon");
+        assert!(comes_to(|| jon.get("/").header("location") == "/signin"), "{version}: {:?}", t.heard());
+        assert_eq!((who(&ivy), who(&eve), person(&served, "jon")["role"].as_str()), (is("Ivy Cole", "Admin"), is("Eve Park", "Admin"), Some("viewer")));
+        // The other taken away ends nothing of these.
+        assert_eq!(ivy.post("/setup/remove", &[("with", "gitlab")]).to(), "/setup");
+        std::thread::sleep(Duration::from_millis(1_300));
+        assert!(eve.get("/").to() == "/signin" && who(&ivy) == is("Ivy Cole", "Admin") && person(&served, "eve").is_null());
+    }
 }
 
 /// Somebody an Admin takes out, from another computer too, is told so here. Added again, they sign in again: a browser of

@@ -24,6 +24,8 @@ pub(crate) fn from_words(from: &str) -> String {
     match (kind, at.split_once('/')) {
         ("github", None) => format!("{at} on GitHub"),
         ("gitlab", Some(("gitlab.com", group))) => format!("{group} on GitLab"),
+        // (A Gitea may be at a path of its host: the organization is the last of it.)
+        ("gitea", Some(_)) => at.rsplit_once('/').map(|(place, org)| format!("{org} on {place}")).unwrap_or_default(),
         ("github" | "gitlab", Some((host, of))) => format!("{of} on {host}"),
         ("tailscale", _) => format!("@{at} on Tailscale"),
         _ => from.to_string(),
@@ -31,7 +33,7 @@ pub(crate) fn from_words(from: &str) -> String {
 }
 
 /// Where someone signs in, by what their id begins with.
-fn signs_in_with(id: &str) -> &'static str { match id.split(':').next() { Some("gh") => "GitHub", Some("gl") => "GitLab", _ => "Tailscale" } }
+fn signs_in_with(id: &str) -> &'static str { match id.split(':').next() { Some("gh") => "GitHub", Some("gl") => "GitLab", Some("gt") => "Gitea", _ => "Tailscale" } }
 
 /// A name as it may stand in what a button asks before it does something (within a script's quotes, within an
 /// attribute's): its letters, digits and a few marks.
@@ -174,8 +176,8 @@ fn people_card(p: &People, me: Option<&asking::Person>) -> String {
     let comes = if comes.is_empty() { String::new() } else { format!(r#"<div class="list-head set-head sub"><h2>Who comes in by themselves</h2></div><div class="set-rows">{comes}</div>"#) };
     // (Added before they first signed in, with what they sign in with here.)
     let with = place::here().signs_in();
-    let with: Vec<&str> = if with.is_empty() { [("github", "github:"), ("gitlab", "gitlab:"), ("tailscale", "tailscale:")].into_iter().filter(|(_, at)| froms.iter().any(|f| f.starts_with(at))).map(|(w, _)| w).collect() } else { with };
-    let name = |w: &str| match w { "github" => "GitHub", "gitlab" => "GitLab", _ => "Tailscale" };
+    let with: Vec<&str> = if with.is_empty() { [("github", "github:"), ("gitlab", "gitlab:"), ("gitea", "gitea:"), ("tailscale", "tailscale:")].into_iter().filter(|(_, at)| froms.iter().any(|f| f.starts_with(at))).map(|(w, _)| w).collect() } else { with };
+    let name = crate::people::with_name;
     let which = if with.len() == 1 { format!(r#"<input type="hidden" name="with" value="{}">"#, with[0]) } else { format!(r#"<label>Signs in with<select name="with">{}</select></label>"#, with.iter().map(|w| format!(r#"<option value="{w}">{}</option>"#, name(w))).collect::<String>()) };
     let hint = if with == ["tailscale"] { "ann@acme.dev" } else { "ann" };
     let (add, add_dialog) = if !admin || with.is_empty() { (String::new(), String::new()) } else {

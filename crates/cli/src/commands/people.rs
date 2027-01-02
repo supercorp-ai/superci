@@ -174,7 +174,7 @@ pub(super) fn people(args: &Args) -> Result<Done> {
         }
         "create" => {
             let (with, login) = (w(2), w(3).trim_start_matches('@'));
-            if !crate::people::WITH.iter().any(|(word, _)| *word == with) || login.is_empty() { return usage("Say where they sign in and what they are called there: `superci people create github ann --role=viewer` (or gitlab ann, or tailscale ann@acme.dev).") }
+            if !crate::people::WITH.iter().any(|(word, _)| *word == with) || login.is_empty() { return usage("Say where they sign in and what they are called there: `superci people create github ann --role=viewer` (or gitlab ann, gitea ann, or tailscale ann@acme.dev).") }
             let Some(role) = args.get("role") else { return usage("Say what they may do: --role=viewer (looks), operator (also cancels, clears and starts runs) or admin (changes everything).") };
             let Some(role) = role_of(role)? else { return usage("Someone added has a role: viewer, operator or admin.") };
             let mut d = ready_to_set()?;
@@ -190,7 +190,7 @@ pub(super) fn people(args: &Args) -> Result<Done> {
             let (v, key) = look(&mut d)?;
             let all = everyone(&v, &key)?;
             // (Who comes in by themselves, from a place: its owners, its members.)
-            if ["github:", "gitlab:", "tailscale:"].iter().any(|k| w(2).starts_with(k)) { return comes_in(d, args, &all, w(2)) }
+            if ["github:", "gitlab:", "gitea:", "tailscale:"].iter().any(|k| w(2).starts_with(k)) { return comes_in(d, args, &all, w(2)) }
             let Some(role) = args.get("role") else { return usage("Say their role: --role=viewer, operator, admin, or none (keeps them out).") };
             let (p, role) = (one(&all, w(2))?, role_of(role)?);
             to_set(&mut d)?;

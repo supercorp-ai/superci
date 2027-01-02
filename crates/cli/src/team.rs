@@ -1,5 +1,5 @@
 //! A team's own server: the dashboard at an address of the team's (`superci server --url=https://ci.acme.dev`), on a
-//! computer that is always on. People sign in to it with GitHub, GitLab or Tailscale, and each does there what their role
+//! computer that is always on. People sign in to it with GitHub, GitLab, Gitea or Tailscale, and each does there what their role
 //! says; their own computers join it, and work as them.
 //!
 //! What it looks after is one workspace, as its folder has it. Who the CI's people are and what each may do is kept by its
@@ -38,7 +38,7 @@ mod parts;
 mod upkeep;
 mod ways;
 
-use kept::{GitLab, Setup, State};
+use kept::{GitLab, Gitea, Group, Setup, State};
 use pages::Ci;
 use ways::Came;
 
@@ -83,7 +83,7 @@ enum Trouble {
 struct SettingUp { link: Option<(String, u64)>, by: Option<(String, u64)> }
 
 /// A sign-in on its way, kept by the browser that makes it (nobody else can then use what it comes back with): what is to
-/// come back with it, what it is, where it goes on to; what GitHub or GitLab was given of `verifier`, and which GitHub makes
+/// come back with it, what it is, where it goes on to; what GitHub, GitLab or Gitea was given of `verifier`, and which GitHub makes
 /// an App.
 #[derive(Serialize, Deserialize)]
 struct Going { state: String, what: String, next: String, until_ms: u64, #[serde(default)] verifier: Option<String>, #[serde(default)] host: Option<String> }
@@ -125,11 +125,11 @@ pub struct Team {
     /// reading them last failed).
     keying: Mutex<()>,
     reading: Mutex<u64>,
-    /// Held by whoever asks GitLab who is still in the group: it takes what it is asked with once.
-    asking_gitlab: Mutex<()>,
+    /// Held by whoever asks GitLab or Gitea who is still in the group: GitLab takes what it is asked with once.
+    asking_who: Mutex<()>,
     /// Whether the control plane was told where this dashboard is.
     told: AtomicBool,
-    /// What an Admin is to know: GitHub or GitLab does not say who is still there.
+    /// What an Admin is to know: GitHub, GitLab or Gitea does not say who is still there.
     not_said: Mutex<Option<String>>,
     /// And that what this server keeps cannot be written, as long as it is so.
     not_kept: Mutex<Option<String>>,
@@ -235,7 +235,7 @@ impl Team {
         let state: State = store.beside(STATE).unwrap_or_else(|e| { println!("{e}. Everybody signs in again."); None }).unwrap_or_default();
         d.asks_with(setup.key.as_ref().map(|k| (k.value.clone(), k.at.clone())));
         Ok(Team { at, host, alone, store, first: Board::new(d), boards: Mutex::default(), setup: Mutex::new(setup), state: Mutex::new(state), setting_up: Mutex::default(), plane: Mutex::default(), trouble: Mutex::default(),
-            keying: Mutex::default(), reading: Mutex::default(), asking_gitlab: Mutex::default(), told: AtomicBool::new(false), not_said: Mutex::default(), not_kept: Mutex::default(), pictures: Mutex::default() })
+            keying: Mutex::default(), reading: Mutex::default(), asking_who: Mutex::default(), told: AtomicBool::new(false), not_said: Mutex::default(), not_kept: Mutex::default(), pictures: Mutex::default() })
     }
 
     /// As it starts: its key, whom it knows, and, where nobody can sign in yet, the link that begins set-up.
@@ -257,8 +257,8 @@ impl Team {
     fn moved_from(&self, was: &str) -> String {
         let s = lock(&self.setup);
         let github = s.github.as_ref().map(|g| format!("On GitHub, the App {} still sends people to {was}: change its callback URL to {}{}.", g.slug, self.at, ways::GITHUB_DONE));
-        let gitlab = s.gitlab.as_ref().map(|g| format!("On {}, change the application's redirect URI to {}{}.", g.host, self.at, ways::GITLAB_DONE));
-        [github, gitlab].into_iter().flatten().collect::<Vec<_>>().join(" ")
+        let groups = Group::all(&s).into_iter().map(|g| format!("On {}, change the application's redirect URI to {}{}.", g.place(), self.at, g.done()));
+        github.into_iter().chain(groups).collect::<Vec<_>>().join(" ")
     }
 
     /// Whether anybody else than `id` is an Admin.
@@ -492,8 +492,8 @@ impl Team {
             (false, "/setup/open") => return self.begins_set_up(field("k"), field("name").trim()),
             (true, "/signin") => return self.sign_in_page(asked, local, &next),
             (true, "/signin/github") => return self.goes_to_github(&next),
-            (true, "/signin/gitlab") => return self.goes_to_gitlab(&next),
-            (true, ways::GITHUB_MADE | ways::GITHUB_DONE | ways::GITLAB_DONE) => return self.comes_from_there(asked, local, path, &q),
+            (true, "/signin/gitlab" | "/signin/gitea") => return self.goes_to_a_group(&path["/signin/".len()..], &next),
+            (true, ways::GITHUB_MADE | ways::GITHUB_DONE | ways::GITLAB_DONE | ways::GITEA_DONE) => return self.comes_from_there(asked, local, path, &q),
             (false, "/signin/tailscale") => return match self.tailscale(asked, local) {
                 Ok(Some(c)) if lock(&self.setup).tailscale => self.lets_in(asked, c, "tailscale", &next, matches!(self.whoever(asked, local, DOES_MS), Who::SettingUp)),
                 _ => pages::said(403, "Tailscale does not say who you are", "Open this page on a device signed in to your tailnet.", Some(("/signin", "Back"))),
@@ -600,12 +600,12 @@ impl Team {
         let Some(g) = lock(&self.setup).github.clone() else { return Response::redirect("/signin") };
         self.goes(|state, verifier| Response::redirect(&g.link(&self.at, state, verifier)), "github", next, None)
     }
-    fn goes_to_gitlab(&self, next: &str) -> Response {
-        let Some(g) = lock(&self.setup).gitlab.clone() else { return Response::redirect("/signin") };
-        self.goes(|state, verifier| Response::redirect(&g.link(&self.at, state, verifier)), "gitlab", next, None)
+    fn goes_to_a_group(&self, with: &str, next: &str) -> Response {
+        let Some(g) = Group::of(&lock(&self.setup), with) else { return Response::redirect("/signin") };
+        self.goes(|state, verifier| Response::redirect(&g.link(&self.at, state, verifier)), with, next, None)
     }
 
-    /// Back from GitHub or GitLab, in the browser that went there.
+    /// Back from GitHub, GitLab or Gitea, in the browser that went there.
     fn comes_from_there<'q>(&self, asked: &Asked, local: bool, path: &str, q: &dyn Fn(&str) -> &'q str) -> Response {
         let over = |r: Response| self.gives(r, "-signin", "", 0);
         let held = asked.cookie(&self.cookie("-signin")).and_then(|c| { use base64::Engine; base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(c).ok() }).and_then(|b| serde_json::from_slice::<Going>(&b).ok());
@@ -617,16 +617,16 @@ impl Team {
         let setting_up = matches!(who, Who::SettingUp);
         let may_set_up = setting_up || matches!(&who, Who::One(p) if p.role == Role::Admin);
         let not = |why: &str| {
-            let (heading, back) = if setting_up || (may_set_up && going.what != "github" && going.what != "gitlab") { ("This did not work", ("/setup", "Back to set-up")) } else { ("You are not signed in", ("/signin", "Back")) };
+            let (heading, back) = if setting_up || (may_set_up && !["github", "gitlab", "gitea"].contains(&going.what.as_str())) { ("This did not work", ("/setup", "Back to set-up")) } else { ("You are not signed in", ("/signin", "Back")) };
             over(pages::said(400, heading, &superci_core::page::esc(why), Some(back)))
         };
         // (Busy: what this browser holds is kept, and the page it is on comes back with the same.)
         let or_waits = |e: ways::Not| match e {
             ways::Not::Busy(e) => pages::waits(&e),
             ways::Not::Said(e) => not(&e),
-            ways::Not::Ended => not("GitLab does not take the code it came back with: start again"),
+            ways::Not::Ended => not(&format!("{} does not take the code it came back with: start again", crate::people::with_name(&going.what))),
         };
-        if !q("error").is_empty() { return not(&format!("{} said: {}.", if path == ways::GITLAB_DONE { "GitLab" } else { "GitHub" }, Some(q("error_description")).filter(|d| !d.is_empty()).unwrap_or(q("error")).chars().take(200).collect::<String>().trim_end_matches('.'))) }
+        if !q("error").is_empty() { return not(&format!("{} said: {}.", match path { ways::GITLAB_DONE => "GitLab", ways::GITEA_DONE => "Gitea", _ => "GitHub" }, Some(q("error_description")).filter(|d| !d.is_empty()).unwrap_or(q("error")).chars().take(200).collect::<String>().trim_end_matches('.'))) }
         let http = Blocking::new();
         match (path, going.what.as_str()) {
             (ways::GITHUB_MADE, "app") if may_set_up && self.has_way("github") => not(&already("github")),
@@ -643,9 +643,10 @@ impl Team {
                 let Some(g) = lock(&self.setup).github.clone() else { return not("People do not sign in with GitHub here any more") };
                 match g.came(&http, &self.at, q("code"), going.verifier.as_deref(), now_ms()) { Ok(c) => over(self.lets_in(asked, c, "github", if going.what == "install" { "/" } else { &next }, setting_up)), Err(e) => or_waits(e) }
             }
-            (ways::GITLAB_DONE, "gitlab") => {
-                let (Some(g), Some(verifier)) = (lock(&self.setup).gitlab.clone(), going.verifier.as_deref()) else { return not("People do not sign in with GitLab here any more") };
-                match g.came(&http, &self.at, ways::With::Code { code: q("code"), verifier }) { Ok(c) => match if setting_up { Ok(c) } else { self.of_the_group(&g, c) } { Ok(c) => over(self.lets_in(asked, c, "gitlab", &next, setting_up)), Err(e) => not(&e) }, Err(e) => or_waits(e) }
+            (ways::GITLAB_DONE, "gitlab") | (ways::GITEA_DONE, "gitea") => {
+                let with = going.what.as_str();
+                let (Some(g), Some(verifier)) = (Group::of(&lock(&self.setup), with), going.verifier.as_deref()) else { return not(&format!("People do not sign in with {} here any more", crate::people::with_name(with))) };
+                match g.came(&http, &self.at, ways::With::Code { code: q("code"), verifier }) { Ok(c) => match if setting_up { Ok(c) } else { self.of_the_group(&g, c) } { Ok(c) => over(self.lets_in(asked, c, with, &next, setting_up)), Err(e) => not(&e) }, Err(e) => or_waits(e) }
             }
             _ => not("What came back is not what was asked for"),
         }
@@ -722,11 +723,11 @@ impl Team {
                 // (Each look asks again for what set-up waits for.)
                 if person.is_none() { self.its_key(false); if lock(&self.setup).key.is_some() { self.knows_people(DOES_MS); } }
                 let (setup, ci, tailscale) = (lock(&self.setup).clone(), self.ci(), self.tailscale(asked, local));
-                let org = if setup.github.is_none() { self.its_organization() } else { String::new() };
-                match person { None => pages::set_up(&ci, &setup, &self.at, &org, tailscale), Some(p) => self.board(&p.id.clone()).framed(Some(p), "How people sign in", "settings", &pages::ways_page(&setup, &self.at, &org, tailscale)) }
+                let known = if setup.github.is_none() || setup.gitea.is_none() { self.knows_hosts() } else { pages::Hosts::default() };
+                match person { None => pages::set_up(&ci, &setup, &self.at, &known, tailscale), Some(p) => self.board(&p.id.clone()).framed(Some(p), "How people sign in", "settings", &pages::ways_page(&setup, &self.at, &known, tailscale)) }
             }
             // (Whoever came in from there would be nobody's to ask about any more: it is ended first, and they with it.)
-            (false, "/setup/github" | "/setup/gitlab") if self.has_way(&path["/setup/".len()..]) => not(&already(&path["/setup/".len()..])),
+            (false, "/setup/github" | "/setup/gitlab" | "/setup/gitea") if self.has_way(&path["/setup/".len()..]) => not(&already(&path["/setup/".len()..])),
             (false, "/setup/name") => match superci_core::spec::valid_name(field("name").trim()) { Ok(()) => { self.names(field("name").trim()); Response::redirect("/") } Err(e) => not(&e) },
             (false, "/setup/end") => { *lock(&self.setting_up) = SettingUp::default(); self.gives(pages::said(200, "Set-up has ended", "Start the server again for another link.", None), "-setup", "", 0) }
             (false, "/setup/github") => {
@@ -743,14 +744,20 @@ impl Team {
                 if !matches!(github::host_of(&g.host), Ok(Some(_))) { return not("Say where your GitLab is: gitlab.com, or gitlab.acme.dev") }
                 if !ways::valid_group(&g.group) { return not("Say your group as GitLab's addresses have it: acme, or acme/platform") }
                 if g.client_id.is_empty() || g.client_secret.is_empty() { return not("The application's ID and its secret are both on its page on GitLab") }
-                if let Err(e) = g.is_known(&Blocking::new(), &self.at) { return not(&e) }
-                let from = g.from();
-                match self.adds(|s| s.gitlab = Some(g), &from, false, who) { Ok(()) => back(), Err(e) => not(&e) }
+                self.adds_a_group(Group::GitLab(g), who).map_or_else(|e| not(&e), |()| back())
             }
-            (false, "/setup/gitlab/group") if who.is_some() => {
-                let group = field("group").trim_matches('/');
+            (false, "/setup/gitea") => {
+                let (Some(url), group) = (superci_core::gitea::address(field("url")), field("group").trim_matches('/').to_string()) else { return not("Say where your Gitea is, as https://git.acme.dev") };
+                if !ways::valid_organization(&group) { return not("Say your organization as Gitea's addresses have it: acme") }
+                let g = Gitea { url, group, client_id: field("client_id").into(), client_secret: field("client_secret").into() };
+                if g.client_id.is_empty() || g.client_secret.is_empty() { return not("The application's ID and its secret are both on its page on Gitea") }
+                self.adds_a_group(Group::Gitea(g), who).map_or_else(|e| not(&e), |()| back())
+            }
+            (false, "/setup/gitlab/group" | "/setup/gitea/group") if who.is_some() => {
+                let (with, group) = (path["/setup/".len()..].trim_end_matches("/group"), field("group").trim_matches('/'));
+                if with == "gitea" && !ways::valid_organization(group) { return not("Say your organization as Gitea's addresses have it: acme") }
                 if !ways::valid_group(group) { return not("Say your group as GitLab's addresses have it: acme, or acme/platform") }
-                match self.group_is_now(group, who.unwrap_or_default()) { Ok(()) => back(), Err(e) => not(&e) }
+                match self.group_is_now(with, group, who.unwrap_or_default()) { Ok(()) => back(), Err(e) => not(&e) }
             }
             (false, "/setup/tailscale") => match self.tailscale(asked, local) {
                 Ok(Some(c)) => match self.adds(|s| s.tailscale = true, c.from.as_deref().unwrap_or_default(), false, who) { Ok(()) => back(), Err(e) => not(&e) },
@@ -763,9 +770,22 @@ impl Team {
     }
 
     /// The organization the CI's jobs come from, to begin with.
-    fn its_organization(&self) -> String {
+    fn knows_hosts(&self) -> pages::Hosts {
         let (_, v) = self.asks("GET", "/status?light=1", &Value::Null, None);
-        v["app"]["owner"].as_str().filter(|o| github::valid_login(o)).unwrap_or_default().to_string()
+        pages::Hosts { organization: v["app"]["owner"].as_str().filter(|o| github::valid_login(o)).unwrap_or_default().to_string(), gitea: v["giteas"][0]["url"].as_str().and_then(superci_core::gitea::address).unwrap_or_default() }
+    }
+
+    /// GitLab's or Gitea's application, once that says it knows it, and its group's people.
+    fn adds_a_group(&self, g: Group, who: Option<&str>) -> Result<()> {
+        g.is_known(&Blocking::new(), &self.at)?;
+        // (One from before people signed in with Gitea would turn each of them away.)
+        if matches!(g, Group::Gitea(_)) {
+            let (status, v) = self.asks("GET", "/people", &Value::Null, None);
+            if status != 200 { return Err(why(&v)) }
+            if !v["where"].as_array().is_some_and(|all| all.iter().any(|w| w == "gt")) { return Err("The control plane is from before people signed in with Gitea. Update it first, on its page, then add Gitea here".into()) }
+        }
+        let from = g.from();
+        self.adds(|s| g.put(s), &from, false, who)
     }
 
     fn has_way(&self, with: &str) -> bool { lock(&self.setup).ways().contains(&with) }
@@ -797,11 +817,12 @@ impl Team {
         let Some(known) = self.knows_people(DOES_MS).then(|| lock(&self.state).people.clone()).flatten() else { return Err("The CI does not say who its people are now. Try again in a moment".into()) };
         if who.is_some() {
             // (An Admin who signs in with another way: else nobody could change anything here.)
-            let signs = |id: &str| match id.split(':').next() { Some("gh") => "github", Some("gl") => "gitlab", _ => "tailscale" };
+            let signs = |id: &str| match id.split(':').next() { Some("gh") => "github", Some("gl") => "gitlab", Some("gt") => "gitea", _ => "tailscale" };
             let left = |id: &str| signs(id) != with && ways.contains(&signs(id));
             if !known.people.iter().any(|p| p.role == Some(Role::Admin) && left(&p.id)) { return Err("Nobody who signs in another way is an Admin yet: make one of them that first".into()) }
         }
         let its = |f: &str| f.split_once(':').is_some_and(|(w, _)| w == with);
+        let group = Group::of(&lock(&self.setup), with);
         let told = |(status, v): (u16, Value)| if status == 200 || status == 404 { Ok(()) } else { Err(why(&v)) };
         let mut by_hand: Vec<&Person> = known.people.iter().filter(|p| p.role.is_some() && p.by_hand && p.from.as_deref().is_some_and(its)).collect();
         // (Whoever does it goes last, and the rest is done as them.)
@@ -811,8 +832,13 @@ impl Team {
         let none: serde_json::Map<String, Value> = known.access.from.keys().chain(known.people.iter().filter_map(|p| p.from.as_ref())).filter(|f| its(f)).map(|f| (f.clone(), json!({ "owner": null, "member": null }))).collect();
         if !none.is_empty() { told(self.asks("POST", "/people/access", &json!({ "from": none }), who))? }
         if let Some(p) = themself { told(self.asks("DELETE", &format!("/people/{}", p.id), &json!({}), None))? }
-        { let mut s = lock(&self.setup); match with { "github" => s.github = None, "gitlab" => s.gitlab = None, _ => s.tailscale = false } self.keeps_setup(&s)? }
-        { let mut s = lock(&self.state); s.end(|x| x.with == with); if with == "gitlab" { s.renewals.clear(); s.nobody_ms = None } self.keeps_state(&mut s) }
+        { let mut s = lock(&self.setup); match with { "github" => s.github = None, "gitlab" => s.gitlab = None, "gitea" => s.gitea = None, _ => s.tailscale = false } self.keeps_setup(&s)? }
+        {
+            let mut s = lock(&self.state);
+            s.end(|x| x.with == with);
+            if let Some(g) = &group { s.renewals.retain(|id, _| !g.has(id)); *s.nobody(g) = None }
+            self.keeps_state(&mut s)
+        }
         self.reads_people();
         Ok(())
     }
@@ -839,7 +865,7 @@ impl Team {
         let of = |host: &str| u.host_str() == Some(host);
         let s = lock(&self.setup);
         let own = s.github.as_ref().and_then(|g| g.host.as_deref()).is_some_and(|h| of(h) || of(&format!("avatars.{h}")));
-        u.scheme() == "https" && u.port().is_none() && u.username().is_empty() && (["avatars.githubusercontent.com", "secure.gravatar.com", "lh3.googleusercontent.com"].into_iter().any(of) || own || s.gitlab.as_ref().is_some_and(|g| of(&g.host)))
+        u.scheme() == "https" && u.port().is_none() && u.username().is_empty() && (["avatars.githubusercontent.com", "secure.gravatar.com", "lh3.googleusercontent.com"].into_iter().any(of) || own || s.gitlab.as_ref().is_some_and(|g| of(&g.host)) || s.gitea.as_ref().is_some_and(|g| of(crate::people::place_of(&g.url).split('/').next().unwrap_or_default())))
     }
 
     fn shows_picture(&self, id: &str) -> Response {
@@ -907,6 +933,7 @@ impl place::Place for Team {
 
     fn person(&self, with: &str, login: &str) -> Result<Found> {
         let setup = lock(&self.setup).clone();
+        if let ("gitea", Some(g)) = (with, &setup.gitea) { return crate::people::find(with, &format!("{}/api/v1", g.url), crate::people::place_of(&g.url), login, None) }
         match (with, setup.github, setup.gitlab) {
             ("github", Some(g), _) if g.owner_is_org => {
                 let http = Blocking::new();

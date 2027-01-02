@@ -153,7 +153,7 @@ pub const AS: &str = "x-superci-as";
 /// One of the CI's people.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct Person {
-    /// `gh:123`, `gl:gitlab.com:7`, `ts:ann@acme.dev`: where they sign in, and who they are there for good.
+    /// `gh:123`, `gl:gitlab.com:7`, `gt:git.acme.dev:7`, `ts:ann@acme.dev`: where they sign in, and who they are there for good.
     pub id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")] pub login: String,
@@ -186,7 +186,7 @@ pub struct Level { pub owner: Option<Role>, pub member: Option<Role> }
 
 impl Access {
     pub fn level(&self, from: &str) -> Level {
-        let known = ["github:", "gitlab:"].iter().any(|p| from.starts_with(p));
+        let known = ["github:", "gitlab:", "gitea:"].iter().any(|p| from.starts_with(p));
         self.from.get(from).copied().unwrap_or(if known { Level { owner: Some(Role::Admin), member: Some(Role::Viewer) } } else { Level { owner: None, member: None } })
     }
     fn role(&self, from: &str, owner: bool) -> Option<Role> { let l = self.level(from); if owner { l.owner } else { l.member } }
@@ -237,9 +237,13 @@ fn body(raw: &[u8]) -> Value { serde_json::from_slice(raw).unwrap_or_default() }
 /// Text somebody gave to be read by others: on one line, and so much of it.
 fn line(v: &Value, most: usize) -> String { v.as_str().unwrap_or_default().chars().filter(|c| !c.is_control()).take(most).collect::<String>().trim().to_string() }
 
+/// What an id begins with: where somebody signs in (GitHub, GitLab, Gitea, Tailscale). Said with everyone (`GET /people`), so
+/// that a dashboard knows what this control plane knows.
+pub const WHERE: [&str; 4] = ["gh", "gl", "gt", "ts"];
+
 /// An id as it may be kept (it is a part of a key in the store and of a path): where, then who.
 pub fn valid_id(id: &str) -> bool {
-    (4..=200).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"@._:+-".contains(&b)) && ["gh:", "gl:", "ts:"].iter().any(|p| id.starts_with(p))
+    (4..=200).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"@._:+-".contains(&b)) && WHERE.iter().any(|p| id.split_once(':').is_some_and(|(at, _)| at == *p))
 }
 
 fn at(id: &str) -> String { format!("person:{id}") }
@@ -374,7 +378,7 @@ pub async fn seen(store: &dyn Store, now: u64, raw: &[u8]) -> Result<Response> {
 pub async fn set(store: &dyn Store, now: u64, raw: &[u8], who: &Asker) -> Result<Response> {
     let v = body(raw);
     let id = v["id"].as_str().unwrap_or_default();
-    if !valid_id(id) { return Ok(error(400, "Say who: gh:ID, gl:HOST:ID or ts:LOGIN")) }
+    if !valid_id(id) { return Ok(error(400, "Say who: gh:ID, gl:HOST:ID, gt:HOST:ID or ts:LOGIN")) }
     let role = match &v["role"] { Value::Null if v.as_object().is_some_and(|o| o.contains_key("role")) => None, Value::String(r) if Role::of(r).is_some() => Role::of(r), _ => return Ok(error(400, "A role is viewer, operator or admin")) };
     for _ in 0..TRIES {
         let (raw, was) = read(store, id).await?;

@@ -580,6 +580,6 @@ impl Visitor {
     /// Signs in with GitHub or GitLab as somebody there; how that ended.
     pub fn signs_in(&self, served: &Served, with: &str, login: &str) -> Answered {
         let to = self.get(&format!("/signin/{with}")).to().to_string();
-        self.get(&if with == "github" { served.github.signs_in(&to, login) } else { served.gitlab.signs_in(&to, login) })
+        self.get(&match with { "github" => served.github.signs_in(&to, login), "gitea" => served.gitea.signs_in(&to, login), _ => served.gitlab.signs_in(&to, login) })
     }
 }

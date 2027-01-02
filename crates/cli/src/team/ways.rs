@@ -1,4 +1,4 @@
-//! What people sign in with, asked who somebody is: GitHub, through an App of the team's own; GitLab, through an
+//! What people sign in with, asked who somebody is: GitHub, through an App of the team's own; GitLab or Gitea, through an
 //! application made there by hand; Tailscale, whose word comes along with each request. What each says is one thing
 //! (`Came`); what that person may do here is the control plane's to say (`superci_core::people::seen`).
 use std::collections::BTreeSet;
@@ -9,7 +9,7 @@ use superci_core::crypto::{b64url, sha256};
 use superci_core::github::{self, Owner};
 use superci_core::io::{Http, Request};
 
-use super::kept::{GitHub, GitLab};
+use super::kept::{GitHub, Group};
 use crate::people::github_id;
 use crate::Result;
 
@@ -17,6 +17,7 @@ use crate::Result;
 pub const GITHUB_MADE: &str = "/signin/github/made";
 pub const GITHUB_DONE: &str = "/signin/github/done";
 pub const GITLAB_DONE: &str = "/signin/gitlab/done";
+pub const GITEA_DONE: &str = "/signin/gitea/done";
 
 /// Somebody, as what they signed in with says.
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -30,7 +31,7 @@ pub struct Came {
     pub owner: bool,
     /// What they do first to come from there, where it is one thing.
     pub first: Option<String>,
-    /// What asks again later (GitLab's alone).
+    /// What asks again later (GitLab's and Gitea's alone).
     pub renews: Option<String>,
 }
 
@@ -176,7 +177,7 @@ impl Organization<'_> {
     pub fn token(&self) -> &str { &self.token }
 }
 
-/// Why GitHub or GitLab did not say who somebody is: it no longer takes what it was asked with; it is busy, or does not
+/// Why GitHub, GitLab or Gitea did not say who somebody is: it no longer takes what it was asked with; it is busy, or does not
 /// answer, and the same question is as good a moment later; or something else.
 #[derive(Debug, PartialEq)]
 pub enum Not { Ended, Busy(String), Said(String) }
@@ -202,14 +203,39 @@ fn thrice(mut asks: impl FnMut() -> std::result::Result<Came, Not>) -> std::resu
     }
 }
 
-// ---- GitLab
+// ---- GitLab and Gitea
 
-/// What GitLab is asked with: the code someone came back with, or what an earlier answer gave.
+/// What one of them is asked with: the code someone came back with, or what an earlier answer gave.
 pub enum With<'a> { Code { code: &'a str, verifier: &'a str }, Renewal(&'a str) }
 
-impl GitLab {
+/// What Gitea is asked for: who somebody is, and nothing else. Without `read:user` a token of its may do everything its
+/// person may, code and administration too, and Gitea says so to them. (Tried with 1.26.2 and 29.0.0.)
+const OF_GITEA: &str = "openid profile groups read:user";
+
+/// What its refusal of a code or a renewal means, as each says it. (Gitea says "unauthorized_client" of an application's
+/// secret too: taken for the person's, everybody would be signed out once that is changed there.)
+#[derive(PartialEq)]
+enum Refused { Ended, Secret, Unknown, Other }
+
+impl Group {
+    /// Where it sends people back to.
+    pub fn done(&self) -> &'static str { match self { Group::GitLab(_) => GITLAB_DONE, Group::Gitea(_) => GITEA_DONE } }
+    fn client(&self) -> (&str, &str) { match self { Group::GitLab(g) => (&g.client_id, &g.client_secret), Group::Gitea(g) => (&g.client_id, &g.client_secret) } }
+    fn token_at(&self) -> String { match self { Group::GitLab(g) => format!("https://{}/oauth/token", g.host), Group::Gitea(g) => format!("{}/login/oauth/access_token", g.url) } }
+    fn refused(&self, v: &Value) -> Refused {
+        match (self, v["error"].as_str()) {
+            (_, Some("invalid_grant")) => Refused::Ended,
+            (Group::Gitea(_), Some("unauthorized_client")) if text(v, "error_description").contains("client secret") => Refused::Secret,
+            (Group::Gitea(_), Some("unauthorized_client")) => Refused::Ended,
+            (Group::GitLab(_), Some("invalid_client")) => Refused::Secret,
+            (Group::Gitea(_), Some("invalid_client")) => Refused::Unknown,
+            _ => Refused::Other,
+        }
+    }
+
     pub fn link(&self, at: &str, state: &str, verifier: &str) -> String {
-        link(&format!("https://{}/oauth/authorize", self.host), &[("client_id", &self.client_id), ("redirect_uri", &format!("{at}{GITLAB_DONE}")), ("response_type", "code"), ("scope", "openid profile"), ("state", state), ("code_challenge", &challenge(verifier)), ("code_challenge_method", "S256")])
+        let (to, scope) = match self { Group::GitLab(g) => (format!("https://{}/oauth/authorize", g.host), "openid profile"), Group::Gitea(g) => (format!("{}/login/oauth/authorize", g.url), OF_GITEA) };
+        link(&to, &[("client_id", self.client().0), ("redirect_uri", &format!("{at}{}", self.done())), ("response_type", "code"), ("scope", scope), ("state", state), ("code_challenge", &challenge(verifier)), ("code_challenge_method", "S256")])
     }
 
     pub fn came(&self, http: &dyn Http, at: &str, with: With) -> std::result::Result<Came, Not> {
@@ -217,52 +243,60 @@ impl GitLab {
         thrice(|| self.whose(http, &token, renews.clone()))
     }
 
-    /// What it gives for a code or a renewal: a token, and what is asked with next. (A renewal is good once: what comes in
-    /// its place is kept before anything more is asked.)
+    /// What it gives for a code or a renewal: a token, and what is asked with next. (A renewal of GitLab's is good once: what
+    /// comes in its place is kept before anything more is asked.)
     pub fn gives(&self, http: &dyn Http, at: &str, with: With) -> std::result::Result<(String, Option<String>), Not> {
-        let back = format!("{at}{GITLAB_DONE}");
-        let mut form = vec![("client_id", self.client_id.as_str()), ("client_secret", &self.client_secret), ("redirect_uri", &back)];
+        let back = format!("{at}{}", self.done());
+        let (id, secret) = self.client();
+        let mut form = vec![("client_id", id), ("client_secret", secret), ("redirect_uri", &back)];
         match with {
             With::Code { code, verifier } => form.extend([("grant_type", "authorization_code"), ("code", code), ("code_verifier", verifier)]),
             With::Renewal(token) => form.extend([("grant_type", "refresh_token"), ("refresh_token", token)]),
         }
-        let (status, v) = sent(http, &format!("https://{}/oauth/token", self.host), &form).map_err(|_| Not::busy("GitLab", None))?;
-        if busy(status) { return Err(Not::busy("GitLab", Some(status))) }
+        let (status, v) = sent(http, &self.token_at(), &form).map_err(|_| Not::busy(self.called(), None))?;
+        if busy(status) { return Err(Not::busy(self.called(), Some(status))) }
         let Some(token) = v["access_token"].as_str().filter(|t| !t.is_empty() && status < 300) else {
-            return Err(if v["error"] == "invalid_grant" { Not::Ended } else { Not::Said(format!("GitLab did not sign you in: {}.", why(&v).trim_end_matches('.'))) })
+            return Err(if self.refused(&v) == Refused::Ended { Not::Ended } else { Not::Said(format!("{} did not sign you in: {}.", self.called(), why(&v).trim_end_matches('.'))) })
         };
         Ok((token.to_string(), v["refresh_token"].as_str().map(str::to_string)))
     }
 
     /// Whose a token is, and whether they are in the group.
     pub fn whose(&self, http: &dyn Http, token: &str, renews: Option<String>) -> std::result::Result<Came, Not> {
-        let (status, me) = read(http, &format!("https://{}/oauth/userinfo", self.host), token).map_err(Not::Busy)?;
+        let at = match self { Group::GitLab(g) => format!("https://{}/oauth/userinfo", g.host), Group::Gitea(g) => format!("{}/login/oauth/userinfo", g.url) };
+        let (status, me) = read(http, &at, token).map_err(Not::Busy)?;
         let id = text(&me, "sub");
-        if status != 200 || id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) { return Err(Not::of(status, format!("GitLab did not say who you are: {}.", why(&me).trim_end_matches('.')))) }
+        // (Whom an administrator of a Gitea keeps from signing in: a page that says so, in place of an answer.)
+        if matches!(self, Group::Gitea(_)) && status == 200 && me.is_null() { return Err(Not::Ended) }
+        let number = id.parse::<u64>().ok().filter(|_| id.bytes().all(|b| b.is_ascii_digit()));
+        let (200, Some(number)) = (status, number) else { return Err(Not::of(status, format!("{} did not say who you are: {}.", self.called(), why(&me).trim_end_matches('.')))) };
         let login = Some(text(&me, "preferred_username")).filter(|l| !l.is_empty()).unwrap_or_else(|| text(&me, "nickname"));
-        let in_it = |claim: &str| me[claim].as_array().is_some_and(|all| all.iter().any(|g| g.as_str().is_some_and(|g| g.eq_ignore_ascii_case(&self.group))));
-        Ok(Came { id: format!("gl:{}:{id}", self.host), name: Some(text(&me, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| login.clone()), login, picture: text(&me, "picture"),
-            from: in_it("groups").then(|| self.from()), owner: in_it("https://gitlab.org/claims/groups/owner"), first: None, renews })
+        let says = |claim: &str, what: &str| me[claim].as_array().is_some_and(|all| all.iter().any(|g| g.as_str().is_some_and(|g| g.eq_ignore_ascii_case(what))));
+        let owner = match self { Group::GitLab(g) => says("https://gitlab.org/claims/groups/owner", &g.group), Group::Gitea(g) => says("groups", &format!("{}:owners", g.group)) };
+        let id = match self { Group::GitLab(g) => format!("gl:{}:{id}", g.host), Group::Gitea(_) => crate::people::gitea_id(self.place(), number) };
+        Ok(Came { id, name: Some(text(&me, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| login.clone()), login, picture: text(&me, "picture"),
+            from: says("groups", self.group()).then(|| self.from()), owner, first: None, renews })
     }
-}
 
-impl GitLab {
-    /// Whether GitLab knows this application and its secret: asked with a code nobody was given, which it refuses either
-    /// way, saying which of them is wrong.
+    /// Whether it knows this application and its secret: asked with a code nobody was given, which it refuses either way,
+    /// saying which of them is wrong.
     pub fn is_known(&self, http: &dyn Http, at: &str) -> Result<()> {
-        let (back, made_up) = (format!("{at}{GITLAB_DONE}"), "0".repeat(64));
-        let form = [("client_id", self.client_id.as_str()), ("client_secret", &self.client_secret), ("redirect_uri", &back), ("grant_type", "authorization_code"), ("code", &made_up), ("code_verifier", &made_up)];
-        let (status, v) = sent(http, &format!("https://{}/oauth/token", self.host), &form)?;
-        match v["error"].as_str() {
-            Some("invalid_grant") => Ok(()),
-            Some("invalid_client") => Err(format!("{} does not know this application with this secret. Copy both again from the application's page there.", self.host)),
-            _ => Err(format!("{} did not answer as GitLab does: {status}, {}.", self.host, why(&v).trim_end_matches('.'))),
+        let (back, made_up, (id, secret)) = (format!("{at}{}", self.done()), "0".repeat(64), self.client());
+        let form = [("client_id", id), ("client_secret", secret), ("redirect_uri", &back), ("grant_type", "authorization_code"), ("code", &made_up), ("code_verifier", &made_up)];
+        let (status, v) = sent(http, &self.token_at(), &form)?;
+        match self.refused(&v) {
+            Refused::Ended => Ok(()),
+            Refused::Secret | Refused::Unknown => Err(format!("{} does not know this application with this secret. Copy both again from the application's page there.", self.place())),
+            Refused::Other => Err(format!("{} did not answer as {} does: {status}, {}.", self.place(), self.called(), why(&v).trim_end_matches('.'))),
         }
     }
 }
 
 /// A group as GitLab's addresses have it: `acme`, `acme/platform`.
 pub fn valid_group(g: &str) -> bool { (1..=200).contains(&g.len()) && g.split('/').all(|p| !p.is_empty() && !p.starts_with(['-', '.']) && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))) }
+
+/// An organization as Gitea's addresses have it: `acme`, and no path.
+pub fn valid_organization(g: &str) -> bool { valid_group(g) && !g.contains('/') }
 
 // ---- Tailscale
 
@@ -446,7 +480,45 @@ mod tests {
         assert_eq!(known(404, Value::Null).unwrap_err(), "gitlab.acme.dev did not answer as GitLab does: 404, it did not say why.");
     }
 
-    fn lab() -> GitLab { GitLab { host: "gitlab.acme.dev".into(), group: "acme/platform".into(), client_id: "id".into(), client_secret: "shh".into() } }
+    fn lab() -> Group { Group::GitLab(crate::team::kept::GitLab { host: "gitlab.acme.dev".into(), group: "acme/platform".into(), client_id: "id".into(), client_secret: "shh".into() }) }
+    fn tea() -> Group { Group::Gitea(crate::team::kept::Gitea { url: "https://acme.dev/git".into(), group: "acme".into(), client_id: "id".into(), client_secret: "shh".into() }) }
+
+    /// As 1.26.2 and 29.0.0 answer (recorded).
+    #[test]
+    fn someone_from_gitea_comes_from_the_organization_only_when_in_it() {
+        let came = |me: Value| {
+            let http = Says::new(vec![("/login/oauth/access_token", 200, json!({ "access_token": "a", "token_type": "bearer", "expires_in": 3600, "refresh_token": "r2" })), ("/login/oauth/userinfo", 200, me)]);
+            (tea().came(&http, "https://ci.acme.dev", With::Code { code: "c", verifier: "v" }), http.asked.take())
+        };
+        let ben = |groups: Value| json!({ "sub": "2", "name": "ben", "preferred_username": "ben", "email": "ben@acme.dev", "picture": "https://acme.dev/git/avatars/ee48", "groups": groups });
+        let (c, asked) = came(ben(json!(["Acme", "Acme:owners"])));
+        let c = c.unwrap();
+        // (A Gitea at a path of its host: an id has no slash.)
+        assert_eq!((c.id.as_str(), c.from.as_deref(), c.owner, c.renews.as_deref()), ("gt:acme.dev_git:2", Some("gitea:acme.dev/git/acme"), true, Some("r2")));
+        assert!(superci_core::people::valid_id(&c.id));
+        assert!(asked[0].starts_with("POST https://acme.dev/git/login/oauth/access_token ") && asked[0].contains("redirect_uri=https%3A%2F%2Fci.acme.dev%2Fsignin%2Fgitea%2Fdone&grant_type=authorization_code&code=c&code_verifier=v"), "{}", asked[0]);
+        let of = |groups: Value| { let c = came(ben(groups)).0.unwrap(); (c.from.is_some(), c.owner) };
+        assert_eq!((of(json!(["Acme", "Acme:builders"])), of(json!(["acme-old", "acme-old:owners"])), of(Value::Null)), ((true, false), (false, false), (false, false)));
+        // Whom its administrator keeps from signing in: it answers with a page.
+        assert_eq!(came(Value::Null).0.unwrap_err(), Not::Ended);
+        let l = tea().link("https://ci.acme.dev", "st", "v");
+        assert!(l.starts_with("https://acme.dev/git/login/oauth/authorize?client_id=id&redirect_uri=https%3A%2F%2Fci.acme.dev%2Fsignin%2Fgitea%2Fdone&response_type=code&scope=openid+profile+groups+read%3Auser&state=st&"), "{l}");
+        assert!(valid_organization("acme") && !valid_organization("acme/platform") && !valid_organization(""));
+    }
+
+    /// Gitea says the same word of a code that is over and of a secret that is not the application's: nobody is signed out for
+    /// the second.
+    #[test]
+    fn what_gitea_no_longer_takes_is_told_from_a_secret_it_does_not_know() {
+        let says = |status: u16, error: &str, why: &str| { let v = if error.is_empty() { Value::Null } else { json!({ "error": error, "error_description": why }) };
+            (tea().came(&Says::new(vec![("access_token", status, v.clone())]), "https://ci.acme.dev", With::Renewal("r1")).unwrap_err(), tea().is_known(&Says::new(vec![("access_token", status, v)]), "https://ci.acme.dev")) };
+        let not_known = || Err("acme.dev/git does not know this application with this secret. Copy both again from the application's page there.".to_string());
+        assert_eq!(says(400, "unauthorized_client", "client is not authorized"), (Not::Ended, Ok(())));
+        assert_eq!(says(400, "invalid_grant", "user is not allowed to sign in"), (Not::Ended, Ok(())));
+        assert_eq!(says(400, "unauthorized_client", "invalid client secret"), (Not::Said("Gitea did not sign you in: invalid client secret.".into()), not_known()));
+        assert_eq!(says(400, "invalid_client", "cannot load client with client id: 'x'"), (Not::Said("Gitea did not sign you in: cannot load client with client id: 'x'.".into()), not_known()));
+        assert_eq!(says(404, "", ""), (Not::Said("Gitea did not sign you in: it did not say why.".into()), Err("acme.dev/git did not answer as Gitea does: 404, it did not say why.".into())));
+    }
 
     #[test]
     fn someone_from_gitlab_comes_from_the_group_only_when_in_that_very_one() {

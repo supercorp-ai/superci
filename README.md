@@ -162,7 +162,7 @@ npx skills add supercorp-ai/superci
 superci server --url=https://ci.acme.dev
 ```
 
-This puts the dashboard on a server of yours, for everybody. People sign in with GitHub, GitLab or Tailscale. A **Viewer** looks, an **Operator** also starts and cancels runs, and an **Admin** changes everything. Whoever leaves the organization is out within the hour, with their keys.
+This puts the dashboard on a server of yours, for everybody. People sign in with GitHub, GitLab, Gitea or Tailscale. A **Viewer** looks, an **Operator** also starts and cancels runs, and an **Admin** changes everything. Whoever leaves the organization is out within the hour, with their keys.
 
 It is also an image, `ghcr.io/supercorp-ai/superci`, and Render runs it for you:
 
