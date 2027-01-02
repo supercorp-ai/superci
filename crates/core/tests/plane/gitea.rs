@@ -58,6 +58,7 @@ impl Lab {
             ("GET", ["actions", "runs", run]) => ok(self.runs.borrow().get(&number(run)).cloned().unwrap_or_else(|| run_of(number(run), "main", "completed"))),
             ("GET", ["actions", "runs"]) => ok(j!({ "workflow_runs": self.runs.borrow().values().collect::<Vec<_>>() })),
             ("POST", ["actions", "runs", _, "cancel"] | ["actions", "runs", _, "jobs", _, "rerun"]) => Response::new(201, "text/plain", ""),
+            ("GET", ["", "api", "v1", "user", "repos"]) => ok(j!([{ "full_name": "acme/app", "permissions": { "admin": true } }])),
             ("GET", ["hooks"]) => ok(self.hooks.borrow().iter().map(|(id, url)| j!({ "id": id, "config": { "url": url } })).collect()),
             ("POST", ["hooks"]) => {
                 let id = self.hooks.borrow().iter().map(|h| h.0).max().unwrap_or(7) + 1;
@@ -565,6 +566,10 @@ fn repositories_are_switched_and_their_waiting_jobs_asked_for() {
     let noted = || w.kept("gitea:repos:");
     for (body, status, why) in [(j!({ "gitea": "other" }), 409, "not connected"), (j!({ "repo": "no repository" }), 400, "which repository?"), (j!({}), 400, "which repository?")] { let (s, said) = set(&c, body); assert!(s == status && said.contains(why), "{s} {said}") }
     assert_eq!(w.ask(&c, "GET", "/gitea/repos?g=other", j!({})).status, 409);
+    // (When its last event came is not known: no list that says there was none.)
+    w.store.refusing("get", "gitea:last_event:", 0);
+    assert_eq!(w.ask(&c, "GET", "/gitea/repos?g=", j!({})).status, 500);
+    assert_eq!(serde_json::from_slice::<Value>(&w.ask(&c, "GET", "/gitea/repos?g=", j!({})).body).unwrap()["repos"], j!([{ "path": "acme/app", "enabled": false, "unread": false }]));
     // Another request notes one of its own between: both are kept.
     let mut once = true;
     w.store.meddling(move |op, k, m| if op == "swap" && k == "gitea:repos:" && std::mem::take(&mut once) { m.insert(k.to_string(), r#"["acme/other"]"#.into()); });

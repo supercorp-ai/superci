@@ -772,5 +772,45 @@ fn local(r: &Request) -> Response {
     let _ = s.read_to_end(&mut out);
     let text = String::from_utf8_lossy(&out).to_string();
     let status = text.get(9..12).and_then(|c| c.parse().ok()).unwrap_or(502);
-    Response::new(status, "text/plain", text.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default())
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or_default();
+    // (A real Gitea sends its longer answers so: what `crates/testkit/tests/real_gitea.rs` goes by.)
+    let body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { chunks(&out[head.len() + 4..]) } else { body.to_string() };
+    Response::new(status, "text/plain", body)
+}
+
+/// A body sent in chunks, put together: each its length (in hexadecimal), a line's end, and as many bytes; the last of none.
+fn chunks(mut left: &[u8]) -> String {
+    let next = |b: &[u8]| b.windows(2).position(|w| w == b"\r\n").and_then(|end| usize::from_str_radix(String::from_utf8_lossy(&b[..end]).trim(), 16).ok().map(|size| (end + 2, size))).filter(|(at, size)| (1..=b.len() - at).contains(size));
+    let mut out = vec![];
+    while let Some((at, size)) = next(left) {
+        out.extend_from_slice(&left[at..at + size]);
+        left = left.get(at + size + 2..).unwrap_or_default();
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+#[cfg(test)]
+mod local_tests {
+    use super::*;
+
+    /// An answer whole, one in parts (a letter cut in two between them), one that breaks off, and none.
+    #[test]
+    fn what_a_server_here_answers_is_read_whole_however_it_is_sent() {
+        let answered = |said: &'static [u8]| {
+            use std::io::{Read, Write};
+            let here = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let at = here.local_addr().unwrap();
+            let served = std::thread::spawn(move || { let mut s = here.accept().unwrap().0; let _ = s.read(&mut [0; 4096]); let _ = s.write_all(said); });
+            let r = local(&Request::new("GET", &format!("http://{at}/api/v1/user/repos?page=1")).with_header("accept", "application/json"));
+            served.join().unwrap();
+            (r.status, r.body_text())
+        };
+        assert_eq!(answered(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n[]"), (200, "[]".into()));
+        // (As Gitea sends a list: a line's end is its last byte.)
+        assert_eq!(answered(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n6\r\n[\"caf\xc3\r\nA\r\n\xa9\",\r\n \"b\"]\r\n1\r\n\n\r\n0\r\n\r\n"), (200, "[\"caf\u{e9}\",\r\n \"b\"]\n".into()));
+        assert_eq!(answered(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\n[1,\r\nff\r\n2"), (200, "[1,".into()));
+        assert_eq!(answered(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\n[1]"), (200, "[1]".into()));
+        assert_eq!(answered(b""), (502, String::new()));
+        assert_eq!(local(&Request::new("GET", "http://127.0.0.1:1/")).status, 502);
+    }
 }

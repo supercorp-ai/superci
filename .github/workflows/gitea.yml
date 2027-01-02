@@ -7,6 +7,9 @@ on:
   push:
     paths:
       - crates/core/src/gitea*
+      - crates/testkit/src/gitea.rs
+      - crates/testkit/src/github.rs
+      - crates/testkit/src/lib.rs
       - crates/testkit/tests/real_gitea.rs
       - .github/workflows/gitea.yml
 
