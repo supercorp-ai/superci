@@ -475,8 +475,6 @@ fn a_gitea_that_cannot_be_connected_or_taken_out_says_why() {
     let (status, said) = connect(gitea::TOKEN);
     assert!(status >= 400, "{status} {said}");
     served.gitea.fail_none();
-    served.gitea.revoke();
-    assert_eq!(connect(gitea::TOKEN).0, 400);
     // Not taken out where AWS does not take that.
     for what in ["AmazonSSM.PutParameter|/GITEA", "AmazonSSM.DeleteParameter"] { served.aws.fail(what, 400, &denied, None) }
     for which in ["", "gother"] {
@@ -488,6 +486,9 @@ fn a_gitea_that_cannot_be_connected_or_taken_out_says_why() {
     served.answer_as("0.36.0", &["giteas.*.url"]);
     let (status, said) = connect(gitea::TOKEN);
     assert!(status >= 400 && said.contains("did not show it within twenty seconds"), "{status} {said}");
+    // Its token taken back at Gitea since.
+    served.gitea.revoke();
+    assert_eq!(connect(gitea::TOKEN).0, 400);
     // A control plane from before Gitea: update it first, on the page too.
     served.answer_as("0.35.0", &["giteas"]);
     let (status, said) = connect(gitea::TOKEN);
