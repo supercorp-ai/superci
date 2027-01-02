@@ -406,9 +406,9 @@ fn a_key_is_not_made_while_the_control_plane_does_not_give_its_status() {
 }
 
 /// Two control planes in one AWS account: the one in use with everything a move carries (a further organization's
-/// App, a further GitLab, a secret for runs, its own network, Cloudflare's image and location, a label and a name),
+/// App, a further GitLab and Gitea, a secret for runs, its own network, Cloudflare's image and location, a label and a name),
 /// and one standing by from a move begun before, with what the one in use no longer has (an organization's App, a
-/// GitLab, a secret). The new one at `front(new)`'s address, when one is given. A dashboard on the workspace.
+/// GitLab, a Gitea, a secret). The new one at `front(new)`'s address, when one is given. A dashboard on the workspace.
 struct Moving { served: Served, new: Served, home: std::path::PathBuf, _child: common::Dashboard, link: String }
 
 impl Drop for Moving { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.home); } }
@@ -427,8 +427,9 @@ fn moving_with(front: Option<fn(&str, &str, u16, Vec<u8>) -> (u16, Vec<u8>)>, be
     app["owner"] = "globex".into();
     let mut gitlab = superci_testkit::GitLab::connection();
     gitlab["id"] = "gnew01".into();
+    let gitea = |id: &str| { let mut g = superci_testkit::gitea::Gitea::connection(); g["id"] = id.into(); g.to_string() };
     let (npm, npm_kept) = secret("NPM_TOKEN");
-    for (k, v) in [("CONTAINERS", "off".to_string()), ("GITHUB_APP_2002", app.to_string()), ("GITLAB_gnew01", gitlab.to_string()), (npm.as_str(), npm_kept), ("LABELS", r#"["big","superci"]"#.into()), ("NAME", "Acme CI".into()),
+    for (k, v) in [("CONTAINERS", "off".to_string()), ("GITHUB_APP_2002", app.to_string()), ("GITLAB_gnew01", gitlab.to_string()), ("GITEA_gnew02", gitea("gnew02")), (npm.as_str(), npm_kept), ("LABELS", r#"["big","superci"]"#.into()), ("NAME", "Acme CI".into()),
         ("AWS_NETWORKS", r#"{"us-east-1":{"subnets":["subnet-0123456789abcdef0"],"security_groups":["sg-0123456789abcdef0"],"private":false}}"#.into()), ("CF_IMAGE", "https://images.example.com/full".into()), ("CF_LOCATION", "weur".into()),
         ("SANDBOX_KEY_E2B", superci_testkit::sandboxes::KEY.into())] {
         served.aws.put(&at(superci_testkit::PLANE, k), &v);
@@ -439,7 +440,7 @@ fn moving_with(front: Option<fn(&str, &str, u16, Vec<u8>) -> (u16, Vec<u8>)>, be
     let mut old_gitlab = superci_testkit::GitLab::connection();
     old_gitlab["id"] = "gold".into();
     let (old, old_kept) = secret("OLD_TOKEN");
-    for (k, v) in [("GITHUB_APP", superci_testkit::GitHub::app().to_string()), ("GITHUB_APP_9", stale.to_string()), ("GITLAB_gold", old_gitlab.to_string()), (old.as_str(), old_kept)] { served.aws.put(&at("testplane0002", k), &v) }
+    for (k, v) in [("GITHUB_APP", superci_testkit::GitHub::app().to_string()), ("GITHUB_APP_9", stale.to_string()), ("GITLAB_gold", old_gitlab.to_string()), ("GITEA_gpast", gitea("gpast")), (old.as_str(), old_kept)] { served.aws.put(&at("testplane0002", k), &v) }
     let aws = served.aws.clone();
     let new = superci_testkit::serve_as("testplane0002", move |c| c.read_settings(&aws.settings("testplane0002")));
     new.store.0.lock().unwrap().insert("standby".into(), "1".into());
@@ -475,12 +476,12 @@ impl Moving {
 }
 
 /// A move whose every write to the new control plane's settings can fail: each stops it there, said, and the old one
-/// stays in use (its own network, Cloudflare's image and location, its labels and name, each further App, GitLab and
+/// stays in use (its own network, Cloudflare's image and location, its labels and name, each further App, GitLab, Gitea and
 /// secret, and what the new one had from before that goes).
 #[test]
 fn a_move_stops_where_a_write_to_the_new_control_plane_fails_and_says_so() {
     for (action, setting) in [("PutParameter", "GITHUB_APP_2002"), ("DeleteParameter", "GITHUB_APP_9"), ("PutParameter", "GITLAB_gnew01"), ("DeleteParameter", "GITLAB_gold"),
-        ("PutParameter", "SECRET_NPM_TOKEN"), ("DeleteParameter", "SECRET_OLD_TOKEN"), ("PutParameter", "AWS_NETWORKS"), ("PutParameter", "CF_IMAGE"), ("PutParameter", "LABELS"),
+        ("PutParameter", "GITEA_gnew02"), ("DeleteParameter", "GITEA_gpast"), ("PutParameter", "SECRET_NPM_TOKEN"), ("DeleteParameter", "SECRET_OLD_TOKEN"), ("PutParameter", "AWS_NETWORKS"), ("PutParameter", "CF_IMAGE"), ("PutParameter", "LABELS"),
         ("PutParameter", "NAME"), ("PutParameter", "CF_LOCATION"), ("PutParameter", "SANDBOX_KEY_E2B")] {
         let m = moving(None);
         m.served.aws.fail(&format!("AmazonSSM.{action}|/superci/testplane0002/{setting}"), 500, &superci_testkit::json_error("InternalServerError", "An internal error occurred. Try again."), None);

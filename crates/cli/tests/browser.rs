@@ -57,8 +57,9 @@ fn dotted(page: &str) -> String { format!("[...document.querySelectorAll('nav a'
 fn opened_shows(words: &str) -> String { format!("(document.querySelectorAll('main details.qsec').forEach(d => d.open = true), document.getElementById('job-route') && (document.getElementById('job-route').hidden = false), true) && {}", reads(words)) }
 
 /// What the page's main part shows holds `words`.
-/// Runs' page on its Runs or Jobs view, as its switch says.
-fn on_view(name: &str) -> String { format!(r#"document.querySelector('main nav[aria-label="Runs or jobs"] a[aria-current="true"]') && document.querySelector('main nav[aria-label="Runs or jobs"] a[aria-current="true"]').textContent === {}"#, serde_json::json!(name)) }
+/// Runs' page on its Runs or Jobs view, as its switch says. (The switch says so once pressed: the page is that one
+/// when it is no longer busy. What is pressed before would be the last page's.)
+fn on_view(name: &str) -> String { format!(r#"!document.body.classList.contains('busy') && document.querySelector('main nav[aria-label="Runs or jobs"] a[aria-current="true"]') && document.querySelector('main nav[aria-label="Runs or jobs"] a[aria-current="true"]').textContent === {}"#, serde_json::json!(name)) }
 fn shows(words: &str) -> String { either(words, &|w| format!("document.querySelector('main') && document.querySelector('main').innerText.includes({})", serde_json::json!(w))) }
 
 /// What a person sees of a scenario played on `served`: the jobs list, and each job's page with its state and, when it
@@ -12562,7 +12563,7 @@ mod runs_in_browser {
         let home = common::signed_in(&served);
         let (mut child, link) = common::dashboard(&home);
         let shows = |words: &str| format!("document.querySelector('main') && document.querySelector('main').innerText.includes({})", serde_json::json!(words));
-        let on = |period: &str| format!(r#"document.querySelector('nav.seg-links a[aria-current="true"]') && document.querySelector('nav.seg-links a[aria-current="true"]').textContent === {}"#, serde_json::json!(period));
+        let on = |period: &str| format!(r#"!document.body.classList.contains('busy') && document.querySelector('nav.seg-links a[aria-current="true"]') && document.querySelector('nav.seg-links a[aria-current="true"]').textContent === {}"#, serde_json::json!(period));
         b.goto(&link);
         // The loading cards already have the period links. Wait for the finished run so the first
         // response cannot replace a link between the mouse press and release.
